@@ -157,6 +157,7 @@ pub struct PanBanApp {
     pub detail_window: Option<AnyWindowHandle>,
     pub settings_window: Option<AnyWindowHandle>,
     pub stored_main_window: Option<StoredWindow>,
+    pub stored_detail_window: Option<StoredWindow>,
     /// The detail view is rendered inside the floating window instead of a
     /// separate one, so a click never opens another window.
     pub inline_detail: bool,
@@ -264,6 +265,7 @@ impl PanBanApp {
             detail_window: None,
             settings_window: None,
             stored_main_window: None,
+            stored_detail_window: None,
             inline_detail: false,
             chart_visible: stored_settings
                 .as_ref()
@@ -324,6 +326,10 @@ impl PanBanApp {
             Ok(window) => self.stored_main_window = window,
             Err(error) => warn!(%error, "failed to load window state"),
         }
+        match store.load_window("detail") {
+            Ok(window) => self.stored_detail_window = window,
+            Err(error) => warn!(%error, "failed to load detail window state"),
+        }
     }
 
     fn persist_watchlist(&mut self) {
@@ -332,6 +338,22 @@ impl PanBanApp {
         };
         if let Err(error) = store.save_watchlist(self.watchlist.items()) {
             warn!(%error, "failed to persist the watchlist");
+        }
+    }
+
+    /// Saves the detail window geometry so it reopens where the user left it.
+    pub fn persist_detail_frame(&mut self, frame: Frame) {
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        let window = StoredWindow {
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+        };
+        if let Err(error) = store.save_window("detail", window) {
+            warn!(%error, "failed to save detail window state");
         }
     }
 

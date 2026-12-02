@@ -9,7 +9,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_chart::{IntradayData, PriceRange, Viewport};
-use panban_platform::NativeWindow;
+use panban_platform::{NativeWindow, WindowController};
 use panban_watchlist::Board;
 
 use crate::app::{DetailTab, PanBanApp};
@@ -17,8 +17,8 @@ use crate::charts;
 use crate::format;
 use crate::theme;
 
-const WIDTH: f32 = 580.0;
-const HEIGHT: f32 = 470.0;
+const WIDTH: f32 = 320.0;
+const HEIGHT: f32 = 260.0;
 const MIN_WIDTH: f32 = 460.0;
 const MIN_HEIGHT: f32 = 380.0;
 const DEFAULT_KLINE_BARS: usize = 120;
@@ -39,6 +39,7 @@ impl DetailWindow {
         if let Ok(native) = NativeWindow::new(&*window) {
             let _ = native.make_frameless();
             let _ = native.set_corner_radius(f64::from(theme::RADIUS_PANEL));
+            let _ = native.set_opacity(app.read(cx).settings.opacity);
         }
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
@@ -151,8 +152,17 @@ impl DetailWindow {
                     .child(theme::mono(change_text, 10.5, color)),
             )
             .child(
-                theme::glyph_button("detail-close", "×")
-                    .on_click(|_, window, _| window.remove_window()),
+                theme::glyph_button("detail-close", "×").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        if let Ok(native) = NativeWindow::new(&*window)
+                            && let Ok(frame) = native.frame()
+                        {
+                            this.app
+                                .update(cx, |app, _| app.persist_detail_frame(frame));
+                        }
+                        window.remove_window();
+                    },
+                )),
             )
             .into_any_element()
     }
@@ -839,7 +849,16 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
     }
 
     let window_size = size(px(WIDTH), px(HEIGHT));
-    let bounds = Bounds::centered(None, window_size, cx);
+    let bounds = match app.read(cx).stored_detail_window {
+        Some(window) => Bounds::new(
+            point(px(window.x as f32), px(window.y as f32)),
+            size(
+                px(window.width.max(MIN_WIDTH as u32) as f32),
+                px(window.height.max(MIN_HEIGHT as u32) as f32),
+            ),
+        ),
+        None => Bounds::centered(None, window_size, cx),
+    };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
