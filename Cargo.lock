@@ -5184,6 +5184,7 @@ dependencies = [
  "panban-core",
  "panban-platform",
  "panban-storage",
+ "panban-updater",
  "panban-watchlist",
  "tracing",
 ]

@@ -132,6 +132,15 @@ impl Render for SettingsWindow {
         let passthrough = settings.passthrough;
         let opacity_percent = format!("{:.0}%", settings.opacity * 100.0);
         let detail_opacity = app.detail_opacity;
+        let (update_text, update_color) = match &app.update {
+            crate::app::UpdateStatus::Idle => (String::new(), theme::TEXT_FAINT),
+            crate::app::UpdateStatus::Checking => ("检查中…".to_string(), theme::TEXT_MUTED),
+            crate::app::UpdateStatus::UpToDate => ("已是最新".to_string(), theme::TEXT_MUTED),
+            crate::app::UpdateStatus::Available { version, .. } => {
+                (format!("{version} 可用"), theme::ACCENT)
+            }
+            crate::app::UpdateStatus::Failed(error) => (error.clone(), theme::WARN),
+        };
         let detail_opacity_percent = format!("{:.0}%", detail_opacity * 100.0);
 
         div()
@@ -200,7 +209,11 @@ impl Render for SettingsWindow {
                                     .items_center()
                                     .justify_between()
                                     .child(theme::text(12.5).child("弹窗透明度"))
-                                    .child(theme::mono(detail_opacity_percent, 11.0, theme::TEXT_MUTED)),
+                                    .child(theme::mono(
+                                        detail_opacity_percent,
+                                        11.0,
+                                        theme::TEXT_MUTED,
+                                    )),
                             )
                             .child(Slider::new(&self.detail_opacity).w_full()),
                     )
@@ -338,6 +351,27 @@ impl Render for SettingsWindow {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        Button::new("check-updates")
+                                            .label("检查更新")
+                                            .small()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.app
+                                                    .update(cx, |app, cx| app.check_updates(cx));
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(9.0))
+                                            .text_color(rgba(update_color))
+                                            .child(update_text),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .text_size(px(9.5))

@@ -58,7 +58,10 @@ impl UpdateClient {
         let asset = current_asset(&manifest.assets)
             .cloned()
             .ok_or_else(|| UpdateError::Network("该平台没有可用的更新包".into()))?;
-        Ok(CheckOutcome::Available(Box::new(Available { manifest, asset })))
+        Ok(CheckOutcome::Available(Box::new(Available {
+            manifest,
+            asset,
+        })))
     }
 
     /// Downloads an asset and refuses it unless the hash matches the manifest.

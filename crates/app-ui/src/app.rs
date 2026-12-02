@@ -133,6 +133,19 @@ pub struct RowMenu {
     pub y: f32,
 }
 
+#[derive(Debug, Clone, Default)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        version: String,
+        notes: String,
+    },
+    Failed(String),
+}
+
 pub struct PanBanApp {
     provider: Arc<dyn MarketData>,
     provider_factory: ProviderFactory,
@@ -147,6 +160,7 @@ pub struct PanBanApp {
     pub settings: AppSettings,
     /// Independent opacity for the detail window.
     pub detail_opacity: f32,
+    pub update: UpdateStatus,
     pub search: SearchState,
     pub detail: DetailState,
     pub row_menu: Option<RowMenu>,
@@ -248,6 +262,7 @@ impl PanBanApp {
                 ..Default::default()
             },
             settings,
+            update: UpdateStatus::Idle,
             detail_opacity: stored_settings
                 .as_ref()
                 .map(|stored| stored.detail_opacity)
@@ -486,6 +501,40 @@ impl PanBanApp {
         self.apply_settings();
         self.persist_settings();
         cx.notify();
+    }
+
+    /// Runs the update check on a background thread and reports back here.
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.update, UpdateStatus::Checking) {
+            return;
+        }
+        self.update = UpdateStatus::Checking;
+        cx.notify();
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let task = cx.background_executor().spawn(async move {
+            let client = match panban_updater::client::UpdateClient::new() {
+                Ok(client) => client,
+                Err(error) => return UpdateStatus::Failed(error.to_string()),
+            };
+            match client.check(&current) {
+                Ok(panban_updater::client::CheckOutcome::UpToDate) => UpdateStatus::UpToDate,
+                Ok(panban_updater::client::CheckOutcome::Available(available)) => {
+                    UpdateStatus::Available {
+                        version: available.manifest.version.clone(),
+                        notes: available.manifest.notes.clone(),
+                    }
+                }
+                Err(error) => UpdateStatus::Failed(error.to_string()),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let status = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.update = status;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn set_detail_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {

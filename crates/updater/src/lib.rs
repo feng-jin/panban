@@ -157,7 +157,10 @@ mod tests {
         // The embedded key belongs to the user's pair, so verification with it
         // must reject a signature made by another key.
         assert!(matches!(
-            verify_manifest(body, &base64::engine::general_purpose::STANDARD.encode(signature.to_bytes())),
+            verify_manifest(
+                body,
+                &base64::engine::general_purpose::STANDARD.encode(signature.to_bytes())
+            ),
             Err(UpdateError::Verify)
         ));
         assert_eq!(public.last().copied(), Some(0xe9));
@@ -165,13 +168,20 @@ mod tests {
 
     #[test]
     fn checksums_are_lowercase_hex() {
-        assert_eq!(sha256_hex(b"panban"), "a24cd86c92d652b9c8774af74804161bcd1548fe425f20e9df71a1876dba5c51");
+        assert_eq!(
+            sha256_hex(b"panban"),
+            "a24cd86c92d652b9c8774af74804161bcd1548fe425f20e9df71a1876dba5c51"
+        );
         assert_eq!(sha256_hex(b"panban").len(), 64);
     }
 
     #[test]
     fn current_asset_matches_this_platform() {
-        let asset = |url: &str| Asset { url: url.into(), sha256: String::new(), size: 1 };
+        let asset = |url: &str| Asset {
+            url: url.into(),
+            sha256: String::new(),
+            size: 1,
+        };
         let assets = Assets {
             macos_arm64: Some(asset("arm")),
             macos_x64: Some(asset("x64")),
