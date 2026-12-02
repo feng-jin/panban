@@ -18,7 +18,7 @@ use crate::charts;
 use crate::format;
 use crate::theme;
 
-pub const DEFAULT_WIDTH: f32 = 300.0;
+pub const DEFAULT_WIDTH: f32 = 272.0;
 pub const DEFAULT_HEIGHT: f32 = 372.0;
 pub const MIN_WIDTH: f32 = 240.0;
 pub const MIN_HEIGHT: f32 = 160.0;
@@ -184,6 +184,16 @@ impl MainWindow {
                     }
                 },
             )))
+            .child(
+                theme::glyph_button("toggle-chart", "▤").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.app.update(cx, |app, cx| app.toggle_chart(cx));
+                        let height = this.app.read(cx).desired_height() as f32;
+                        let width = window.bounds().size.width;
+                        window.resize(size(width, px(height)));
+                    },
+                )),
+            )
             .child(
                 theme::glyph_button("hide-to-tray", "×").on_click(cx.listener(|this, _, _, cx| {
                     this.app.update(cx, |app, _| app.hide_main_window());
@@ -1021,7 +1031,9 @@ impl Render for MainWindow {
         }
 
         body = body.child(self.list(rows, cx));
-        body = body.child(self.chart_pane(cx));
+        if self.app.read(cx).chart_visible {
+            body = body.child(self.chart_pane(cx));
+        }
 
         let panel = div()
             .relative()
@@ -1083,10 +1095,7 @@ pub fn open(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
     let bounds = match stored {
         Some(window) => Bounds::new(
             point(px(window.x as f32), px(window.y as f32)),
-            size(
-                px(window.width.max(MIN_WIDTH as u32) as f32),
-                px(app.read(cx).desired_height() as f32),
-            ),
+            size(px(DEFAULT_WIDTH), px(app.read(cx).desired_height() as f32)),
         ),
         None => match cx.primary_display() {
             Some(display) => {

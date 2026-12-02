@@ -35,6 +35,8 @@ pub struct StoredSettings {
     pub passthrough: bool,
     /// `eastmoney` or `sina`; unknown values fall back to the default.
     pub data_source: String,
+    /// Whether the chart pane under the list is expanded.
+    pub chart_visible: bool,
 }
 
 impl Default for StoredSettings {
@@ -44,6 +46,7 @@ impl Default for StoredSettings {
             opacity: 1.0,
             passthrough: false,
             data_source: "sina".to_string(),
+            chart_visible: true,
         }
     }
 }
@@ -236,6 +239,7 @@ impl Store {
                 "opacity" => settings.opacity = value.parse().unwrap_or(settings.opacity),
                 "passthrough" => settings.passthrough = value == "true",
                 "data_source" if !value.trim().is_empty() => settings.data_source = value,
+                "chart_visible" => settings.chart_visible = value == "true",
                 other => tracing::debug!(key = other, "ignoring unknown setting"),
             }
         }
@@ -250,6 +254,7 @@ impl Store {
             ("opacity", format!("{:.3}", settings.opacity)),
             ("passthrough", settings.passthrough.to_string()),
             ("data_source", settings.data_source.clone()),
+            ("chart_visible", settings.chart_visible.to_string()),
         ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -495,6 +500,7 @@ mod tests {
                 opacity: 0.78,
                 passthrough: true,
                 data_source: "sina".into(),
+                chart_visible: false,
             })
             .unwrap();
         let loaded = store.load_settings().unwrap();
@@ -502,6 +508,7 @@ mod tests {
         assert!((loaded.opacity - 0.78).abs() < 0.001);
         assert!(loaded.passthrough);
         assert_eq!(loaded.data_source, "sina");
+        assert!(!loaded.chart_visible);
 
         // Out-of-range values in the file must not reach the window.
         store

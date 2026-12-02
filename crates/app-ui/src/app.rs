@@ -160,6 +160,8 @@ pub struct PanBanApp {
     /// The detail view is rendered inside the floating window instead of a
     /// separate one, so a click never opens another window.
     pub inline_detail: bool,
+    /// Collapses the chart pane so only the watchlist is visible.
+    pub chart_visible: bool,
     /// Whether the floating window is currently ordered out.
     hidden: bool,
     store: Option<Store>,
@@ -261,6 +263,10 @@ impl PanBanApp {
             settings_window: None,
             stored_main_window: None,
             inline_detail: false,
+            chart_visible: stored_settings
+                .as_ref()
+                .map(|stored| stored.chart_visible)
+                .unwrap_or(true),
             hidden: false,
             store,
             last_saved_frame: None,
@@ -331,6 +337,7 @@ impl PanBanApp {
             opacity: self.settings.opacity,
             passthrough: self.settings.passthrough,
             data_source: self.data_source.id().to_string(),
+            chart_visible: self.chart_visible,
         };
         if let Err(error) = store.save_settings(&settings) {
             warn!(%error, "failed to persist settings");
@@ -394,7 +401,17 @@ impl PanBanApp {
         if self.watchlist.is_empty() {
             return 180;
         }
-        372
+        if self.chart_visible {
+            return 372;
+        }
+        let rows = self.watchlist.len().min(4) as u32;
+        (36 + 8 + rows * 40 + 30).clamp(168, 372)
+    }
+
+    pub fn toggle_chart(&mut self, cx: &mut Context<Self>) {
+        self.chart_visible = !self.chart_visible;
+        self.persist_settings();
+        cx.notify();
     }
 
     /// A click on a row drills into the stock inside the same window.
