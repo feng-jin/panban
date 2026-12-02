@@ -16,8 +16,8 @@ use crate::theme;
 
 pub const DEFAULT_WIDTH: f32 = 248.0;
 pub const DEFAULT_HEIGHT: f32 = 372.0;
-pub const MIN_WIDTH: f32 = 216.0;
-pub const MIN_HEIGHT: f32 = 160.0;
+pub const MIN_WIDTH: f32 = 176.0;
+pub const MIN_HEIGHT: f32 = 96.0;
 
 struct Row {
     symbol: Symbol,
