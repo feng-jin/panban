@@ -31,6 +31,8 @@ pub struct DetailWindow {
     intraday_view: Viewport,
     dragging: bool,
     drag_anchor: f32,
+    /// Last opacity pushed to the native window.
+    applied_opacity: f32,
     _observe: Subscription,
 }
 
@@ -39,12 +41,14 @@ impl DetailWindow {
         if let Ok(native) = NativeWindow::new(&*window) {
             let _ = native.make_frameless();
             let _ = native.set_corner_radius(f64::from(theme::RADIUS_PANEL));
-            let _ = native.set_opacity(app.read(cx).settings.opacity);
+            let _ = native.set_opacity(app.read(cx).detail_opacity);
             let _ = native.set_always_on_top(app.read(cx).settings.always_on_top);
         }
+        let opacity_at_open = app.read(cx).detail_opacity;
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
+            applied_opacity: opacity_at_open,
             hover: None,
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
             kline_view: Viewport::full(0),
@@ -741,7 +745,14 @@ impl DetailWindow {
 }
 
 impl Render for DetailWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wanted = self.app.read(cx).detail_opacity;
+        if (wanted - self.applied_opacity).abs() > 0.001 {
+            if let Ok(native) = NativeWindow::new(&*window) {
+                let _ = native.set_opacity(wanted);
+            }
+            self.applied_opacity = wanted;
+        }
         let tab = self.app.read(cx).detail.tab;
         let header = self.header(cx);
         let tabs = self.tabs(tab, cx);

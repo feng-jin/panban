@@ -145,6 +145,8 @@ pub struct PanBanApp {
     pub quotes: QuoteBook,
     pub health: FeedHealth,
     pub settings: AppSettings,
+    /// Independent opacity for the detail window.
+    pub detail_opacity: f32,
     pub search: SearchState,
     pub detail: DetailState,
     pub row_menu: Option<RowMenu>,
@@ -246,6 +248,10 @@ impl PanBanApp {
                 ..Default::default()
             },
             settings,
+            detail_opacity: stored_settings
+                .as_ref()
+                .map(|stored| stored.detail_opacity)
+                .unwrap_or(1.0),
             search: SearchState::default(),
             detail: DetailState::default(),
             row_menu: None,
@@ -348,6 +354,7 @@ impl PanBanApp {
             always_on_top: self.settings.always_on_top,
             opacity: self.settings.opacity,
             passthrough: self.settings.passthrough,
+            detail_opacity: self.detail_opacity,
             data_source: self.data_source.id().to_string(),
         };
         if let Err(error) = store.save_settings(&settings) {
@@ -477,6 +484,12 @@ impl PanBanApp {
     pub fn set_always_on_top(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.settings.always_on_top = enabled;
         self.apply_settings();
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub fn set_detail_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        self.detail_opacity = opacity.clamp(0.3, 1.0);
         self.persist_settings();
         cx.notify();
     }

@@ -13,26 +13,22 @@ use crate::app::PanBanApp;
 use crate::theme;
 
 const WIDTH: f32 = 340.0;
-const HEIGHT: f32 = 462.0;
+const HEIGHT: f32 = 506.0;
 
 pub struct SettingsWindow {
     app: Entity<PanBanApp>,
     opacity: Entity<SliderState>,
+    detail_opacity: Entity<SliderState>,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (opacity_value, always_on_top, passthrough) = {
+        let (opacity_value, detail_opacity_value) = {
             let state = app.read(cx);
-            (
-                state.settings.opacity,
-                state.settings.always_on_top,
-                state.settings.passthrough,
-            )
+            (state.settings.opacity, state.detail_opacity)
         };
-        let _ = (always_on_top, passthrough);
         let opacity = cx.new(|_| {
             SliderState::new()
                 .min(0.6)
@@ -47,6 +43,22 @@ impl SettingsWindow {
             this.app.update(cx, |app, cx| app.set_opacity(value, cx));
         });
 
+        let detail_opacity = cx.new(|_| {
+            SliderState::new()
+                .min(0.3)
+                .max(1.0)
+                .step(0.01)
+                .default_value(detail_opacity_value)
+        });
+        let detail_subscription =
+            cx.subscribe(&detail_opacity, |this, _state, event: &SliderEvent, cx| {
+                let value = match event {
+                    SliderEvent::Change(value) | SliderEvent::Release(value) => value.start(),
+                };
+                this.app
+                    .update(cx, |app, cx| app.set_detail_opacity(value, cx));
+            });
+
         if let Ok(native) = NativeWindow::new(&*window) {
             let _ = native.make_frameless();
             let _ = native.set_corner_radius(f64::from(theme::RADIUS_PANEL));
@@ -56,8 +68,9 @@ impl SettingsWindow {
         Self {
             app,
             opacity,
+            detail_opacity,
             _observe: observe,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, detail_subscription],
         }
     }
 
@@ -118,6 +131,8 @@ impl Render for SettingsWindow {
         let always_on_top = settings.always_on_top;
         let passthrough = settings.passthrough;
         let opacity_percent = format!("{:.0}%", settings.opacity * 100.0);
+        let detail_opacity = app.detail_opacity;
+        let detail_opacity_percent = format!("{:.0}%", detail_opacity * 100.0);
 
         div()
             .size_full()
@@ -172,6 +187,22 @@ impl Render for SettingsWindow {
                                     .child(theme::mono(opacity_percent, 11.0, theme::TEXT_MUTED)),
                             )
                             .child(Slider::new(&self.opacity).w_full()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .py(px(7.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(theme::text(12.5).child("弹窗透明度"))
+                                    .child(theme::mono(detail_opacity_percent, 11.0, theme::TEXT_MUTED)),
+                            )
+                            .child(Slider::new(&self.detail_opacity).w_full()),
                     )
                     .child(div().h(px(10.0)))
                     .child(theme::caption(10.0).child("行情"))

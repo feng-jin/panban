@@ -33,6 +33,8 @@ pub struct StoredSettings {
     pub always_on_top: bool,
     pub opacity: f32,
     pub passthrough: bool,
+    /// Opacity of the stock detail window (the list keeps `opacity`).
+    pub detail_opacity: f32,
     /// `eastmoney` or `sina`; unknown values fall back to the default.
     pub data_source: String,
 }
@@ -43,6 +45,7 @@ impl Default for StoredSettings {
             always_on_top: true,
             opacity: 1.0,
             passthrough: false,
+            detail_opacity: 1.0,
             data_source: "sina".to_string(),
         }
     }
@@ -235,6 +238,11 @@ impl Store {
                 "always_on_top" => settings.always_on_top = value == "true",
                 "opacity" => settings.opacity = value.parse().unwrap_or(settings.opacity),
                 "passthrough" => settings.passthrough = value == "true",
+                "detail_opacity" => {
+                    if let Ok(opacity) = value.parse::<f32>() {
+                        settings.detail_opacity = opacity.clamp(0.3, 1.0);
+                    }
+                }
                 "data_source" if !value.trim().is_empty() => settings.data_source = value,
                 other => tracing::debug!(key = other, "ignoring unknown setting"),
             }
@@ -249,6 +257,7 @@ impl Store {
             ("always_on_top", settings.always_on_top.to_string()),
             ("opacity", format!("{:.3}", settings.opacity)),
             ("passthrough", settings.passthrough.to_string()),
+            ("detail_opacity", format!("{:.3}", settings.detail_opacity)),
             ("data_source", settings.data_source.clone()),
         ] {
             tx.execute(
@@ -494,6 +503,7 @@ mod tests {
                 always_on_top: false,
                 opacity: 0.78,
                 passthrough: true,
+                detail_opacity: 0.85,
                 data_source: "sina".into(),
             })
             .unwrap();
@@ -502,6 +512,7 @@ mod tests {
         assert!((loaded.opacity - 0.78).abs() < 0.001);
         assert!(loaded.passthrough);
         assert_eq!(loaded.data_source, "sina");
+        assert!((loaded.detail_opacity - 0.85).abs() < 0.01);
 
         // Out-of-range values in the file must not reach the window.
         store
