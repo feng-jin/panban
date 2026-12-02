@@ -31,10 +31,8 @@ struct Row {
 
 pub struct MainWindow {
     app: Entity<PanBanApp>,
-    /// Pixels the list is scrolled up by.
-    list_scroll: f32,
-    /// Last known window height, used for scroll bounds.
-    window_height: f32,
+    /// Index of the first visible row; the viewport is two rows tall.
+    list_offset: usize,
     input: Entity<InputState>,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
@@ -78,8 +76,7 @@ impl MainWindow {
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
-            list_scroll: 0.0,
-            window_height: 168.0,
+            list_offset: 0,
             input,
             _observe: observe,
             _subscriptions: vec![subscription],
@@ -262,13 +259,6 @@ impl MainWindow {
             .into_any_element()
     }
 
-    /// Height available to the list right now, derived from the window size so
-    /// manual resizes and add/remove keep the scroll bounds correct.
-    fn viewport_height(&self) -> f32 {
-        (self.window_height - metrics::HEADER - metrics::FOOTER - metrics::GAP - 6.0)
-            .max(metrics::ROW)
-    }
-
     fn list(&self, rows: Vec<Row>, cx: &mut Context<Self>) -> AnyElement {
         if rows.is_empty() {
             let app = self.app.clone();
@@ -299,42 +289,38 @@ impl MainWindow {
                 .into_any_element();
         }
 
-        let _count = rows.len();
-        let children: Vec<AnyElement> = rows
+        let visible = crate::metrics::VISIBLE_ROWS;
+        let total = rows.len();
+        // Whole rows only: the offset selects which two rows are shown.
+        let max_offset = total.saturating_sub(visible);
+        let offset = self.list_offset.min(max_offset);
+        let window_rows: Vec<AnyElement> = rows
             .into_iter()
             .enumerate()
+            .skip(offset)
+            .take(visible)
             .map(|(index, row)| self.row(index, row, cx))
             .collect();
-        // Bottom padding keeps the last row clear of the footer, so scrolling to
-        // the end never clips it.
-        const BOTTOM_PAD: f32 = 12.0;
-        let content = children.len() as f32 * metrics::ROW + BOTTOM_PAD;
-        let viewport = self.viewport_height();
-        let max_scroll = (content - viewport).max(0.0);
-        let offset = self.list_scroll.clamp(0.0, max_scroll);
         div()
             .id("watchlist")
             .flex_1()
             .min_h(px(0.0))
             .overflow_hidden()
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                let delta = match event.delta {
-                    ScrollDelta::Pixels(delta) => f32::from(delta.y),
-                    ScrollDelta::Lines(delta) => delta.y * 16.0,
+                let steps = match event.delta {
+                    ScrollDelta::Pixels(delta) => {
+                        (f32::from(delta.y) / metrics::ROW).round() as i32
+                    }
+                    ScrollDelta::Lines(delta) => delta.y.round() as i32,
                 };
-                this.list_scroll = (this.list_scroll - delta).clamp(0.0, max_scroll);
-                cx.stop_propagation();
-                cx.notify();
+                if steps != 0 {
+                    let next = (this.list_offset as i32 - steps).clamp(0, max_offset as i32);
+                    this.list_offset = next as usize;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
             }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .pb(px(BOTTOM_PAD))
-                    .mt(px(-offset))
-                    .children(children),
-            )
+            .child(div().flex().flex_col().gap(px(1.0)).children(window_rows))
             .into_any_element()
     }
 
@@ -629,7 +615,7 @@ fn fit_height(this: &mut MainWindow, window: &mut Window, cx: &mut Context<MainW
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = Self::rows(self.app.read(cx));
         let passthrough = self.app.read(cx).settings.passthrough;
         let hotkey_label = self.app.read(cx).hotkey_label.clone();
@@ -676,7 +662,6 @@ impl Render for MainWindow {
             );
         }
 
-        self.window_height = f32::from(window.bounds().size.height);
         body = body.child(self.list(rows, cx));
         let panel = div()
             .relative()
