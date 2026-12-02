@@ -348,115 +348,6 @@ impl DetailWindow {
             )
     }
 
-    fn tooltip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let hover = self.hover?;
-        let bounds = self.chart_bounds.get();
-        let app = self.app.read(cx);
-        match app.detail.tab {
-            DetailTab::Intraday => {
-                let data = app.detail.intraday.ready()?;
-                let index = charts::intraday_index_at(bounds, data.points.len(), hover.x)?;
-                let point = data.points.get(index)?;
-                let change = (point.price - data.pre_close) / data.pre_close * 100.0;
-                let color = PanBanApp::change_color(panban_core::direction_for(change));
-                Some(
-                    div()
-                        .absolute()
-                        .top(px(6.0))
-                        .right(px(charts::AXIS_WIDTH + 6.0))
-                        .px(px(6.0))
-                        .py(px(3.0))
-                        .rounded(px(5.0))
-                        .bg(rgba(theme::MENU))
-                        .border_1()
-                        .border_color(rgba(theme::HAIRLINE))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(theme::mono(
-                            format::intraday_time(point.timestamp),
-                            9.5,
-                            theme::TEXT_MUTED,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(8.0))
-                                .child(theme::mono(format::price(point.price), 10.5, color))
-                                .child(theme::mono(format::percent(change), 10.0, color)),
-                        )
-                        .child(theme::mono(
-                            format!(
-                                "均价 {} · 量 {}",
-                                format::price(point.avg_price),
-                                format::volume(point.volume)
-                            ),
-                            9.0,
-                            theme::TEXT_FAINT,
-                        ))
-                        .into_any_element(),
-                )
-            }
-            DetailTab::Kline => {
-                let data = app.detail.kline.ready()?;
-                let index = charts::kline_index_at(
-                    bounds,
-                    self.kline_view.len(),
-                    self.kline_view.start,
-                    hover.x,
-                )?;
-                let bar = data.bars.get(index)?;
-                let color = PanBanApp::change_color(panban_core::direction_for(
-                    (bar.close - bar.open) / bar.open * 100.0,
-                ));
-                Some(
-                    div()
-                        .absolute()
-                        .top(px(6.0))
-                        .right(px(charts::AXIS_WIDTH + 6.0))
-                        .px(px(6.0))
-                        .py(px(3.0))
-                        .rounded(px(5.0))
-                        .bg(rgba(theme::MENU))
-                        .border_1()
-                        .border_color(rgba(theme::HAIRLINE))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(theme::mono(
-                            format::day_label(bar.timestamp),
-                            9.5,
-                            theme::TEXT_MUTED,
-                        ))
-                        .child(theme::mono(
-                            format!(
-                                "开 {}  高 {}",
-                                format::price(bar.open),
-                                format::price(bar.high)
-                            ),
-                            9.5,
-                            theme::TEXT,
-                        ))
-                        .child(theme::mono(
-                            format!(
-                                "低 {}  收 {}",
-                                format::price(bar.low),
-                                format::price(bar.close)
-                            ),
-                            9.5,
-                            color,
-                        ))
-                        .child(theme::mono(
-                            format!("量 {}", format::volume(bar.volume)),
-                            9.0,
-                            theme::TEXT_FAINT,
-                        ))
-                        .into_any_element(),
-                )
-            }
-        }
-    }
-
     fn chart(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (tab, intraday, kline) = {
             let app = self.app.read(cx);
@@ -558,7 +449,6 @@ impl DetailWindow {
         };
 
         let time_labels = self.time_labels(cx);
-        let tooltip = self.tooltip(cx);
         let axis = self.price_axis(price);
         let time_axis = self.time_axis(time_labels);
 
@@ -610,8 +500,7 @@ impl DetailWindow {
                     }))
                     .child(body)
                     .child(axis)
-                    .child(time_axis)
-                    .children(tooltip),
+                    .child(time_axis),
             )
             .into_any_element()
     }
