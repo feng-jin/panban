@@ -1,0 +1,92 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos-arm64:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/bundle-macos.sh
+      - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist/PanBan-macos-arm64.zip
+
+  macos-x64:
+    runs-on: macos-13
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/bundle-macos.sh
+      - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64
+          path: dist/PanBan-macos-x64.zip
+
+  windows-x64:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --bin panban
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/panban.exe dist/PanBan.exe
+          Compress-Archive -Path dist/PanBan.exe -DestinationPath dist/PanBan-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/PanBan-windows-x64.zip
+
+  publish:
+    needs: [macos-arm64, macos-x64, windows-x64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Manifest and signature
+        env:
+          VERSION: ${{ github.ref_name }}
+          UPDATE_KEY: ${{ secrets.PANBAN_UPDATE_KEY }}
+        run: |
+          VERSION="${VERSION#v}"
+          python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" assets feng-jin/panban assets
+          if [ -n "$UPDATE_KEY" ]; then
+            printf '%s\n' "$UPDATE_KEY" | base64 -d > update-key.pem
+            openssl pkeyutl -sign -inkey update-key.pem -rawin -in assets/updates.json -out /tmp/manifest.sig
+            base64 -w0 /tmp/manifest.sig > assets/updates.json.sig
+            echo "manifest signed"
+          else
+            echo "::warning::PANBAN_UPDATE_KEY missing, manifest left unsigned"
+          fi
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "PanBan ${GITHUB_REF_NAME#v}" \
+            --notes "$(git log -1 --pretty=%s)" \
+            assets/*.zip assets/updates.json assets/updates.json.sig
