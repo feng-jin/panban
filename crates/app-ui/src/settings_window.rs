@@ -132,12 +132,27 @@ impl Render for SettingsWindow {
         let passthrough = settings.passthrough;
         let opacity_percent = format!("{:.0}%", settings.opacity * 100.0);
         let detail_opacity = app.detail_opacity;
+        let update_action = match &app.update {
+            crate::app::UpdateStatus::Available { .. } => "下载并更新",
+            crate::app::UpdateStatus::Installed { .. } => "重启以更新",
+            crate::app::UpdateStatus::Downloading { .. } => "下载中…",
+            _ => "检查更新",
+        };
         let (update_text, update_color) = match &app.update {
             crate::app::UpdateStatus::Idle => (String::new(), theme::TEXT_FAINT),
             crate::app::UpdateStatus::Checking => ("检查中…".to_string(), theme::TEXT_MUTED),
             crate::app::UpdateStatus::UpToDate => ("已是最新".to_string(), theme::TEXT_MUTED),
             crate::app::UpdateStatus::Available { version, .. } => {
                 (format!("{version} 可用"), theme::ACCENT)
+            }
+            crate::app::UpdateStatus::Downloading { version } => {
+                (format!("正在下载 {version}…"), theme::TEXT_MUTED)
+            }
+            crate::app::UpdateStatus::Ready { version } => {
+                (format!("{version} 已就绪"), theme::ACCENT)
+            }
+            crate::app::UpdateStatus::Installed { version } => {
+                (format!("{version} 已安装，重启生效"), theme::ACCENT)
             }
             crate::app::UpdateStatus::Failed(error) => (error.clone(), theme::WARN),
         };
@@ -358,11 +373,18 @@ impl Render for SettingsWindow {
                                     .gap(px(6.0))
                                     .child(
                                         Button::new("check-updates")
-                                            .label("检查更新")
+                                            .label(update_action)
                                             .small()
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.app
-                                                    .update(cx, |app, cx| app.check_updates(cx));
+                                                this.app.update(cx, |app, cx| match &app.update {
+                                                    crate::app::UpdateStatus::Available {
+                                                        ..
+                                                    } => app.download_and_apply(cx),
+                                                    crate::app::UpdateStatus::Installed {
+                                                        ..
+                                                    } => app.relaunch_after_update(cx),
+                                                    _ => app.check_updates(cx),
+                                                });
                                             })),
                                     )
                                     .child(

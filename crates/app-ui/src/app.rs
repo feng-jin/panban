@@ -142,6 +142,16 @@ pub enum UpdateStatus {
     Available {
         version: String,
         notes: String,
+        asset: panban_updater::Asset,
+    },
+    Downloading {
+        version: String,
+    },
+    Ready {
+        version: String,
+    },
+    Installed {
+        version: String,
     },
     Failed(String),
 }
@@ -522,6 +532,7 @@ impl PanBanApp {
                     UpdateStatus::Available {
                         version: available.manifest.version.clone(),
                         notes: available.manifest.notes.clone(),
+                        asset: available.asset.clone(),
                     }
                 }
                 Err(error) => UpdateStatus::Failed(error.to_string()),
@@ -535,6 +546,45 @@ impl PanBanApp {
             });
         })
         .detach();
+    }
+
+    /// Downloads the staged update and swaps it in; the caller restarts after.
+    pub fn download_and_apply(&mut self, cx: &mut Context<Self>) {
+        let UpdateStatus::Available { version, asset, .. } = self.update.clone() else {
+            return;
+        };
+        self.update = UpdateStatus::Downloading {
+            version: version.clone(),
+        };
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let client =
+                panban_updater::client::UpdateClient::new().map_err(|error| error.to_string())?;
+            let bytes = client.download(&asset).map_err(|error| error.to_string())?;
+            panban_updater::installer::current()
+                .install(&bytes)
+                .map_err(|error| error.to_string())?;
+            Ok::<String, String>(version)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.update = match result {
+                    Ok(version) => UpdateStatus::Installed { version },
+                    Err(error) => UpdateStatus::Failed(error),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Starts the freshly installed build and exits this process.
+    pub fn relaunch_after_update(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.update, UpdateStatus::Installed { .. }) {
+            let _ = panban_updater::installer::current().relaunch();
+            cx.quit();
+        }
     }
 
     pub fn set_detail_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {

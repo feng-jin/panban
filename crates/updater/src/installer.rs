@@ -38,7 +38,8 @@ mod macos {
 
     impl MacInstaller {
         fn current_bundle() -> Result<PathBuf, UpdateError> {
-            let exe = std::env::current_exe().map_err(|error| UpdateError::Install(error.to_string()))?;
+            let exe =
+                std::env::current_exe().map_err(|error| UpdateError::Install(error.to_string()))?;
             // .../PanBan.app/Contents/MacOS/panban -> .../PanBan.app
             exe.ancestors()
                 .find(|path| path.extension().is_some_and(|ext| ext == "app"))
@@ -50,16 +51,27 @@ mod macos {
     impl Installer for MacInstaller {
         fn install(&self, archive: &[u8]) -> Result<(), UpdateError> {
             let bundle = Self::current_bundle()?;
-            let staging = std::env::temp_dir().join(format!("panban-update-{}", std::process::id()));
+            let staging =
+                std::env::temp_dir().join(format!("panban-update-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&staging);
             std::fs::create_dir_all(&staging).map_err(|e| UpdateError::Install(e.to_string()))?;
 
             let zip_path = staging.join("update.zip");
-            let mut file = std::fs::File::create(&zip_path).map_err(|e| UpdateError::Install(e.to_string()))?;
-            file.write_all(archive).map_err(|e| UpdateError::Install(e.to_string()))?;
+            let mut file = std::fs::File::create(&zip_path)
+                .map_err(|e| UpdateError::Install(e.to_string()))?;
+            file.write_all(archive)
+                .map_err(|e| UpdateError::Install(e.to_string()))?;
             drop(file);
 
-            run("ditto", &["-x", "-k", zip_path.to_str().unwrap_or_default(), staging.to_str().unwrap_or_default()])?;
+            run(
+                "ditto",
+                &[
+                    "-x",
+                    "-k",
+                    zip_path.to_str().unwrap_or_default(),
+                    staging.to_str().unwrap_or_default(),
+                ],
+            )?;
             let new_bundle = staging.join(
                 bundle
                     .file_name()
@@ -69,7 +81,10 @@ mod macos {
                 return Err(UpdateError::Install("更新包内没有 .app".into()));
             }
             // Clear quarantine before the new bundle is launched.
-            let _ = Command::new("xattr").args(["-dr", "com.apple.quarantine"]).arg(&new_bundle).status();
+            let _ = Command::new("xattr")
+                .args(["-dr", "com.apple.quarantine"])
+                .arg(&new_bundle)
+                .status();
 
             let backup = bundle.with_extension("app.old");
             let _ = std::fs::remove_dir_all(&backup);
