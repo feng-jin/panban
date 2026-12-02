@@ -37,6 +37,8 @@ pub struct StoredSettings {
     pub data_source: String,
     /// Whether the chart pane under the list is expanded.
     pub chart_visible: bool,
+    /// Height of the watchlist area above the chart, in points.
+    pub list_height: f32,
 }
 
 impl Default for StoredSettings {
@@ -47,6 +49,7 @@ impl Default for StoredSettings {
             passthrough: false,
             data_source: "sina".to_string(),
             chart_visible: true,
+            list_height: 200.0,
         }
     }
 }
@@ -240,6 +243,11 @@ impl Store {
                 "passthrough" => settings.passthrough = value == "true",
                 "data_source" if !value.trim().is_empty() => settings.data_source = value,
                 "chart_visible" => settings.chart_visible = value == "true",
+                "list_height" => {
+                    if let Ok(height) = value.parse::<f32>() {
+                        settings.list_height = height.clamp(80.0, 420.0);
+                    }
+                }
                 other => tracing::debug!(key = other, "ignoring unknown setting"),
             }
         }
@@ -255,6 +263,7 @@ impl Store {
             ("passthrough", settings.passthrough.to_string()),
             ("data_source", settings.data_source.clone()),
             ("chart_visible", settings.chart_visible.to_string()),
+            ("list_height", format!("{:.0}", settings.list_height)),
         ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -501,6 +510,7 @@ mod tests {
                 passthrough: true,
                 data_source: "sina".into(),
                 chart_visible: false,
+                list_height: 180.0,
             })
             .unwrap();
         let loaded = store.load_settings().unwrap();
@@ -509,6 +519,7 @@ mod tests {
         assert!(loaded.passthrough);
         assert_eq!(loaded.data_source, "sina");
         assert!(!loaded.chart_visible);
+        assert!((loaded.list_height - 180.0).abs() < 0.01);
 
         // Out-of-range values in the file must not reach the window.
         store

@@ -39,6 +39,8 @@ pub struct MainWindow {
     /// Crosshair position inside the inline chart, in chart-local pixels.
     hover: Option<Point<Pixels>>,
     chart_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Splitter drag: (grab y, list height at grab time).
+    drag: Option<(f32, f32)>,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -84,6 +86,7 @@ impl MainWindow {
             input,
             hover: None,
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
+            drag: None,
             _observe: observe,
             _subscriptions: vec![subscription],
         }
@@ -313,10 +316,11 @@ impl MainWindow {
             .enumerate()
             .map(|(index, row)| self.row(index, row, cx))
             .collect();
+        let list_height = self.app.read(cx).list_height;
         div()
             .id("watchlist")
             .flex_shrink_0()
-            .max_h(px(168.0))
+            .h(px(list_height))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -599,6 +603,34 @@ impl MainWindow {
 impl MainWindow {
     /// The detail view lives inside the floating window: a click drills in,
     /// the back arrow returns to the list. No second window, no focus steal.
+    /// Draggable seam between the list and the chart.
+    fn splitter(&self, cx: &mut Context<Self>) -> AnyElement {
+        let height = self.app.read(cx).list_height;
+        div()
+            .id("splitter")
+            .h(px(9.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::ResizeUpDown)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.drag = Some((f32::from(event.position.y), height));
+                }),
+            )
+            .child(
+                div()
+                    .h(px(1.0))
+                    .w_full()
+                    .mx(px(6.0))
+                    .bg(rgba(theme::HAIRLINE)),
+            )
+            .into_any_element()
+    }
+
     /// Chart of the selected row: tabs, the plot and a compact OHLC footer.
     fn chart_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (volume, ohlc, tab) = {
@@ -631,7 +663,8 @@ impl MainWindow {
         };
 
         div()
-            .flex_1()
+            .h(px(PanBanApp::CHART_HEIGHT))
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .px(px(8.0))
@@ -1068,7 +1101,7 @@ impl Render for MainWindow {
 
         body = body.child(self.list(rows, cx));
         if self.app.read(cx).chart_visible {
-            body = body.child(div().h(px(1.0)).mx(px(6.0)).bg(rgba(theme::HAIRLINE)));
+            body = body.child(self.splitter(cx));
             body = body.child(self.chart_pane(cx));
         }
 
@@ -1080,6 +1113,26 @@ impl Render for MainWindow {
             .rounded(px(theme::RADIUS_PANEL))
             .bg(rgba(theme::PANEL))
             .overflow_hidden()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                let Some((start_y, start_height)) = this.drag else {
+                    return;
+                };
+                let delta = f32::from(event.position.y) - start_y;
+                let next = (start_height + delta).clamp(80.0, 420.0);
+                if (next - this.app.read(cx).list_height).abs() > 0.5 {
+                    this.app.update(cx, |app, _| app.set_list_height(next));
+                    resize_after_content_change(this, window, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.drag.take().is_some() {
+                        this.app.update(cx, |app, _| app.persist_settings());
+                        cx.notify();
+                    }
+                }),
+            )
             .child(self.header(passthrough, cx))
             .child(body)
             .child(self.footer(cx));

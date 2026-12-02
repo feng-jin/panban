@@ -162,6 +162,8 @@ pub struct PanBanApp {
     pub inline_detail: bool,
     /// Collapses the chart pane so only the watchlist is visible.
     pub chart_visible: bool,
+    /// User-set height of the list area; the chart is glued underneath.
+    pub list_height: f32,
     /// Whether the floating window is currently ordered out.
     hidden: bool,
     store: Option<Store>,
@@ -267,6 +269,11 @@ impl PanBanApp {
                 .as_ref()
                 .map(|stored| stored.chart_visible)
                 .unwrap_or(true),
+            list_height: stored_settings
+                .as_ref()
+                .map(|stored| stored.list_height)
+                .unwrap_or(200.0)
+                .clamp(80.0, 420.0),
             hidden: false,
             store,
             last_saved_frame: None,
@@ -328,7 +335,7 @@ impl PanBanApp {
         }
     }
 
-    fn persist_settings(&mut self) {
+    pub fn persist_settings(&mut self) {
         let Some(store) = &mut self.store else {
             return;
         };
@@ -338,6 +345,7 @@ impl PanBanApp {
             passthrough: self.settings.passthrough,
             data_source: self.data_source.id().to_string(),
             chart_visible: self.chart_visible,
+            list_height: self.list_height,
         };
         if let Err(error) = store.save_settings(&settings) {
             warn!(%error, "failed to persist settings");
@@ -397,15 +405,22 @@ impl PanBanApp {
     }
 
     /// Height that hugs the current content: header + rows + footer.
+    pub const CHART_HEIGHT: f32 = 160.0;
+
     pub fn desired_height(&self) -> u32 {
-        if self.watchlist.is_empty() {
-            return 140;
-        }
-        if self.chart_visible {
-            return 340;
-        }
-        let rows = self.watchlist.len().min(4) as u32;
-        (36 + 8 + rows * 40 + 30).clamp(140, 340)
+        let list = self.list_height.max(60.0);
+        let chart = if self.chart_visible {
+            Self::CHART_HEIGHT
+        } else {
+            0.0
+        };
+        (36.0 + list + chart + 8.0 + 26.0).round() as u32
+    }
+
+    /// Splitter drag: the list grows, the window follows so the chart stays
+    /// glued to the list's bottom edge.
+    pub fn set_list_height(&mut self, height: f32) {
+        self.list_height = height.clamp(80.0, 420.0);
     }
 
     /// Keeps exactly one valid selection: the current one, otherwise the first
