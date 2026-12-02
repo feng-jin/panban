@@ -482,6 +482,7 @@ impl MainWindow {
             .justify_between()
             .border_t_1()
             .border_color(rgba(theme::HAIRLINE))
+            .bg(rgba(theme::PANEL_SOLID))
             .child(
                 div()
                     .flex()

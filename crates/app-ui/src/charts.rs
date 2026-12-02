@@ -204,7 +204,15 @@ pub fn intraday_chart(
                 .min(px(6.0));
             for (index, sample) in paint_data.points.iter().enumerate() {
                 let x = layout.point_x(index);
-                let color = if sample.price >= paint_data.pre_close {
+                // Tick direction, not "above yesterday's close": otherwise a
+                // whole day below the previous close paints green even when a
+                // minute ticks up.
+                let previous = if index == 0 {
+                    paint_data.pre_close
+                } else {
+                    paint_data.points[index - 1].price
+                };
+                let color = if sample.price >= previous {
                     theme::UP
                 } else {
                     theme::DOWN
