@@ -31,8 +31,6 @@ struct Row {
 
 pub struct MainWindow {
     app: Entity<PanBanApp>,
-    /// Index of the first visible row; the viewport is two rows tall.
-    list_offset: usize,
     input: Entity<InputState>,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
@@ -76,7 +74,6 @@ impl MainWindow {
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
-            list_offset: 0,
             input,
             _observe: observe,
             _subscriptions: vec![subscription],
@@ -289,38 +286,20 @@ impl MainWindow {
                 .into_any_element();
         }
 
-        let visible = crate::metrics::VISIBLE_ROWS;
-        let total = rows.len();
-        // Whole rows only: the offset selects which two rows are shown.
-        let max_offset = total.saturating_sub(visible);
-        let offset = self.list_offset.min(max_offset);
-        let window_rows: Vec<AnyElement> = rows
+        let children: Vec<AnyElement> = rows
             .into_iter()
             .enumerate()
-            .skip(offset)
-            .take(visible)
             .map(|(index, row)| self.row(index, row, cx))
             .collect();
         div()
             .id("watchlist")
             .flex_1()
             .min_h(px(0.0))
-            .overflow_hidden()
-            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                let steps = match event.delta {
-                    ScrollDelta::Pixels(delta) => {
-                        (f32::from(delta.y) / metrics::ROW).round() as i32
-                    }
-                    ScrollDelta::Lines(delta) => delta.y.round() as i32,
-                };
-                if steps != 0 {
-                    let next = (this.list_offset as i32 - steps).clamp(0, max_offset as i32);
-                    this.list_offset = next as usize;
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .child(div().flex().flex_col().gap(px(1.0)).children(window_rows))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .children(children)
             .into_any_element()
     }
 
