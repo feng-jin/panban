@@ -1,0 +1,109 @@
+//! Design tokens for PanBan.
+//!
+//! One place decides colour, space and type so the floating window, the detail
+//! window and the settings window stay visually consistent. The palette is a
+//! dark glass surface: almost no borders, tight vertical rhythm, and the
+//! A-share convention of red for up and green for down.
+//!
+//! Colours are `0xRRGGBBAA` because that is the format GPUI's `rgba()` takes.
+
+use gpui_kit::component::{Colorize, Theme, ThemeMode};
+use gpui_kit::*;
+
+/// Panel surface. Alpha is deliberate: the window itself is transparent so the
+/// desktop shows through the glass.
+pub const PANEL: u32 = 0x15171CD9;
+pub const SURFACE: u32 = 0xFFFFFF0A;
+pub const SURFACE_HOVER: u32 = 0xFFFFFF14;
+pub const HAIRLINE: u32 = 0xFFFFFF14;
+pub const TEXT: u32 = 0xEDEFF3FF;
+pub const TEXT_MUTED: u32 = 0x8C93A0FF;
+pub const TEXT_FAINT: u32 = 0x656C78FF;
+pub const ACCENT: u32 = 0x6F87F5FF;
+/// A-share convention: rising is red.
+pub const UP: u32 = 0xF0564AFF;
+/// A-share convention: falling is green.
+pub const DOWN: u32 = 0x30C27CFF;
+pub const WARN: u32 = 0xE8B15CFF;
+
+pub const RADIUS_PANEL: f32 = 14.0;
+pub const RADIUS_CONTROL: f32 = 8.0;
+
+pub fn install(cx: &mut App) {
+    Theme::change(ThemeMode::Dark, None, cx);
+    Theme::update(cx, |theme| {
+        theme.radius = px(RADIUS_CONTROL);
+        theme.radius_lg = px(RADIUS_PANEL);
+        theme.font_size = px(13.0);
+
+        let accent = Hsla::from(rgba(ACCENT));
+        theme.colors.primary = accent;
+        theme.colors.primary_hover = accent.lighten(0.06);
+        theme.colors.primary_active = accent.darken(0.06);
+        theme.colors.primary_foreground = Hsla::from(rgba(0xFFFFFFFF));
+        theme.colors.accent = accent;
+        theme.colors.ring = accent;
+        theme.colors.selection = accent.alpha(0.28);
+    });
+}
+
+/// Text in PanBan's primary tone.
+pub fn text(size: f32) -> Div {
+    div().text_size(px(size)).text_color(rgba(TEXT))
+}
+
+/// Secondary labels: captions, units, hints.
+pub fn caption(size: f32) -> Div {
+    div().text_size(px(size)).text_color(rgba(TEXT_MUTED))
+}
+
+/// Monospaced digits so prices line up between rows and do not jitter while
+/// quotes refresh.
+pub fn mono(content: impl Into<SharedString>, size: f32, color: u32) -> Div {
+    div()
+        .font_family("Menlo")
+        .text_size(px(size))
+        .text_color(rgba(color))
+        .child(content.into())
+}
+
+/// Fixed-size square glyph button for the title bar, where GPUI Kit's button
+/// chrome would be too heavy.
+pub fn glyph_button(id: &'static str, glyph: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(22.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .cursor(CursorStyle::PointingHand)
+        .text_size(px(14.0))
+        .text_color(rgba(TEXT_MUTED))
+        .hover(|style| style.bg(rgba(SURFACE_HOVER)).text_color(rgba(TEXT)))
+        .child(glyph)
+}
+
+/// A labelled row with a control on the right. The label column flexes and
+/// truncates so long copy can never push the control out of the panel.
+pub fn setting_row(
+    title: &'static str,
+    subtitle: &'static str,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .py(px(7.0))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(text(12.5).child(title))
+                .child(caption(10.5).truncate().child(subtitle)),
+        )
+        .child(div().flex_shrink_0().child(control))
+}

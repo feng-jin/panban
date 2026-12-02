@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["apps/desktop", "crates/platform", "crates/app-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+gpui-kit = "=0.12.0"
+raw-window-handle = "0.6"
+anyhow = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+panban-platform = { path = "crates/platform" }
+panban-ui = { path = "crates/app-ui" }
+
+# GPUI renders through several heavy generic layers. Optimising dependencies in
+# dev builds keeps the 3s quote refresh and chart repaints smooth while our own
+# crates stay at opt-level 1 for fast incremental compiles.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 16

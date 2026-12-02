@@ -1,0 +1,307 @@
+# 东方财富 (Eastmoney) HTTP 行情 API — 实测参考
+
+All statements below come from real `curl` calls made from macOS on **2026-12-02**
+(Asia/Shanghai). Anything not actually observed is marked **NOT VERIFIED** — it is not
+guessed. Response bodies are trimmed to the relevant fields.
+
+Client: `curl 8.7.1 (x86_64-apple-darwin26.0)`, plain HTTP/1.1, no `ut` unless stated.
+
+## 0. Status summary
+
+| # | Capability | Endpoint | Status |
+|---|------------|----------|--------|
+| 1 | Realtime single quote | `push2.eastmoney.com/api/qt/stock/get` | **VERIFIED** (600519, 3 variants) |
+| 2 | Batch quote | `push2.eastmoney.com/api/qt/ulist.np/get` | **BLOCKED — no successful call** |
+| 3 | Intraday 分时 | `push2.eastmoney.com/api/qt/stock/trends2/get` | **BLOCKED — no successful call** |
+| 4 | Daily K-line | `push2his.eastmoney.com/api/qt/stock/kline/get` | **BLOCKED — no successful call** |
+| 5 | Stock search | `searchapi.eastmoney.com/api/suggest/get` | **VERIFIED** (10 queries) |
+
+Between 14:56 and 15:01 local the `push2*` API paths answered normally; from ~15:02 onward
+every `/api/qt/...` request was dropped at the edge (see §7.1). Search is a different host
+and kept working throughout.
+
+## 1. Conventions (verified)
+
+### 1.1 `secid` = `<market>.<code>`
+
+The market prefix is **not** something to hardcode by exchange — it is returned verbatim by
+the search API in the `QuoteID` field, which is exactly the `secid` value:
+
+| Instrument | Search `QuoteID` (= secid) | market prefix |
+|---|---|---|
+| 贵州茅台 600519 (SH) | `1.600519` | 1 |
+| 沪深300ETF 510300 (SH fund) | `1.510300` | 1 |
+| 平安银行 000001 (SZ) | `0.000001` (verified live as `0.000001`) | 0 |
+| 宁德时代 300750 (SZ ChiNext) | `0.300750` | 0 |
+| 艾融软件 920799 (BJ) | `0.920799` | **0** |
+| 腾讯 00700 (HK) | `116.03750` | 116 |
+| Apple AAPL (US/NASDAQ) | `105.AAPL` | 105 |
+
+So: **1 = Shanghai, 0 = Shenzhen and Beijing**, 116 = HK, 105/106/107 = US venues.
+Beijing is *not* a separate prefix — it shares `0` with Shenzhen and is distinguished by
+`SecurityType=27` / `SecurityTypeName=京A` in search results.
+
+Note: Beijing codes were renumbered to the `920xxx` range. Querying `830799` in search now
+returns `920799 艾融软件` (`Classify: NEEQ`), and `835185 → 920185`, `430047 → 920047`.
+The old 8xxxxx/4xxxxx codes are no longer returned.
+
+### 1.2 `ut` is optional (verified)
+
+`stock/get` returned HTTP 200 and `"rc":0` with **no `ut` parameter at all**:
+`...?secid=1.600519&fields=f43,...` → 200. Adding
+`ut=fa5fd1943c7b386f172d6893dbfba10b` changed nothing observable. The search endpoint also
+returned 200 with the `token` parameter removed entirely.
+
+### 1.3 Price scaling — `fltt` is the switch (the important part)
+
+Same stock, same instant, two requests. Without `fltt` the numbers are integers scaled by
+100; with `fltt=2` they are already-divided decimals. **Nothing else changes the scaling.**
+
+| field | no `fltt` (integer) | `fltt=2` (float) | divider (no-fltt mode) |
+|---|---|---|---|
+| f43 last | `148178` | `1481.78` | /100 |
+| f46 open | `147058` | `1470.58` | /100 |
+| f44 high | `149474` | `1494.74` | /100 |
+| f45 low | `146200` | `1462.0` | /100 |
+| f60 prev close | `148106` | `1481.06` | /100 |
+| f169 change amt | `72` | `0.72` | /100 |
+| f170 change pct | `5` | `0.05` | /100 (i.e. 5 → 0.05 %) |
+| f168 turnover % | `32` | `0.32` | /100 (i.e. 32 → 0.32 %) |
+| f47 volume | `39828` | `39828` | **never divided** |
+| f48 amount | `5897556354.0` | `5897556354.0` | **never divided** |
+
+Verification that the divider is exactly 100 (not 1000): all eight price/percent fields match
+`integer/100 == fltt2_float` exactly, and the arithmetic is self-consistent —
+
+```
+1481.78 - 1481.06 = 0.72        == f169/100
+0.72 / 1481.06 * 100 = 0.0486%  == f170/100 = 0.05
+39828 手 * 100 shares * 1480.76 avg = 5.8976e9 == f48
+```
+
+A second sample 5 minutes earlier agreed: `f43=148610 (1486.10)`, `f60=148106 (1481.06)`,
+`f169=504 (5.04)`, `f170=34 (0.34 %)`.
+
+**`invt` does not affect scaling.** With `invt=2` and no `fltt`, values came back as
+integers identical to the no-parameter case (`f43=148178`). `invt` appears to control
+whether suspended/valueless fields are omitted, not the divisor.
+
+Recommendation: send **`fltt=2`** and consume decimals directly; skip manual division.
+
+### 1.4 Units (verified against each other)
+
+* `f47` volume is in **手 / lots (1 手 = 100 shares)**, plain integer.
+* `f48` amount is in **CNY yuan**, a float with `.0` suffix — not 万元, not 亿元.
+* `f170` / `f168` are **percent values**, not fractions (`0.05` means 0.05 %).
+* `f170` is rounded to 2 decimals, so it can read `0.00` for a tiny move — use
+  `(f43-f60)/f60` if you need precision.
+
+## 2. Realtime single quote — VERIFIED
+
+```
+GET https://push2.eastmoney.com/api/qt/stock/get?secid=1.600519&fields=f43,f57,f58,f60,f46,f44,f45,f169,f170,f47,f48,f168&fltt=2
+```
+
+| param | required | value / meaning |
+|---|---|---|
+| `secid` | yes | `<market>.<code>`, e.g. `1.600519` |
+| `fields` | yes | comma-separated `fNN`; without it the response carries only a subset |
+| `fltt` | no | `2` → decimal floats; omit → integers ×100 |
+| `invt` | no | no effect on scaling observed |
+| `ut` | **no** | not required |
+
+Real response (HTTP 200, 15:01 local, trimmed):
+
+```json
+{"rc":0,"rt":4,"svr":175648169,"lt":1,"full":1,"dlmkts":"","dsc":"0",
+ "data":{"f43":1481.78,"f44":1494.74,"f45":1462.0,"f46":1470.58,"f47":39828,
+         "f48":5897556354.0,"f57":"600519","f58":"贵州茅台","f60":1481.06,
+         "f168":0.32,"f169":0.72,"f170":0.05}}
+```
+
+Envelope: `rc` (0 = OK), `rt`, `svr`, `lt`, `full`, `dlmkts`, `dsc`, then `data`.
+
+| field | meaning | scale (no `fltt`) |
+|---|---|---|
+| f43 | latest price | /100 |
+| f44 | high | /100 |
+| f45 | low | /100 |
+| f46 | open | /100 |
+| f47 | volume (手) | — |
+| f48 | amount (yuan) | — |
+| f57 | code (string) | — |
+| f58 | name (string) | — |
+| f60 | previous close | /100 |
+| f168 | turnover rate % | /100 |
+| f169 | change amount | /100 |
+| f170 | change pct | /100 |
+
+## 3. Batch quote — **NOT VERIFIED (blocked)**
+
+Attempted `https://push2.eastmoney.com/api/qt/ulist.np/get` and
+`.../api/qt/clist/get` with `secids=1.600519,...`, `fields=...`, `fltt=2`.
+**Every request returned curl exit 52 "Empty reply from server" (HTTP 000).** No 200 was
+ever obtained, so the parameter set, the maximum secids per request, and per-field scaling
+for this endpoint **cannot be stated from evidence and are deliberately omitted here.**
+There is no confirmation that 1/10/30/50/100 secids work.
+
+## 4. Intraday 分时 — **NOT VERIFIED (blocked)**
+
+Attempted `https://push2.eastmoney.com/api/qt/stock/trends2/get` with
+`secid`, `fields1=f1`, `fields2=f51,f53`, `ndays=1`, `iscr=0`.
+**HTTP 000 / empty reply on every attempt.** Therefore the `data.preClose` /
+`data.trends` shape, the comma column order, points per day, timestamp format and
+volume/amount units for this endpoint are **not documented here** — they were never seen.
+
+## 5. Daily K-line — **NOT VERIFIED (blocked)**
+
+Attempted (both hosts, several times):
+
+```
+https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.600519&fields1=f1,f2,f3,f4,f5,f6
+  &fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&fqt=0&beg=0&end=20500101&lmt=3
+https://push2delay.eastmoney.com/api/qt/stock/get?secid=1.600519&fields=f43,f58
+```
+
+**All HTTP 000 / empty reply.** Consequently `klines` column order, the `fqt=0/1/2`
+difference, and `lmt` behaviour are **unverified and not asserted**.
+
+## 6. Stock search — VERIFIED
+
+```
+GET https://searchapi.eastmoney.com/api/suggest/get?input=%E8%8C%85%E5%8F%B0&type=14&token=D43BF722C8E33BDC906FB84D85E326E8&count=10
+```
+
+| param | required | value / meaning |
+|---|---|---|
+| `input` | yes | Chinese name **or** numeric code; **must be percent-encoded** |
+| `type` | yes | `14` worked for every query tried |
+| `count` | no | max rows returned; `TotalCount` is independent of it |
+| `token` | **no** | returned 200 with it removed |
+
+Chinese **must** be URL-encoded: a raw UTF-8 request line
+(`...?input=茅台&...`) returns **HTTP 400** with a Tomcat error page; the percent-encoded
+form (`input=%E8%8C%85%E5%8F%B0`) returns 200. Use `curl --data-urlencode`.
+
+Response (trimmed), one row per security:
+
+```json
+{"QuotationCodeTable":{
+  "Data":[{"Code":"600519","Name":"贵州茅台","PinYin":"GZMT","ID":"6005191","JYS":"2",
+           "Classify":"AStock","MarketType":"1","SecurityTypeName":"沪A","SecurityType":"1",
+           "MktNum":"1","TypeUS":"2","QuoteID":"1.600519","UnifiedCode":"600519",
+           "InnerCode":"46077278941243"}],
+  "Status":0,"Message":"成功","TotalCount":1,"BizCode":"","BizMsg":""}}
+```
+
+| field | meaning |
+|---|---|
+| `Code` | security code (`600519`) |
+| `Name` | Chinese name (`贵州茅台`) |
+| `QuoteID` | **is the `secid`** for `push2` (`1.600519`) — use this, don't rebuild it |
+| `MktNum` | market number: `1`=SH, `0`=SZ **and BJ**, `116`=HK, `105`/`107`=US, `90`=sector, `185`=XETR |
+| `Classify` | `AStock`, `HK`, `UsStock`, `Fund`, `NEEQ` (Beijing), `XETR`, `BK` (sector) |
+| `SecurityType` | `1`=沪A, `2`=深A, `27`=京A, `6`=港股, `8`=基金, `20`/`7`=美股, `9`=板块, `53`=德股 |
+| `SecurityTypeName` | human label: `沪A`, `深A`, `京A`, `港股`, `美股`, `基金`, `板块` |
+| `JYS` | exchange/venue code: `2`=SSE, `80`=SZSE, `81`=BSE, `HK`, `NASDAQ`, `AMEX` |
+| `TotalCount` | total matches, may far exceed the rows returned (`宁德` → 203 hits, 10 rows) |
+
+**A-share vs other markets:** filter `Classify == "AStock"` (or `SecurityType` in {1,2,27}).
+Verified that "宁德" returns one `AStock` (`0.300750`, `深A`) plus HK warrants under
+`Classify: HK` / `MktNum: 116`; "苹果" returns `UsStock` (`105.AAPL`), a German listing
+(`185.APC`, `XETR`) and a sector (`90.BK0666`); `510300` returns `Classify: Fund`,
+`MktNum: 1`, `SecurityType: 8`.
+
+No match → HTTP 200 with `"Data":null` and `"TotalCount":0` (not an error, not an empty array):
+
+```json
+{"QuotationCodeTable":{"Data":null,"Status":0,"Message":"成功","TotalCount":0,"BizCode":"","BizMsg":""}}
+```
+
+Verified inputs: `茅台`, `宁德`, `600519`, `300750`, `苹果`, `510300`, `830799`, `835185`,
+`430047`, `zzzqqqxx`.
+
+## 7. Gotchas
+
+### 7.1 The `push2*` API drops connections when it feels abused — measured
+
+This is the single most important operational fact I hit. Timeline (local time):
+
+| window | behaviour |
+|---|---|
+| 14:56–15:01 | first request OK; subsequent bursts → ~50 % "empty reply", successes ~30 s apart |
+| 15:02 onward | **100 % HTTP 000**, sustained for >30 min |
+| 15:29–15:34 | still 000 after a 15-minute total silence |
+
+Failure signature is always the same: TLS handshake completes (TLSv1.3, ALPN → http/1.1),
+the request is sent, then **`curl: (52) Empty reply from server`** with `%{http_code}=000` in
+0.08–0.3 s. That is not a timeout and not a 4xx/5xx.
+
+Controls that prove the block is path-scoped, not network-scoped (same host, same minute):
+
+```
+GET https://push2.eastmoney.com/                      -> 404          (server answering)
+GET https://push2.eastmoney.com/api/qt/stock/get?...  -> 000 empty    (dropped)
+GET https://searchapi.eastmoney.com/api/suggest/get.. -> 200 JSON     (unaffected)
+```
+
+Ruled out by direct test: IPv4 vs IPv6 (`-4`/`-6`), all three rotating edge IPs
+(`101.226.30.206`, `43.144.251.121`, `47.112.165.11`, pinned via `--resolve`), HTTP/2 with
+`--compressed`, browser `User-Agent` + `Referer: https://quote.eastmoney.com/` + full
+`Sec-Fetch-*` set, plain `http://` on port 80, and a different TLS stack (Python `urllib`
+→ `RemoteDisconnected`). All identical failures. Different `secid`s (A-share, index, HK, US)
+failed identically, so it is the path, not the security.
+
+Practical advice: keep concurrency at 1, space requests several seconds apart, and treat
+`000`/exit-52 as "back off" rather than "retry immediately" — `--retry-all-errors` with a
+1 s delay did eventually break through during the flaky window, but hammering made the
+outage longer.
+
+`ut` / `Referer` / `User-Agent` are **not** required (proven by the 200s obtained with plain
+`curl` defaults and no `ut`).
+
+### 7.2 Other
+
+* **Use `fltt=2`.** Otherwise every price-like field needs `/100` and it is easy to divide
+  `f47`/`f48` by accident — those are never scaled.
+* `f170` is 2-decimal rounded; recompute from `f43`/`f60` for exact percentages.
+* `f47` is **手 (100 shares)**, `f48` is **yuan** — mixing them silently corrupts VWAP.
+* Chinese in query strings must be percent-encoded or you get a **400** (Tomcat HTML page,
+  not JSON).
+* `token=` on search is decorative — it worked when removed.
+* Don't derive the `secid` prefix from "6xxxxx = Shanghai": Beijing codes are `920xxx` with
+  prefix `0`. Take `QuoteID` from the search response instead.
+* Search `Data` is `null` (not `[]`) when nothing matches — null-check before iterating.
+* Envelope `rc:0` means success; `data:null` is the "no such security" shape for quote
+  endpoints by convention, but **I could not verify that** because all such probes were
+  blocked (§7.1).
+
+## 8. Verification log
+
+Times are Asia/Shanghai, taken from `date` at request time. `000` = curl exit 52, empty reply.
+`~` marks a time inferred to the minute (the command did not print a timestamp).
+
+| Endpoint | URL used | HTTP | Time (2026-12-02) | Observation |
+|---|---|---|---|---|
+| `stock/get` | `https://push2.eastmoney.com/api/qt/stock/get?secid=1.600519&fields=f43,f57,f58,f60,f46,f44,f45,f169,f170,f47,f48,f168` | 200 | 14:56:03 | integers ×100; **no `ut` needed**; f43=148610 |
+| `stock/get` | same + `&fltt=2` | 200 | ~15:01:50 | decimals; f43=1481.78, f168=0.32 |
+| `stock/get` | same + `&invt=2` | 200 | 15:01:24 | integers again — `invt` does not rescale |
+| `stock/get` | `...&secid=0.000001` (SZ) | 000 | 15:06:15 | 12 tries, all empty reply |
+| `stock/get` | `...&secid=1.000001` / `116.00700` / `105.AAPL` | 000 | ~15:33 | index, HK, US all dropped → path-scoped |
+| `stock/get` | `https://push2.eastmoney.com/` (control) | 404 | ~15:31 | server reachable; only `/api/qt/*` dropped |
+| `ulist.np/get` | `https://push2.eastmoney.com/api/qt/ulist.np/get?secids=...` | 000 | ~15:32 | never obtained a 200 |
+| `clist/get` | `https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=3&...&fs=m:1+t:2&fields=f12,f13,f14,f2` | 000 | ~15:14 | dropped |
+| `trends2/get` | `https://push2.eastmoney.com/api/qt/stock/trends2/get?secid=1.600519&fields1=f1&fields2=f51,f53&ndays=1&iscr=0` | 000 | ~15:14 | dropped |
+| `kline/get` | `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.600519&...&klt=101&fqt=0&lmt=3` | 000 | ~15:15 | dropped |
+| `stock/get` | `https://push2delay.eastmoney.com/api/qt/stock/get?secid=1.600519&fields=f43,f58` | 000 | ~15:15 | dropped (worked once at 14:57) |
+| `suggest/get` | `https://searchapi.eastmoney.com/api/suggest/get?input=%E8%8C%85%E5%8F%B0&type=14&token=...&count=10` | 200 | 15:05:28 | 1 row, `1.600519`, `沪A` |
+| `suggest/get` | `...input=%E5%AE%81%E5%BE%B7...&count=10` | 200 | 15:05:30 | 10 rows, `TotalCount=203`; AStock + HK mix |
+| `suggest/get` | `...input=600519...` | 200 | 15:05:32 | code lookup works |
+| `suggest/get` | `...input=300750...` | 200 | 15:05:34 | `0.300750`, `深A` |
+| `suggest/get` | `...input=%E8%8B%B9%E6%9E%9C&count=6` | 200 | 15:05:44 | `105.AAPL` UsStock, `185.APC` XETR, `90.BK0666` BK |
+| `suggest/get` | `...input=510300...` | 200 | 15:05:46 | `Classify: Fund`, `1.510300` |
+| `suggest/get` | `...input=zzzqqqxx...` | 200 | 15:05:48 | `Data:null`, `TotalCount:0` |
+| `suggest/get` | `...input=830799` / `835185` / `430047` | 200 | ~15:06 | renumbered to `920799`/`920185`/`920047`, `京A`, prefix `0` |
+| `suggest/get` | `?input=茅台&...` (raw UTF-8, no encoding) | **400** | ~15:18 | Tomcat HTML error page — must percent-encode |
+| `suggest/get` | `?input=%E8%8C%85%E5%8F%B0&...` | 200 | ~15:18 | same data as with `--data-urlencode` |
+| `suggest/get` | `...&type=14` **without** `token` | 200 | ~15:18 | token is optional |

@@ -1,0 +1,21 @@
+[package]
+name = "panban"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "PanBan — a lightweight A-share watchlist that lives on your desktop."
+default-run = "panban"
+
+[[bin]]
+name = "panban"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+panban-ui.workspace = true
+panban-platform.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
