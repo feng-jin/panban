@@ -464,8 +464,10 @@ impl DetailWindow {
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                         let bounds = this.chart_bounds.get();
                         let x = f32::from(event.position.x) - f32::from(bounds.origin.x);
-                        let y = f32::from(event.position.y) - f32::from(bounds.origin.y);
-                        this.hover = Some(point(px(x), px(y)));
+                        // The chart draws in window coordinates, so the crosshair
+                        // must keep the absolute position; only panning needs the
+                        // chart-local x.
+                        this.hover = Some(event.position);
                         if this.dragging {
                             this.pan_to(x, bounds, cx);
                         }
