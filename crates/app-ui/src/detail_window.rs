@@ -40,6 +40,7 @@ impl DetailWindow {
             let _ = native.make_frameless();
             let _ = native.set_corner_radius(f64::from(theme::RADIUS_PANEL));
             let _ = native.set_opacity(app.read(cx).settings.opacity);
+            let _ = native.set_always_on_top(app.read(cx).settings.always_on_top);
         }
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
@@ -362,9 +363,10 @@ impl DetailWindow {
                     div()
                         .absolute()
                         .top(px(6.0))
-                        .left(px(8.0))
-                        .p(px(7.0))
-                        .rounded(px(7.0))
+                        .right(px(charts::AXIS_WIDTH + 6.0))
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(5.0))
                         .bg(rgba(theme::MENU))
                         .border_1()
                         .border_color(rgba(theme::HAIRLINE))
@@ -411,9 +413,10 @@ impl DetailWindow {
                     div()
                         .absolute()
                         .top(px(6.0))
-                        .left(px(8.0))
-                        .p(px(7.0))
-                        .rounded(px(7.0))
+                        .right(px(charts::AXIS_WIDTH + 6.0))
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(5.0))
                         .bg(rgba(theme::MENU))
                         .border_1()
                         .border_color(rgba(theme::HAIRLINE))
