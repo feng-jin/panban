@@ -59,8 +59,13 @@ impl NativeWindow {
 
     fn ns_rect_for(&self, frame: Frame) -> NSRect {
         let screen_height = self.screen_height();
+        // `Frame` is top-left based; Cocoa wants the bottom-left origin, so the
+        // height has to come off as well or every resize slides the window.
         NSRect::new(
-            NSPoint::new(frame.x as f64, screen_height - frame.y as f64),
+            NSPoint::new(
+                frame.x as f64,
+                screen_height - frame.y as f64 - f64::from(frame.height),
+            ),
             NSSize::new(f64::from(frame.width), f64::from(frame.height)),
         )
     }
@@ -186,6 +191,13 @@ impl WindowController for NativeWindow {
     }
 
     fn set_size(&self, width: u32, height: u32) -> Result<(), WindowError> {
+        let mut frame = self.frame()?;
+        frame.width = width;
+        frame.height = height;
+        self.apply_frame(frame)
+    }
+
+    fn resize_keeping_top_left(&self, width: u32, height: u32) -> Result<(), WindowError> {
         let mut frame = self.frame()?;
         frame.width = width;
         frame.height = height;

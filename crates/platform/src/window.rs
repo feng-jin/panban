@@ -40,6 +40,9 @@ pub trait WindowController {
     /// whatever is underneath it.
     fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError>;
     fn set_position(&self, x: i32, y: i32) -> Result<(), WindowError>;
+
+    /// Resizes while keeping the window's top-left corner where it is.
+    fn resize_keeping_top_left(&self, width: u32, height: u32) -> Result<(), WindowError>;
     fn set_size(&self, width: u32, height: u32) -> Result<(), WindowError>;
     fn frame(&self) -> Result<Frame, WindowError>;
     fn show(&self) -> Result<(), WindowError>;
@@ -109,6 +112,10 @@ impl WindowController for NativeWindow {
 
     fn set_size(&self, width: u32, height: u32) -> Result<(), WindowError> {
         self.inner.set_size(width, height)
+    }
+
+    fn resize_keeping_top_left(&self, width: u32, height: u32) -> Result<(), WindowError> {
+        self.inner.resize_keeping_top_left(width, height)
     }
 
     fn frame(&self) -> Result<Frame, WindowError> {

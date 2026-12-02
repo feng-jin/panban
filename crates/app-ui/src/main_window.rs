@@ -10,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_chart::PriceRange;
 use panban_core::{Direction, FeedStatus};
-use panban_platform::NativeWindow;
+use panban_platform::{NativeWindow, WindowController};
 use panban_watchlist::{Board, Symbol};
 
 use crate::app::{DetailTab, PanBanApp};
@@ -189,9 +189,27 @@ impl MainWindow {
                 theme::glyph_button("toggle-chart", "▤").on_click(cx.listener(
                     |this, _, window, cx| {
                         this.app.update(cx, |app, cx| app.toggle_chart(cx));
-                        let height = this.app.read(cx).desired_height() as f32;
+                        let origin = window.bounds().origin;
+                        let height = this.app.read(cx).desired_height();
                         let width = window.bounds().size.width;
-                        window.resize(size(width, px(height)));
+                        window.resize(size(width, px(height as f32)));
+                        let entity = cx.entity();
+                        // GPUI grows the window from its bottom edge, so put the
+                        // top-left back on the next frame (a move, not a resize,
+                        // so it cannot re-enter GPUI's resize handler).
+                        window.on_next_frame(move |_window, cx| {
+                            entity.update(cx, |this, cx| {
+                                let app = this.app.read(cx);
+                                if let Some(native) = &app.main_window
+                                    && let Err(error) = native.set_position(
+                                        f32::from(origin.x).round() as i32,
+                                        f32::from(origin.y).round() as i32,
+                                    )
+                                {
+                                    tracing::warn!(%error, "failed to restore the window position");
+                                }
+                            });
+                        });
                     },
                 )),
             )

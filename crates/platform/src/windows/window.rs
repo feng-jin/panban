@@ -205,6 +205,12 @@ impl WindowController for NativeWindow {
         self.set_frame(frame)
     }
 
+    fn resize_keeping_top_left(&self, width: u32, height: u32) -> Result<(), WindowError> {
+        // Win32 rectangles are already top-left based, so a size change keeps
+        // the origin.
+        self.set_size(width, height)
+    }
+
     fn set_size(&self, width: u32, height: u32) -> Result<(), WindowError> {
         let frame = self.frame()?;
         self.set_frame(Frame {
