@@ -30,6 +30,8 @@ struct Row {
 
 pub struct MainWindow {
     app: Entity<PanBanApp>,
+    /// Pixels the list is scrolled up by.
+    list_scroll: f32,
     input: Entity<InputState>,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
@@ -73,6 +75,7 @@ impl MainWindow {
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
+            list_scroll: 0.0,
             input,
             _observe: observe,
             _subscriptions: vec![subscription],
@@ -291,15 +294,41 @@ impl MainWindow {
             .enumerate()
             .map(|(index, row)| self.row(index, row, cx))
             .collect();
+        let content = children.len() as f32 * 46.0;
+        let viewport = (self
+            .app
+            .read(cx)
+            .last_frame
+            .map(|frame| frame.height as f32)
+            .unwrap_or(162.0)
+            - 36.0
+            - 8.0
+            - 26.0)
+            .max(46.0);
+        let max_scroll = (content - viewport).max(0.0);
+        let offset = self.list_scroll.clamp(0.0, max_scroll);
         div()
             .id("watchlist")
             .flex_1()
-            .min_h(px(92.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(1.0))
-            .children(children)
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                let delta = match event.delta {
+                    ScrollDelta::Pixels(delta) => f32::from(delta.y),
+                    ScrollDelta::Lines(delta) => delta.y * 16.0,
+                };
+                this.list_scroll = (this.list_scroll - delta).clamp(0.0, max_scroll);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .mt(px(-offset))
+                    .children(children),
+            )
             .into_any_element()
     }
 
