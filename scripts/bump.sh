@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Bumps the workspace version, commits, tags and pushes — which starts the
+# release workflow. Usage: scripts/bump.sh 0.1.2
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+VERSION="${1:?usage: scripts/bump.sh <version>}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a semver: $VERSION" >&2; exit 1; }
+[[ -z "$(git status --porcelain)" ]] || { echo "working tree is dirty" >&2; exit 1; }
+[[ "$(git branch --show-current)" == "main" ]] || { echo "not on main" >&2; exit 1; }
+
+git tag -l "v$VERSION" | grep -q . && { echo "tag v$VERSION already exists" >&2; exit 1; }
+
+python3 - "$VERSION" <<'PY'
+import re, sys
+version = sys.argv[1]
+path = "Cargo.toml"
+text = open(path).read()
+text, count = re.subn(r'^version = "[^"]+"', f'version = "{version}"', text, count=1, flags=re.M)
+assert count == 1, "workspace version not found"
+open(path, "w").write(text)
+PY
+
+cargo update -p panban --offline >/dev/null 2>&1 || true
+git add Cargo.toml Cargo.lock
+git commit -q -m "chore: release v$VERSION"
+git push origin main
+git tag -a "v$VERSION" -m "PanBan $VERSION"
+git push origin "v$VERSION"
+
+echo "pushed v$VERSION — release workflow started"
+echo "watch with: gh run watch"
