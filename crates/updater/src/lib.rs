@@ -25,6 +25,8 @@ pub enum UpdateError {
     Verify,
     #[error("网络请求失败：{0}")]
     Network(String),
+    #[error("安装更新失败：{0}")]
+    Install(String),
     #[error("下载内容与清单不一致")]
     Checksum,
 }
@@ -113,6 +115,7 @@ fn parse(version: &str) -> Option<(u64, u64, u64)> {
 }
 
 pub mod client;
+pub mod installer;
 
 #[cfg(test)]
 mod tests {
