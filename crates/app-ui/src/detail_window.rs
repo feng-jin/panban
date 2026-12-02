@@ -201,25 +201,20 @@ impl DetailWindow {
 
         let (volume_text, adjustment) = {
             let app = self.app.read(cx);
-            let (volume, adjustment) = match app.detail.tab {
-                DetailTab::Intraday => (
-                    app.detail
-                        .intraday
-                        .ready()
-                        .and_then(|data| data.last().map(|point| point.volume))
-                        .unwrap_or(0.0),
-                    None,
-                ),
-                DetailTab::Kline => {
-                    let data = app.detail.kline.ready();
-                    (
-                        data.and_then(|data| data.last().map(|bar| bar.volume))
-                            .unwrap_or(0.0),
-                        data.map(|data| data.adjustment.label()),
-                    )
-                }
-            };
-            (format::volume(volume), adjustment.map(str::to_string))
+            // Day-to-date volume, matching the list; a single bar's volume was
+            // meaningless in the header.
+            let volume = app
+                .detail
+                .symbol
+                .as_ref()
+                .and_then(|symbol| app.quotes.get(symbol))
+                .map(|quote| quote.volume)
+                .unwrap_or(0.0);
+            let adjustment = (app.detail.tab == DetailTab::Kline)
+                .then(|| app.detail.kline.ready().map(|data| data.adjustment.label()))
+                .flatten()
+                .map(str::to_string);
+            (format::volume(volume), adjustment)
         };
 
         div()
