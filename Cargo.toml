@@ -5,7 +5,9 @@ members = [
     "crates/app-core",
     "crates/app-ui",
     "crates/chart-data",
+    "crates/eastmoney",
     "crates/platform",
+    "crates/storage",
     "crates/watchlist",
 ]
 
@@ -29,6 +31,9 @@ panban-ui = { path = "crates/app-ui" }
 panban-core = { path = "crates/app-core" }
 panban-watchlist = { path = "crates/watchlist" }
 panban-chart = { path = "crates/chart-data" }
+panban-storage = { path = "crates/storage" }
+panban-eastmoney = { path = "crates/eastmoney" }
+serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 

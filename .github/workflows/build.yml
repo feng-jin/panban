@@ -1,0 +1,61 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  macos:
+    needs: checks
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/bundle-macos.sh
+      - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PanBan-macos
+          path: dist/PanBan-macos.zip
+
+  windows:
+    needs: checks
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --bin panban
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/panban.exe dist/PanBan.exe
+          Copy-Item assets/icon.ico dist/PanBan.ico
+          Compress-Archive -Path dist/PanBan.exe, dist/PanBan.ico -DestinationPath dist/PanBan-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PanBan-windows
+          path: dist/PanBan-windows.zip

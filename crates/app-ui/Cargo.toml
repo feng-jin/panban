@@ -13,6 +13,7 @@ panban-platform.workspace = true
 panban-core.workspace = true
 panban-chart.workspace = true
 panban-watchlist.workspace = true
+panban-storage.workspace = true
 chrono.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

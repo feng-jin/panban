@@ -17,6 +17,7 @@ use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
 use panban_platform::tray::TrayHandle;
 use panban_platform::{Frame, NativeWindow, WindowController};
+use panban_storage::{Store, StoredSettings, StoredWindow};
 use panban_watchlist::{Symbol, WatchItem, Watchlist};
 use tracing::{debug, error, warn};
 
@@ -130,6 +131,7 @@ pub struct RowMenu {
 
 pub struct PanBanApp {
     provider: Arc<dyn MarketData>,
+    provider_label: &'static str,
     pub watchlist: Watchlist,
     pub quotes: QuoteBook,
     pub health: FeedHealth,
@@ -145,12 +147,22 @@ pub struct PanBanApp {
     pub session: SessionState,
     pub detail_window: Option<AnyWindowHandle>,
     pub settings_window: Option<AnyWindowHandle>,
+    pub stored_main_window: Option<StoredWindow>,
+    /// Whether the floating window is currently ordered out.
+    hidden: bool,
+    store: Option<Store>,
+    last_saved_frame: Option<Frame>,
     _hotkey: Option<HotkeyHandle>,
     _tray: Option<TrayHandle>,
 }
 
 impl PanBanApp {
-    pub fn new(provider: Arc<dyn MarketData>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        provider: Arc<dyn MarketData>,
+        provider_label: &'static str,
+        store: Option<Store>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let hotkey_label = Hotkey::default().to_string();
         let tray = match TrayHandle::install() {
             Ok(tray) => Some(tray),
@@ -177,6 +189,7 @@ impl PanBanApp {
         let now = now_ms();
         let mut app = Self {
             provider,
+            provider_label,
             watchlist: Watchlist::default(),
             quotes: QuoteBook::default(),
             health: FeedHealth {
@@ -195,15 +208,110 @@ impl PanBanApp {
             session: clock::session_state(now),
             detail_window: None,
             settings_window: None,
+            stored_main_window: None,
+            hidden: false,
+            store,
+            last_saved_frame: None,
             _hotkey: hotkey,
             _tray: tray,
         };
-        // Phase 2 seeds a short list so the window is usable before storage
-        // lands; adding/removing still exercises the real watchlist rules.
-        app.seed_demo_watchlist();
+        app.restore_persisted_state();
+        if app.watchlist.is_empty() && app.stored_main_window.is_none() {
+            // A brand-new profile: seed a short list so the first launch is not
+            // an empty box. Deleting them all is persisted and not re-seeded.
+            app.seed_demo_watchlist();
+            app.persist_watchlist();
+        }
         app.start_event_loop(cx);
         app.start_quote_loop(cx);
         app
+    }
+
+    /// Loads watchlist, settings and the main window frame from SQLite.
+    fn restore_persisted_state(&mut self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        match store.load_watchlist() {
+            Ok(items) if !items.is_empty() => {
+                self.watchlist = Watchlist::new(items);
+            }
+            Ok(_) => {}
+            Err(error) => warn!(%error, "failed to load the watchlist"),
+        }
+        match store.load_settings() {
+            Ok(StoredSettings {
+                always_on_top,
+                opacity,
+                // Click-through must never be restored silently: if it were on
+                // when the app quit, the user would come back to a window that
+                // ignores the mouse.
+                passthrough: _,
+            }) => {
+                self.settings = AppSettings {
+                    always_on_top,
+                    opacity,
+                    passthrough: false,
+                };
+            }
+            Err(error) => warn!(%error, "failed to load settings"),
+        }
+        match store.load_window("main") {
+            Ok(window) => self.stored_main_window = window,
+            Err(error) => warn!(%error, "failed to load window state"),
+        }
+    }
+
+    fn persist_watchlist(&mut self) {
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        if let Err(error) = store.save_watchlist(self.watchlist.items()) {
+            warn!(%error, "failed to persist the watchlist");
+        }
+    }
+
+    fn persist_settings(&mut self) {
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        let settings = StoredSettings {
+            always_on_top: self.settings.always_on_top,
+            opacity: self.settings.opacity,
+            passthrough: self.settings.passthrough,
+        };
+        if let Err(error) = store.save_settings(&settings) {
+            warn!(%error, "failed to persist settings");
+        }
+    }
+
+    /// Writes the current window frame when it changed since the last save.
+    pub fn persist_window_if_changed(&mut self) {
+        let Some(frame) = self
+            .main_window
+            .as_ref()
+            .and_then(|native| native.frame().ok())
+        else {
+            return;
+        };
+        if self.last_saved_frame == Some(frame) {
+            return;
+        }
+        self.last_saved_frame = Some(frame);
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        if let Err(error) = store.save_window(
+            "main",
+            StoredWindow {
+                x: frame.x,
+                y: frame.y,
+                width: frame.width,
+                height: frame.height,
+            },
+        ) {
+            warn!(%error, "failed to persist window state");
+        }
     }
 
     fn seed_demo_watchlist(&mut self) {
@@ -262,18 +370,21 @@ impl PanBanApp {
     pub fn set_always_on_top(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.settings.always_on_top = enabled;
         self.apply_settings();
+        self.persist_settings();
         cx.notify();
     }
 
     pub fn set_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
         self.settings.opacity = opacity.clamp(0.6, 1.0);
         self.apply_settings();
+        self.persist_settings();
         cx.notify();
     }
 
     pub fn set_passthrough(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.settings.passthrough = enabled;
         self.apply_settings();
+        self.persist_settings();
         cx.notify();
     }
 
@@ -295,20 +406,22 @@ impl PanBanApp {
     }
 
     /// Hides the floating window (the menu-bar entry brings it back).
-    pub fn hide_main_window(&self) {
+    pub fn hide_main_window(&mut self) {
         if let Some(native) = &self.main_window
             && let Err(error) = native.hide()
         {
             error!(%error, "failed to hide the window");
         }
+        self.hidden = true;
     }
 
-    fn show_main_window(&self) {
+    fn show_main_window(&mut self) {
         if let Some(native) = &self.main_window
             && let Err(error) = native.show()
         {
             error!(%error, "failed to show the window");
         }
+        self.hidden = false;
     }
 
     pub fn add_symbol(&mut self, hit: &SearchHit, cx: &mut Context<Self>) {
@@ -319,6 +432,7 @@ impl PanBanApp {
                 self.search.query.clear();
                 self.search.hits.clear();
                 debug!(symbol = %hit.symbol, "added to watchlist");
+                self.persist_watchlist();
                 self.request_quotes_now(cx);
             }
             Err(error) => {
@@ -333,6 +447,7 @@ impl PanBanApp {
             warn!(%error, "failed to remove from watchlist");
         }
         self.quotes.remove(symbol);
+        self.persist_watchlist();
         self.row_menu = None;
         if self.detail.symbol.as_ref() == Some(symbol) {
             self.detail = DetailState::default();
@@ -433,7 +548,14 @@ impl PanBanApp {
         }
         self.detail.tab = tab;
         if tab == DetailTab::Kline && matches!(self.detail.kline, LoadState::Idle) {
-            self.load_kline(cx);
+            if let Some(symbol) = self.detail.symbol.clone()
+                && let Some(data) = self.cached_kline(&symbol)
+            {
+                self.detail.kline = LoadState::Ready(data);
+            }
+            if matches!(self.detail.kline, LoadState::Idle) {
+                self.load_kline(cx);
+            }
         }
         cx.notify();
     }
@@ -477,13 +599,49 @@ impl PanBanApp {
         cx.notify();
     }
 
+    /// Loads an intraday snapshot from SQLite when it is fresh enough to paint
+    /// immediately; the network refresh still runs afterwards.
+    fn cached_intraday(&self, symbol: &Symbol) -> Option<IntradayData> {
+        let store = self.store.as_ref()?;
+        store.load_intraday(symbol, 60_000, now_ms()).ok().flatten()
+    }
+
+    fn cached_kline(&self, symbol: &Symbol) -> Option<KlineData> {
+        let store = self.store.as_ref()?;
+        store
+            .load_kline(symbol, self.detail.adjustment, 6 * 3600 * 1000, now_ms())
+            .ok()
+            .flatten()
+    }
+
+    fn cache_intraday(&mut self, data: &IntradayData) {
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        if let Err(error) = store.save_intraday(data, now_ms()) {
+            warn!(%error, "failed to cache intraday data");
+        }
+    }
+
+    fn cache_kline(&mut self, data: &KlineData) {
+        let Some(store) = &mut self.store else {
+            return;
+        };
+        if let Err(error) = store.save_kline(data, now_ms()) {
+            warn!(%error, "failed to cache kline data");
+        }
+    }
+
     fn load_detail(&mut self, cx: &mut Context<Self>) {
         let Some(symbol) = self.detail.symbol.clone() else {
             return;
         };
         self.detail.generation = self.detail.generation.wrapping_add(1);
         let generation = self.detail.generation;
-        self.detail.intraday = LoadState::Loading;
+        self.detail.intraday = match self.cached_intraday(&symbol) {
+            Some(data) => LoadState::Ready(data),
+            None => LoadState::Loading,
+        };
         if self.detail.tab == DetailTab::Kline && matches!(self.detail.kline, LoadState::Idle) {
             self.detail.kline = LoadState::Loading;
         }
@@ -504,12 +662,20 @@ impl PanBanApp {
                     return;
                 }
                 this.detail.intraday = match intraday {
-                    Ok(data) => LoadState::Ready(data.sanitize()),
+                    Ok(data) => {
+                        let data = data.sanitize();
+                        this.cache_intraday(&data);
+                        LoadState::Ready(data)
+                    }
                     Err(error) => LoadState::Failed(error.to_string()),
                 };
                 if let Some(kline) = kline {
                     this.detail.kline = match kline {
-                        Ok(data) => LoadState::Ready(data.sanitize()),
+                        Ok(data) => {
+                            let data = data.sanitize();
+                            this.cache_kline(&data);
+                            LoadState::Ready(data)
+                        }
                         Err(error) => LoadState::Failed(error.to_string()),
                     };
                 }
@@ -535,7 +701,11 @@ impl PanBanApp {
                     return;
                 }
                 this.detail.kline = match result {
-                    Ok(data) => LoadState::Ready(data.sanitize()),
+                    Ok(data) => {
+                        let data = data.sanitize();
+                        this.cache_kline(&data);
+                        LoadState::Ready(data)
+                    }
                     Err(error) => LoadState::Failed(error.to_string()),
                 };
                 cx.notify();
@@ -563,7 +733,9 @@ impl PanBanApp {
                     return;
                 }
                 if let Ok(data) = result {
-                    this.detail.intraday = LoadState::Ready(data.sanitize());
+                    let data = data.sanitize();
+                    this.cache_intraday(&data);
+                    this.detail.intraday = LoadState::Ready(data);
                     cx.notify();
                 }
             });
@@ -612,12 +784,20 @@ impl PanBanApp {
             let mut detail_tick = 0u32;
             loop {
                 cx.background_executor().timer(QUOTE_INTERVAL).await;
-                let Some((provider, symbols)) = this
-                    .update(cx, |this, _| (this.provider.clone(), this.symbols()))
+                detail_tick += 1;
+                let Some((provider, symbols, hidden)) = this
+                    .update(cx, |this, _| {
+                        (this.provider.clone(), this.symbols(), this.hidden)
+                    })
                     .ok()
                 else {
                     break;
                 };
+                // A hidden widget has nothing to repaint: poll once every 15s
+                // instead of every 3s to stay a good citizen of a public API.
+                if hidden && !detail_tick.is_multiple_of(5) {
+                    continue;
+                }
                 if !symbols.is_empty() {
                     let result = provider.quotes(&symbols).await;
                     let alive = this
@@ -627,10 +807,10 @@ impl PanBanApp {
                         break;
                     }
                 }
-                detail_tick += 1;
                 let refreshed = this
                     .update(cx, |this, cx| {
                         this.refresh_frame();
+                        this.persist_window_if_changed();
                         if detail_tick.is_multiple_of(2) {
                             this.refresh_intraday_if_open(cx);
                         }
@@ -646,6 +826,14 @@ impl PanBanApp {
     }
 
     /// Colour for a price change, following the A-share convention.
+    pub fn provider_label(&self) -> &'static str {
+        self.provider_label
+    }
+
+    pub fn is_mock(&self) -> bool {
+        self.provider_label == "模拟数据"
+    }
+
     pub fn change_color(direction: panban_core::Direction) -> u32 {
         match direction {
             panban_core::Direction::Up => theme::UP,

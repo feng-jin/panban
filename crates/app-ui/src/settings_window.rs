@@ -103,6 +103,7 @@ impl Render for SettingsWindow {
         let hotkey_error = app.hotkey_error.clone();
         let frame = app.frame_summary();
         let count = app.watchlist.len();
+        let provider = app.provider_label();
 
         let status_color = match status {
             FeedStatus::Live => theme::DOWN,
@@ -165,11 +166,7 @@ impl Render for SettingsWindow {
                                     .items_center()
                                     .justify_between()
                                     .child(theme::text(12.5).child("窗口透明度"))
-                                    .child(theme::mono(
-                                        opacity_percent,
-                                        11.0,
-                                        theme::TEXT_MUTED,
-                                    )),
+                                    .child(theme::mono(opacity_percent, 11.0, theme::TEXT_MUTED)),
                             )
                             .child(Slider::new(&self.opacity).w_full()),
                     )
@@ -218,7 +215,12 @@ impl Render for SettingsWindow {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
-                                            .child(div().size(px(5.0)).rounded_full().bg(rgba(status_color)))
+                                            .child(
+                                                div()
+                                                    .size(px(5.0))
+                                                    .rounded_full()
+                                                    .bg(rgba(status_color)),
+                                            )
                                             .child(
                                                 div()
                                                     .text_size(px(10.5))
@@ -235,7 +237,9 @@ impl Render for SettingsWindow {
                                 div()
                                     .text_size(px(10.0))
                                     .text_color(rgba(theme::TEXT_FAINT))
-                                    .child("数据来源 东方财富公开行情接口 · 仅供个人参考，不构成投资建议"),
+                                    .child(format!(
+                                        "数据来源 {provider} · 仅供个人参考，不构成投资建议"
+                                    )),
                             ),
                     )
                     .child(

@@ -5,31 +5,57 @@ over the screen. Built with Rust, GPUI and GPUI Kit.
 
 ## Status
 
-Phase 1 (desktop shell) and Phase 2 (complete UI on mock data) are implemented
-and verified on macOS:
+V1 features implemented and verified on macOS (Apple Silicon):
 
-- frameless, rounded, frosted floating window with no native title bar
-- always-on-top, per-window opacity, click-through ("mouse passthrough")
-- drag from the custom title bar, resize from the bottom-right grip
+- floating, frameless, frosted watchlist window with rounded corners
+- always-on-top, window opacity, click-through, custom drag and resize grip
 - global shortcut `⌥⇧Space` (macOS) / `Ctrl+Shift+Space` (Windows) restores
   interaction; the menu bar (macOS) / notification area (Windows) entry offers
   show, hide, restore and quit
-- watchlist with A-share colour rules, search by name or code, add, delete via
-  the right-click menu, and an empty state
-- detail window with an intraday chart (price, average line, previous close,
-  volume) and a daily-K candlestick chart, crosshair tooltips, wheel zoom and
-  drag panning; one detail window is reused per selection
-- settings window with always-on-top, click-through, opacity, shortcut state
-  and data status
+- watchlist with A-share colour rules, search by name or code (live Eastmoney
+  search), add, delete via the right-click menu, empty state
+- stock detail window with intraday (price, average, previous close, volume)
+  and daily-K candlesticks, crosshair tooltips, wheel zoom, drag panning; one
+  detail window reused per selection
+- settings window (topmost, click-through, opacity, shortcut state, feed status)
+- SQLite persistence for watchlist, settings, window position/size and quote
+  caches, restored on restart
+- feed health states: 正常 / 延迟 / 陈旧 / 已断开 / 休市, with a 15s poll while
+  the window is hidden instead of 3s
 
-Market data is still the deterministic mock (`panban-core::mock`) and the
-watchlist lives in memory: persistence and the Eastmoney provider are Phase 3
-and 4 work. The window says so in its footer ("行情" status) and the mock is
-never presented as a real quote.
+Market data comes from Eastmoney's public endpoints (`crates/eastmoney`). What
+was verified against live responses from this machine:
 
-Windows code is written and type-checked with
-`cargo check --target x86_64-pc-windows-msvc -p panban-platform`, but has not
-been run on Windows hardware yet.
+- stock search (`searchapi.eastmoney.com/api/suggest/get`) — verified, used by
+  the running app
+- realtime single quote (`push2.eastmoney.com/api/qt/stock/get`) — verified,
+  including the live prices shown in the app once
+
+Batch quotes, intraday (`trends2`) and daily K (`kline`) parsing is implemented
+from the documented response contracts but could **not** be verified end to end:
+the quote edge (`push2*.eastmoney.com/api/qt/*`) drops this network's requests
+most of the time (empty replies, HTTP 000) and only occasionally answered. Those
+three paths validate every column and fall back to the verified single-quote
+endpoint when a batch response does not match, and the UI shows an explicit
+error with a retry button instead of pretending to have data. Re-verify them
+with `cargo run -p panban-eastmoney --example probe` on a network that can reach
+the endpoints, and record the real fixtures in `docs/eastmoney-api.md`.
+
+Windows code is written and type-checked
+(`cargo check --target x86_64-pc-windows-msvc -p panban-platform`) but has not
+been run on Windows hardware.
+
+## Install / run
+
+macOS app bundle:
+
+```bash
+./scripts/bundle-macos.sh
+open dist/PanBan.app
+```
+
+The bundle is ad-hoc signed; distribution needs a Developer ID certificate.
+Windows (built in CI) ships `PanBan.exe` from `cargo build --release --bin panban`.
 
 ## Requirements
 
@@ -50,9 +76,12 @@ Logs go to stderr; raise detail with `RUST_LOG=debug`.
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+`PANBAN_MOCK=1 cargo run -p panban` runs the UI against deterministic mock
+quotes instead of the network.
 
 Windows-specific compile check (needs the Windows target installed):
 `rustup target add x86_64-pc-windows-msvc`, then
@@ -61,7 +90,12 @@ Windows-specific compile check (needs the Windows target installed):
 ## Layout
 
 ```text
-apps/desktop        binary: logging, GPUI bootstrap, window creation
+apps/desktop        binary: logging, GPUI bootstrap, provider selection
 crates/platform     native window/tray/hotkey layer (AppKit, Win32); no GPUI
 crates/app-ui       GPUI views, chart drawing, design tokens
+crates/app-core     state, feed health, trading clock, MarketData contract
+crates/eastmoney    Eastmoney HTTP provider (implements MarketData)
+crates/watchlist    Symbol/market rules and the watchlist
+crates/chart-data   chart models, sanitising, viewport maths
+crates/storage      SQLite migrations, watchlist/settings/window/cache
 ```

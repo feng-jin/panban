@@ -4,10 +4,11 @@
   `str::trim_prefix`, which does not compile on older stable releases.
 - GUI is GPUI + GPUI Kit (`gpui-kit = "=0.12.0"`). Do not add a second UI
   toolkit, WebView, Electron, Tauri, Node or Python runtime.
-- Dependency direction:
-  `apps/desktop -> app-ui -> app-core -> {eastmoney, watchlist, chart-data, storage}`
-  and `app-ui -> platform`. `platform` must not depend on GPUI; it adopts a
-  window through `raw-window-handle`. UI never performs HTTP or SQLite access.
+- Dependency direction: `apps/desktop -> app-ui -> {app-core, platform}` and
+  `app-core -> {watchlist, chart-data, storage}`. `eastmoney` implements the
+  `MarketData` contract from `app-core`; `app-core` never depends on a
+  transport. `platform` must not depend on GPUI; it adopts a window through
+  `raw-window-handle`. UI never performs HTTP or SQLite access directly.
 - Never reach into GPUI private structures to find a native window. Use the
   public `HasWindowHandle` implementation plus AppKit/Win32.
 - Market data comes only from Eastmoney's public HTTP endpoints, behind the

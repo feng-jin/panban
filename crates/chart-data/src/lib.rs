@@ -61,7 +61,7 @@ pub struct IntradayPoint {
     pub amount: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IntradayData {
     pub symbol: Symbol,
     /// Yesterday's close, the reference line of the chart.
@@ -69,7 +69,7 @@ pub struct IntradayData {
     pub points: Vec<IntradayPoint>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KlineData {
     pub symbol: Symbol,
     pub adjustment: Adjustment,

@@ -1,0 +1,252 @@
+//! Realtime quotes.
+//!
+//! Single-stock `stock/get` is verified. Batch `ulist.np/get` could not be
+//! verified from this network, so it is parsed defensively and the caller falls
+//! back to single requests per symbol the moment the batch payload does not
+//! look like the documented `{"data":{"diff":[...]}}` shape.
+
+use serde_json::Value;
+
+use crate::client::{BASE_PUSH, EastmoneyClient};
+use crate::errors::EastmoneyError;
+use crate::parser::{envelope_data, now_ms, number, text};
+use panban_core::Quote;
+use panban_watchlist::Symbol;
+
+/// Most public quote endpoints accept a batch of this size comfortably.
+const BATCH_SIZE: usize = 40;
+
+const QUOTE_FIELDS: &str = "f43,f44,f45,f46,f47,f48,f57,f58,f60,f168,f169,f170";
+
+/// Requested batch fields; keep the parse below in sync.
+const BATCH_FIELDS: &str = "f2,f3,f4,f5,f6,f8,f12,f13,f14,f15,f16,f17,f18";
+
+pub async fn quote(client: &EastmoneyClient, symbol: &Symbol) -> Result<Quote, EastmoneyError> {
+    let client = client.clone();
+    let symbol = symbol.clone();
+    let worker = client.clone();
+    client
+        .spawn(async move { fetch_single(&worker, &symbol).await })
+        .await
+}
+
+pub async fn quotes(
+    client: &EastmoneyClient,
+    symbols: &[Symbol],
+) -> Result<Vec<Quote>, EastmoneyError> {
+    let client = client.clone();
+    let symbols = symbols.to_vec();
+    let worker = client.clone();
+    client
+        .spawn(async move { fetch_many(&worker, &symbols).await })
+        .await
+}
+
+async fn fetch_single(client: &EastmoneyClient, symbol: &Symbol) -> Result<Quote, EastmoneyError> {
+    let url = format!("{BASE_PUSH}/api/qt/stock/get");
+    let params = [
+        ("secid", symbol.secid()),
+        ("fields", QUOTE_FIELDS.to_string()),
+        ("fltt", "2".to_string()),
+    ];
+    let body = client.get_json(&url, &params).await?;
+    parse_quote(&body, symbol)
+}
+
+async fn fetch_many(
+    client: &EastmoneyClient,
+    symbols: &[Symbol],
+) -> Result<Vec<Quote>, EastmoneyError> {
+    let mut collected = Vec::with_capacity(symbols.len());
+    for chunk in symbols.chunks(BATCH_SIZE) {
+        match fetch_batch(client, chunk).await {
+            Ok(quotes) if quotes.len() == chunk.len() => collected.extend(quotes),
+            Ok(_) | Err(_) => {
+                // Any mismatch falls back to the verified per-symbol endpoint;
+                // correctness beats request count.
+                for symbol in chunk {
+                    collected.push(fetch_single(client, symbol).await?);
+                }
+            }
+        }
+    }
+    Ok(collected)
+}
+
+async fn fetch_batch(
+    client: &EastmoneyClient,
+    symbols: &[Symbol],
+) -> Result<Vec<Quote>, EastmoneyError> {
+    let url = format!("{BASE_PUSH}/api/qt/ulist.np/get");
+    let secids = symbols
+        .iter()
+        .map(Symbol::secid)
+        .collect::<Vec<_>>()
+        .join(",");
+    let params = [
+        ("secids", secids),
+        ("fields", BATCH_FIELDS.to_string()),
+        ("fltt", "2".to_string()),
+        ("invt", "2".to_string()),
+    ];
+    let body = client.get_json(&url, &params).await?;
+    parse_batch(&body, symbols)
+}
+
+pub fn parse_quote(body: &Value, symbol: &Symbol) -> Result<Quote, EastmoneyError> {
+    let data = envelope_data(body)?;
+    let last = number(data, "f43").unwrap_or(0.0);
+    if last <= 0.0 && number(data, "f60").unwrap_or(0.0) <= 0.0 {
+        // Suspended or pre-open: no trade and no previous close either.
+        return Err(EastmoneyError::Empty);
+    }
+    Ok(Quote {
+        symbol: symbol.clone(),
+        name: text(data, "f58").unwrap_or_else(|| symbol.code.clone()),
+        last: last.max(0.0),
+        prev_close: number(data, "f60").unwrap_or(0.0),
+        open: number(data, "f46").unwrap_or(0.0),
+        high: number(data, "f44").unwrap_or(0.0),
+        low: number(data, "f45").unwrap_or(0.0),
+        volume: number(data, "f47").unwrap_or(0.0),
+        amount: number(data, "f48").unwrap_or(0.0),
+        turnover: number(data, "f168"),
+        updated_at: now_ms(),
+    })
+}
+
+/// Parses `ulist.np/get`. `diff` is an array in some deployments and an object
+/// keyed by index in others; both are accepted.
+pub fn parse_batch(body: &Value, requested: &[Symbol]) -> Result<Vec<Quote>, EastmoneyError> {
+    let data = envelope_data(body)?;
+    let Some(diff) = data.get("diff") else {
+        return Err(EastmoneyError::Decode("批量行情缺少 diff 字段".into()));
+    };
+
+    let rows: Vec<&Value> = match diff {
+        Value::Array(rows) => rows.iter().collect(),
+        Value::Object(map) => map.values().collect(),
+        _ => {
+            return Err(EastmoneyError::Decode(
+                "批量行情 diff 既不是数组也不是对象".into(),
+            ));
+        }
+    };
+    if rows.is_empty() {
+        return Err(EastmoneyError::Empty);
+    }
+
+    let mut quotes = Vec::with_capacity(requested.len());
+    for symbol in requested {
+        let Some(row) = rows
+            .iter()
+            .find(|row| text(row, "f12").as_deref() == Some(symbol.code.as_str()))
+        else {
+            continue;
+        };
+        let last = number(row, "f2").unwrap_or(0.0);
+        let prev_close = number(row, "f18").unwrap_or(0.0);
+        if last <= 0.0 && prev_close <= 0.0 {
+            continue;
+        }
+        quotes.push(Quote {
+            symbol: symbol.clone(),
+            name: text(row, "f14").unwrap_or_else(|| symbol.code.clone()),
+            last: last.max(0.0),
+            prev_close,
+            open: number(row, "f17").unwrap_or(0.0),
+            high: number(row, "f15").unwrap_or(0.0),
+            low: number(row, "f16").unwrap_or(0.0),
+            volume: number(row, "f5").unwrap_or(0.0),
+            amount: number(row, "f6").unwrap_or(0.0),
+            turnover: number(row, "f8"),
+            updated_at: now_ms(),
+        });
+    }
+    Ok(quotes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use panban_watchlist::Market;
+
+    // Copied from a live `stock/get?fltt=2` response (2026-12-02 15:01).
+    const SINGLE: &str = r#"{"rc":0,"rt":4,"svr":175648169,"lt":1,"full":1,
+      "data":{"f43":1481.78,"f44":1494.74,"f45":1462.0,"f46":1470.58,"f47":39828,
+      "f48":5897556354.0,"f57":"600519","f58":"贵州茅台","f60":1481.06,
+      "f168":0.32,"f169":0.72,"f170":0.05}}"#;
+
+    #[test]
+    fn parses_the_verified_single_quote() {
+        let quote = parse_quote(
+            &serde_json::from_str(SINGLE).unwrap(),
+            &Symbol::new("600519", Market::Shanghai),
+        )
+        .unwrap();
+        assert_eq!(quote.name, "贵州茅台");
+        assert!((quote.last - 1481.78).abs() < 1e-9);
+        assert!((quote.prev_close - 1481.06).abs() < 1e-9);
+        assert!((quote.change() - 0.72).abs() < 1e-9);
+        assert!((quote.volume - 39828.0).abs() < 1e-9);
+        assert_eq!(quote.turnover, Some(0.32));
+        assert!(quote.has_price());
+    }
+
+    #[test]
+    fn suspended_or_null_quote_is_empty_not_zero() {
+        let null: Value = serde_json::json!({"rc":0,"data":null});
+        assert!(matches!(
+            parse_quote(&null, &Symbol::new("600519", Market::Shanghai)),
+            Err(EastmoneyError::Empty)
+        ));
+
+        let suspended: Value = serde_json::json!({"rc":0,"data":{"f43":"-","f60":"-"}});
+        assert!(matches!(
+            parse_quote(&suspended, &Symbol::new("600519", Market::Shanghai)),
+            Err(EastmoneyError::Empty)
+        ));
+    }
+
+    #[test]
+    fn batch_parses_array_and_object_diffs_without_crossing_markets() {
+        let requested = [
+            Symbol::new("000001", Market::Shenzhen),
+            Symbol::new("920799", Market::Beijing),
+        ];
+        let array: Value = serde_json::json!({"rc":0,"data":{"total":2,"diff":[
+            {"f2":12.34,"f3":1.2,"f12":"000001","f13":0,"f14":"平安银行","f15":12.5,"f16":12.1,"f17":12.2,"f18":12.19},
+            {"f2":0.0,"f12":"920799","f13":0,"f14":"艾融软件","f18":8.8}
+        ]}});
+        let quotes = parse_batch(&array, &requested).unwrap();
+        assert_eq!(quotes.len(), 2);
+        assert_eq!(quotes[0].symbol.market, Market::Shenzhen);
+        assert_eq!(
+            quotes[1].symbol.market,
+            Market::Beijing,
+            "market comes from the request, not f13"
+        );
+
+        let object: Value = serde_json::json!({"rc":0,"data":{"diff":{
+            "0":{"f2":12.34,"f12":"000001","f14":"平安银行","f18":12.19}
+        }}});
+        let quotes = parse_batch(&object, &requested).unwrap();
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].symbol.code, "000001");
+    }
+
+    #[test]
+    fn batch_shape_mismatch_is_an_error_so_the_caller_can_fall_back() {
+        let requested = [Symbol::new("600519", Market::Shanghai)];
+        let wrong: Value = serde_json::json!({"rc":0,"data":{"x":[]}});
+        assert!(matches!(
+            parse_batch(&wrong, &requested),
+            Err(EastmoneyError::Decode(_))
+        ));
+        let empty: Value = serde_json::json!({"rc":0,"data":{"diff":[]}});
+        assert!(matches!(
+            parse_batch(&empty, &requested),
+            Err(EastmoneyError::Empty)
+        ));
+    }
+}

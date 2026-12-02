@@ -1,0 +1,23 @@
+[package]
+name = "panban-eastmoney"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Eastmoney public quote HTTP provider for PanBan."
+
+[dependencies]
+panban-core.workspace = true
+panban-chart.workspace = true
+panban-watchlist.workspace = true
+reqwest = { version = "0.13", features = ["json", "query"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+futures-lite = "2"

@@ -113,6 +113,7 @@ impl MainWindow {
 
     fn header(&self, passthrough: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.clone();
+        let is_mock = self.app.read(cx).is_mock();
         let drag_area = div()
             .id("titlebar-drag")
             .flex_1()
@@ -138,7 +139,19 @@ impl MainWindow {
                     .text_size(px(9.0))
                     .text_color(rgba(theme::TEXT_FAINT))
                     .child("PANBAN"),
-            );
+            )
+            .when(is_mock, |this| {
+                this.child(
+                    div()
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded(px(3.0))
+                        .bg(rgba(theme::WARN_TINT))
+                        .text_size(px(8.5))
+                        .text_color(rgba(theme::WARN))
+                        .child("模拟"),
+                )
+            });
 
         div()
             .h(px(42.0))
@@ -163,7 +176,7 @@ impl MainWindow {
             )))
             .child(
                 theme::glyph_button("hide-to-tray", "×").on_click(cx.listener(|this, _, _, cx| {
-                    this.app.read(cx).hide_main_window();
+                    this.app.update(cx, |app, _| app.hide_main_window());
                 })),
             )
     }
@@ -651,20 +664,56 @@ impl Render for MainWindow {
 }
 
 /// Opens the floating window (or reports why it could not be created).
+/// A saved frame is only used when part of it still lands on a connected
+/// display; otherwise the window opens at the default position.
+fn frame_is_reachable(window: &panban_storage::StoredWindow, displays: &[Bounds<Pixels>]) -> bool {
+    if window.width < MIN_WIDTH as u32 || window.height < MIN_HEIGHT as u32 {
+        return false;
+    }
+    let saved = Bounds::new(
+        point(px(window.x as f32), px(window.y as f32)),
+        size(px(window.width as f32), px(window.height as f32)),
+    );
+    displays.iter().any(|display| {
+        saved.origin.x < display.origin.x + display.size.width
+            && saved.origin.x + saved.size.width > display.origin.x
+            && saved.origin.y < display.origin.y + display.size.height
+            && saved.origin.y + saved.size.height > display.origin.y
+    })
+}
+
 pub fn open(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
     let window_size = size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT));
-    let bounds = match cx.primary_display() {
-        Some(display) => {
-            let visible = display.visible_bounds();
-            Bounds::new(
-                point(
-                    visible.origin.x + visible.size.width - window_size.width - px(28.0),
-                    visible.origin.y + px(28.0),
-                ),
-                window_size,
-            )
-        }
-        None => Bounds::centered(None, window_size, cx),
+    let displays: Vec<Bounds<Pixels>> = cx
+        .displays()
+        .iter()
+        .map(|display| display.visible_bounds())
+        .collect();
+    let stored = app
+        .read(cx)
+        .stored_main_window
+        .filter(|window| frame_is_reachable(window, &displays));
+    let bounds = match stored {
+        Some(window) => Bounds::new(
+            point(px(window.x as f32), px(window.y as f32)),
+            size(
+                px(window.width.max(MIN_WIDTH as u32) as f32),
+                px(window.height.max(MIN_HEIGHT as u32) as f32),
+            ),
+        ),
+        None => match cx.primary_display() {
+            Some(display) => {
+                let visible = display.visible_bounds();
+                Bounds::new(
+                    point(
+                        visible.origin.x + visible.size.width - window_size.width - px(28.0),
+                        visible.origin.y + px(28.0),
+                    ),
+                    window_size,
+                )
+            }
+            None => Bounds::centered(None, window_size, cx),
+        },
     };
 
     let options = WindowOptions {
