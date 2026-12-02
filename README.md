@@ -7,16 +7,20 @@ over the screen. Built with Rust, GPUI and GPUI Kit.
 
 V1 features implemented and verified on macOS (Apple Silicon):
 
-- floating, frameless, frosted watchlist window with rounded corners
+- floating, frameless, frosted watchlist window with rounded corners; its
+  height hugs the content (header + rows + footer) while the width stays
+  resizable
 - always-on-top, window opacity, click-through, custom drag and resize grip
 - global shortcut `⌥⇧Space` (macOS) / `Ctrl+Shift+Space` (Windows) restores
   interaction; the menu bar (macOS) / notification area (Windows) entry offers
   show, hide, restore and quit
 - watchlist with A-share colour rules, search by name or code (live Eastmoney
   search), add, delete via the right-click menu, empty state
-- stock detail window with intraday (price, average, previous close, volume)
-  and daily-K candlesticks, crosshair tooltips, wheel zoom, drag panning; one
-  detail window reused per selection
+- a click drills into the stock **inside the same window**: the floating window
+  grows to 372pt and shows intraday or daily-K with a crosshair, a back arrow
+  returns to the list. No second window appears; the standalone detail window
+  (with wheel zoom and drag panning) is still reachable from the right-click
+  menu
 - settings window (topmost, click-through, opacity, shortcut state, feed status,
   and the 东方财富 / 新浪财经 data-source selector)
 - SQLite persistence for watchlist, settings, window position/size and quote

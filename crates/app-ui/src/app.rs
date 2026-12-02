@@ -157,6 +157,9 @@ pub struct PanBanApp {
     pub detail_window: Option<AnyWindowHandle>,
     pub settings_window: Option<AnyWindowHandle>,
     pub stored_main_window: Option<StoredWindow>,
+    /// The detail view is rendered inside the floating window instead of a
+    /// separate one, so a click never opens another window.
+    pub inline_detail: bool,
     /// Whether the floating window is currently ordered out.
     hidden: bool,
     store: Option<Store>,
@@ -257,6 +260,7 @@ impl PanBanApp {
             detail_window: None,
             settings_window: None,
             stored_main_window: None,
+            inline_detail: false,
             hidden: false,
             store,
             last_saved_frame: None,
@@ -377,6 +381,33 @@ impl PanBanApp {
         self.main_window = Some(native);
         self.apply_settings();
         self.refresh_frame();
+    }
+
+    /// Height that hugs the current content: header + rows + footer.
+    pub fn desired_height(&self) -> u32 {
+        if self.inline_detail {
+            return 372;
+        }
+        let rows = self.watchlist.len().max(1) as u32;
+        (36 + 8 + rows * 40 + 30).clamp(168, 520)
+    }
+
+    /// A click on a row drills into the stock inside the same window.
+    pub fn open_inline(&mut self, symbol: Symbol, cx: &mut Context<Self>) {
+        self.open_detail(symbol, cx);
+        self.inline_detail = true;
+        cx.notify();
+    }
+
+    pub fn close_inline(&mut self, cx: &mut Context<Self>) {
+        self.inline_detail = false;
+        cx.notify();
+    }
+
+    /// Opens the standalone detail window (context menu only; a normal click
+    /// stays inline).
+    pub fn open_detached(&mut self, symbol: Symbol, cx: &mut Context<Self>) {
+        self.open_detail(symbol, cx);
     }
 
     pub fn symbols(&self) -> Vec<Symbol> {
