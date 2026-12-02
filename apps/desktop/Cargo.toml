@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit.workspace = true
 panban-ui.workspace = true
+panban-core.workspace = true
 panban-platform.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

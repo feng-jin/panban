@@ -1,6 +1,10 @@
 //! PanBan's desktop entry point: logging, GPUI bootstrap and the floating
 //! watchlist window.
 
+use std::sync::Arc;
+
+use gpui_kit::AppContext as _;
+use panban_core::{MarketData, mock::MockMarketData};
 use tracing::{error, info};
 
 fn main() {
@@ -11,11 +15,13 @@ fn main() {
         gpui_kit::init(cx);
         panban_ui::init(cx);
 
-        if let Err(error) = panban_ui::hover_window::open(cx) {
+        // Phase 2 renders mock quotes; the Eastmoney provider replaces this in
+        // Phase 3 behind the same `MarketData` contract.
+        let provider: Arc<dyn MarketData> = Arc::new(MockMarketData::new());
+        let app = cx.new(|cx| panban_ui::app::PanBanApp::new(provider, cx));
+        if let Err(error) = panban_ui::main_window::open(app, cx) {
             error!(%error, "failed to open the main window");
         }
-        // A desktop companion should be visible the moment it launches, even
-        // when started from a terminal instead of Finder.
         cx.activate(true);
     });
 }

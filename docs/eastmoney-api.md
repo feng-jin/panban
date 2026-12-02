@@ -20,6 +20,24 @@ Between 14:56 and 15:01 local the `push2*` API paths answered normally; from ~15
 every `/api/qt/...` request was dropped at the edge (see §7.1). Search is a different host
 and kept working throughout.
 
+## 0.1 Blocking note
+
+From **~15:02** local, every request to `push2.eastmoney.com`, `push2his.eastmoney.com` and
+`push2delay.eastmoney.com` under `/api/qt/...` returned
+`curl: (52) Empty reply from server` with HTTP status `000`. The block did **not** clear
+after 15 minutes of complete silence, and was still failing on sparse probes at 15:35:53
+and 15:40:53. It is path-scoped, not network-scoped: in the same minute
+`https://push2.eastmoney.com/` returned **404** (server answering) and
+`https://searchapi.eastmoney.com/...` returned **200**.
+
+Consequently **capabilities 2 (batch `ulist.np`/`clist`), 3 (`trends2`) and 4 (`kline`) remain
+UNVERIFIED** — no successful response was ever obtained, so their parameter sets, response
+shapes, column orders, point counts and per-field scaling are deliberately left undocumented
+rather than guessed.
+
+Data collection was stopped at **15:43** at the lead's request, to avoid prolonging the block.
+No requests were issued after that point.
+
 ## 1. Conventions (verified)
 
 ### 1.1 `secid` = `<market>.<code>`
@@ -31,13 +49,15 @@ the search API in the `QuoteID` field, which is exactly the `secid` value:
 |---|---|---|
 | 贵州茅台 600519 (SH) | `1.600519` | 1 |
 | 沪深300ETF 510300 (SH fund) | `1.510300` | 1 |
-| 平安银行 000001 (SZ) | `0.000001` (verified live as `0.000001`) | 0 |
+| 平安银行 000001 (SZ) | `0.000001` — prefix `0` by the SZ rule; **this specific quote was blocked, never returned 200** | 0 |
 | 宁德时代 300750 (SZ ChiNext) | `0.300750` | 0 |
 | 艾融软件 920799 (BJ) | `0.920799` | **0** |
 | 腾讯 00700 (HK) | `116.03750` | 116 |
 | Apple AAPL (US/NASDAQ) | `105.AAPL` | 105 |
 
-So: **1 = Shanghai, 0 = Shenzhen and Beijing**, 116 = HK, 105/106/107 = US venues.
+So: **1 = Shanghai, 0 = Shenzhen and Beijing**, 116 = HK, 105/107 = US venues (both observed;
+105 = NASDAQ, 107 = AMEX). Prefix `0` for Shenzhen and Beijing is confirmed empirically by
+`0.300750` and `0.920799`; the `1.600519` / `1.510300` SH side likewise.
 Beijing is *not* a separate prefix — it shares `0` with Shenzhen and is distinguished by
 `SecurityType=27` / `SecurityTypeName=京A` in search results.
 
@@ -83,8 +103,8 @@ A second sample 5 minutes earlier agreed: `f43=148610 (1486.10)`, `f60=148106 (1
 `f169=504 (5.04)`, `f170=34 (0.34 %)`.
 
 **`invt` does not affect scaling.** With `invt=2` and no `fltt`, values came back as
-integers identical to the no-parameter case (`f43=148178`). `invt` appears to control
-whether suspended/valueless fields are omitted, not the divisor.
+integers identical to the no-parameter case (`f43=148178`). What `invt` actually does was
+not determined — the only thing proven is that it never changes the divisor.
 
 Recommendation: send **`fltt=2`** and consume decimals directly; skip manual division.
 
@@ -105,7 +125,7 @@ GET https://push2.eastmoney.com/api/qt/stock/get?secid=1.600519&fields=f43,f57,f
 | param | required | value / meaning |
 |---|---|---|
 | `secid` | yes | `<market>.<code>`, e.g. `1.600519` |
-| `fields` | yes | comma-separated `fNN`; without it the response carries only a subset |
+| `fields` | yes | comma-separated `fNN`, e.g. `f43,f57,f58`; always supplied in every call I made (omitting it was not tested) |
 | `fltt` | no | `2` → decimal floats; omit → integers ×100 |
 | `invt` | no | no effect on scaling observed |
 | `ut` | **no** | not required |
@@ -223,15 +243,16 @@ Verified inputs: `茅台`, `宁德`, `600519`, `300750`, `苹果`, `510300`, `83
 
 ## 7. Gotchas
 
-### 7.1 The `push2*` API drops connections when it feels abused — measured
+### 7.1 `push2*` `/api/qt/*` became unreachable — measured
 
-This is the single most important operational fact I hit. Timeline (local time):
+Timeline (local time):
 
 | window | behaviour |
 |---|---|
 | 14:56–15:01 | first request OK; subsequent bursts → ~50 % "empty reply", successes ~30 s apart |
-| 15:02 onward | **100 % HTTP 000**, sustained for >30 min |
-| 15:29–15:34 | still 000 after a 15-minute total silence |
+| 15:02 onward | **100 % HTTP 000**, sustained |
+| 15:13–15:14 | still 000 after a 7-minute idle period |
+| 15:29–15:40 | still 000 after a 15-minute total silence; sparse probes at 15:35:53 and 15:40:53 also 000 |
 
 Failure signature is always the same: TLS handshake completes (TLSv1.3, ALPN → http/1.1),
 the request is sent, then **`curl: (52) Empty reply from server`** with `%{http_code}=000` in
@@ -252,10 +273,9 @@ Ruled out by direct test: IPv4 vs IPv6 (`-4`/`-6`), all three rotating edge IPs
 → `RemoteDisconnected`). All identical failures. Different `secid`s (A-share, index, HK, US)
 failed identically, so it is the path, not the security.
 
-Practical advice: keep concurrency at 1, space requests several seconds apart, and treat
-`000`/exit-52 as "back off" rather than "retry immediately" — `--retry-all-errors` with a
-1 s delay did eventually break through during the flaky window, but hammering made the
-outage longer.
+Practical advice: keep concurrency at 1 and space requests several seconds apart. Whether
+rapid retries *extend* the block was not proven — what is proven is that neither retrying
+nor 15 minutes of silence restored access within the session.
 
 `ut` / `Referer` / `User-Agent` are **not** required (proven by the 200s obtained with plain
 `curl` defaults and no `ut`).
@@ -272,9 +292,9 @@ outage longer.
 * Don't derive the `secid` prefix from "6xxxxx = Shanghai": Beijing codes are `920xxx` with
   prefix `0`. Take `QuoteID` from the search response instead.
 * Search `Data` is `null` (not `[]`) when nothing matches — null-check before iterating.
-* Envelope `rc:0` means success; `data:null` is the "no such security" shape for quote
-  endpoints by convention, but **I could not verify that** because all such probes were
-  blocked (§7.1).
+* Not tested (all probes blocked, §7.1): what `stock/get` returns for a nonexistent or
+  suspended `secid`, and whether `data` becomes `null` or `rc` turns non-zero. Do not assume
+  either shape.
 
 ## 8. Verification log
 
@@ -284,8 +304,8 @@ Times are Asia/Shanghai, taken from `date` at request time. `000` = curl exit 52
 | Endpoint | URL used | HTTP | Time (2026-12-02) | Observation |
 |---|---|---|---|---|
 | `stock/get` | `https://push2.eastmoney.com/api/qt/stock/get?secid=1.600519&fields=f43,f57,f58,f60,f46,f44,f45,f169,f170,f47,f48,f168` | 200 | 14:56:03 | integers ×100; **no `ut` needed**; f43=148610 |
-| `stock/get` | same + `&fltt=2` | 200 | ~15:01:50 | decimals; f43=1481.78, f168=0.32 |
 | `stock/get` | same + `&invt=2` | 200 | 15:01:24 | integers again — `invt` does not rescale |
+| `stock/get` | same + `&fltt=2` | 200 | ~15:01:50 | decimals; f43=1481.78, f168=0.32 |
 | `stock/get` | `...&secid=0.000001` (SZ) | 000 | 15:06:15 | 12 tries, all empty reply |
 | `stock/get` | `...&secid=1.000001` / `116.00700` / `105.AAPL` | 000 | ~15:33 | index, HK, US all dropped → path-scoped |
 | `stock/get` | `https://push2.eastmoney.com/` (control) | 404 | ~15:31 | server reachable; only `/api/qt/*` dropped |
@@ -305,3 +325,10 @@ Times are Asia/Shanghai, taken from `date` at request time. `000` = curl exit 52
 | `suggest/get` | `?input=茅台&...` (raw UTF-8, no encoding) | **400** | ~15:18 | Tomcat HTML error page — must percent-encode |
 | `suggest/get` | `?input=%E8%8C%85%E5%8F%B0&...` | 200 | ~15:18 | same data as with `--data-urlencode` |
 | `suggest/get` | `...&type=14` **without** `token` | 200 | ~15:18 | token is optional |
+| `stock/get` | `https://push2.eastmoney.com/api/qt/stock/get?secid=1.600519&fields=f43,f58` | 000 | 15:35:53 | sparse idle probe — still blocked after 15 min of silence |
+| `stock/get` | same URL, sparse idle probe | 000 | 15:40:53 | still blocked; collection stopped at 15:43, no further requests issued |
+
+Totals: roughly 10 `push2*` responses returned 200 — **all of them between 14:56:03 and
+~15:01:50**. Every `push2*` request from 15:02 onward (≈40 attempts, curl retries included)
+returned `000`. All `searchapi` calls returned 200, except the deliberately un-encoded
+Chinese URL which returned 400. No request was issued after 15:40:53.

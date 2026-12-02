@@ -12,7 +12,13 @@ use gpui_kit::*;
 
 /// Panel surface. Alpha is deliberate: the window itself is transparent so the
 /// desktop shows through the glass.
-pub const PANEL: u32 = 0x15171CD9;
+pub const PANEL: u32 = 0x15171CF7;
+/// Fully opaque variant for overlays that must hide the list behind them.
+pub const PANEL_SOLID: u32 = 0x15171CFA;
+/// Floating menus sit above the glass surface.
+pub const MENU: u32 = 0x1E2129FA;
+/// Amber wash for warnings (click-through, hotkey failure).
+pub const WARN_TINT: u32 = 0xE8B15C1F;
 pub const SURFACE: u32 = 0xFFFFFF0A;
 pub const SURFACE_HOVER: u32 = 0xFFFFFF14;
 pub const HAIRLINE: u32 = 0xFFFFFF14;
@@ -25,6 +31,11 @@ pub const UP: u32 = 0xF0564AFF;
 /// A-share convention: falling is green.
 pub const DOWN: u32 = 0x30C27CFF;
 pub const WARN: u32 = 0xE8B15CFF;
+/// Chart grid and crosshair.
+pub const GRID: u32 = 0xFFFFFF10;
+pub const CROSSHAIR: u32 = 0xFFFFFF40;
+/// Intraday average-price line.
+pub const AVG_LINE: u32 = 0xE0B25CFF;
 
 pub const RADIUS_PANEL: f32 = 14.0;
 pub const RADIUS_CONTROL: f32 = 8.0;
@@ -41,6 +52,10 @@ pub fn install(cx: &mut App) {
         theme.colors.primary_hover = accent.lighten(0.06);
         theme.colors.primary_active = accent.darken(0.06);
         theme.colors.primary_foreground = Hsla::from(rgba(0xFFFFFFFF));
+        theme.colors.button_primary = accent;
+        theme.colors.button_primary_hover = accent.lighten(0.06);
+        theme.colors.button_primary_active = accent.darken(0.06);
+        theme.colors.button_primary_foreground = Hsla::from(rgba(0xFFFFFFFF));
         theme.colors.accent = accent;
         theme.colors.ring = accent;
         theme.colors.selection = accent.alpha(0.28);

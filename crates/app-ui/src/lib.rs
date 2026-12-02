@@ -1,4 +1,9 @@
-pub mod hover_window;
+pub mod app;
+pub mod charts;
+pub mod detail_window;
+pub mod format;
+pub mod main_window;
+pub mod settings_window;
 pub mod theme;
 
 use gpui_kit::App;

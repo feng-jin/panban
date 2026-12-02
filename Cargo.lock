@@ -4891,10 +4891,30 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
+ "panban-core",
  "panban-platform",
  "panban-ui",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "panban-chart"
+version = "0.1.0"
+dependencies = [
+ "panban-watchlist",
+ "serde",
+]
+
+[[package]]
+name = "panban-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures-lite",
+ "panban-chart",
+ "panban-watchlist",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4915,9 +4935,21 @@ name = "panban-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "gpui-kit",
+ "panban-chart",
+ "panban-core",
  "panban-platform",
+ "panban-watchlist",
  "tracing",
+]
+
+[[package]]
+name = "panban-watchlist"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

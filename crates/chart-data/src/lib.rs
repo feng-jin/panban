@@ -1,0 +1,487 @@
+//! Chart data models shared by the data layer and the GPUI chart widgets.
+//!
+//! Timestamps are Unix epoch **milliseconds**, prices are yuan, volume is in
+//! lots (手, 1 lot = 100 shares) and amount is yuan — matching what Eastmoney
+//! returns after scaling. Normalisation lives here so every chart sees clean,
+//! sorted data even when a provider returns duplicates or junk.
+
+use panban_watchlist::Symbol;
+use serde::{Deserialize, Serialize};
+
+/// Should a K-line request return raw, forward-adjusted or back-adjusted
+/// prices? V1 defaults to forward adjustment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Adjustment {
+    None,
+    #[default]
+    Forward,
+    Backward,
+}
+
+impl Adjustment {
+    /// Eastmoney `fqt` parameter value.
+    pub fn eastmoney_fqt(self) -> u8 {
+        match self {
+            Adjustment::None => 0,
+            Adjustment::Forward => 1,
+            Adjustment::Backward => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Adjustment::None => "不复权",
+            Adjustment::Forward => "前复权",
+            Adjustment::Backward => "后复权",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Bar {
+    pub timestamp: i64,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    /// Lots.
+    pub volume: f64,
+    /// Yuan.
+    pub amount: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct IntradayPoint {
+    pub timestamp: i64,
+    pub price: f64,
+    pub avg_price: f64,
+    /// Lots traded in this minute.
+    pub volume: f64,
+    /// Yuan traded in this minute.
+    pub amount: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct IntradayData {
+    pub symbol: Symbol,
+    /// Yesterday's close, the reference line of the chart.
+    pub pre_close: f64,
+    pub points: Vec<IntradayPoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct KlineData {
+    pub symbol: Symbol,
+    pub adjustment: Adjustment,
+    pub bars: Vec<Bar>,
+}
+
+impl IntradayData {
+    pub fn sanitize(mut self) -> Self {
+        self.points
+            .retain(|point| point.price.is_finite() && point.price > 0.0);
+        self.points.sort_by_key(|point| point.timestamp);
+        self.points.dedup_by_key(|point| point.timestamp);
+        for point in &mut self.points {
+            if !point.avg_price.is_finite() || point.avg_price <= 0.0 {
+                point.avg_price = point.price;
+            }
+            if !point.volume.is_finite() || point.volume < 0.0 {
+                point.volume = 0.0;
+            }
+            if !point.amount.is_finite() || point.amount < 0.0 {
+                point.amount = 0.0;
+            }
+        }
+        if !self.pre_close.is_finite() || self.pre_close <= 0.0 {
+            self.pre_close = self.points.first().map_or(0.0, |point| point.price);
+        }
+        self
+    }
+
+    pub fn last(&self) -> Option<&IntradayPoint> {
+        self.points.last()
+    }
+
+    /// Percentage change of the latest point versus yesterday's close.
+    pub fn change_pct(&self) -> Option<f64> {
+        let last = self.last()?;
+        if self.pre_close <= 0.0 {
+            return None;
+        }
+        Some((last.price - self.pre_close) / self.pre_close * 100.0)
+    }
+}
+
+impl KlineData {
+    pub fn sanitize(mut self) -> Self {
+        self.bars.retain(|bar| {
+            bar.open.is_finite()
+                && bar.high.is_finite()
+                && bar.low.is_finite()
+                && bar.close.is_finite()
+                && bar.open > 0.0
+                && bar.high > 0.0
+                && bar.low > 0.0
+                && bar.close > 0.0
+        });
+        self.bars.sort_by_key(|bar| bar.timestamp);
+        // A later duplicate wins: providers repeat the last bar while a trading
+        // day is still open.
+        self.bars.dedup_by_key(|bar| bar.timestamp);
+        for bar in &mut self.bars {
+            bar.high = bar.high.max(bar.open).max(bar.close).max(bar.low);
+            bar.low = bar.low.min(bar.open).min(bar.close);
+            if !bar.volume.is_finite() || bar.volume < 0.0 {
+                bar.volume = 0.0;
+            }
+            if !bar.amount.is_finite() || bar.amount < 0.0 {
+                bar.amount = 0.0;
+            }
+        }
+        self
+    }
+
+    pub fn last(&self) -> Option<&Bar> {
+        self.bars.last()
+    }
+}
+
+/// A price axis range with a little breathing room.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PriceRange {
+    pub min: f64,
+    pub max: f64,
+}
+
+impl PriceRange {
+    pub fn new(min: f64, max: f64) -> Self {
+        if !min.is_finite() || !max.is_finite() || min <= 0.0 || max <= 0.0 {
+            return Self { min: 0.0, max: 1.0 };
+        }
+        let (min, max) = if min <= max { (min, max) } else { (max, min) };
+        // A flat series would divide by zero in the chart mapping.
+        if (max - min) < 1e-6 {
+            Self {
+                min: min * 0.995,
+                max: max * 1.005,
+            }
+        } else {
+            Self { min, max }
+        }
+    }
+
+    pub fn from_bars(bars: &[Bar]) -> Self {
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for bar in bars {
+            min = min.min(bar.low);
+            max = max.max(bar.high);
+        }
+        Self::new(min, max)
+    }
+
+    pub fn from_intraday(data: &IntradayData) -> Self {
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for point in &data.points {
+            min = min.min(point.price).min(point.avg_price);
+            max = max.max(point.price).max(point.avg_price);
+        }
+        // The reference line must stay on screen even when the stock moved
+        // mostly one way.
+        if data.pre_close > 0.0 {
+            min = min.min(data.pre_close);
+            max = max.max(data.pre_close);
+        }
+        Self::new(min, max)
+    }
+
+    pub fn span(&self) -> f64 {
+        (self.max - self.min).max(1e-9)
+    }
+
+    /// 0.0 at `max`, 1.0 at `min` in chart terms (price up = smaller fraction
+    /// from the bottom is the caller's job; this returns the vertical position).
+    pub fn fraction(&self, price: f64) -> f32 {
+        ((price - self.min) / self.span()).clamp(0.0, 1.0) as f32
+    }
+
+    pub fn padded(&self, fraction: f64) -> Self {
+        let pad = self.span() * fraction;
+        Self::new(self.min - pad, self.max + pad)
+    }
+}
+
+/// Largest per-bar volume, used to scale the volume histogram.
+pub fn max_volume(bars: &[Bar]) -> f64 {
+    bars.iter().map(|bar| bar.volume).fold(0.0, f64::max)
+}
+
+pub fn max_intraday_volume(points: &[IntradayPoint]) -> f64 {
+    points.iter().map(|point| point.volume).fold(0.0, f64::max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use panban_watchlist::Market;
+
+    fn bar(ts: i64, open: f64, high: f64, low: f64, close: f64) -> Bar {
+        Bar {
+            timestamp: ts,
+            open,
+            high,
+            low,
+            close,
+            volume: 100.0,
+            amount: 10_000.0,
+        }
+    }
+
+    fn point(ts: i64, price: f64, avg: f64) -> IntradayPoint {
+        IntradayPoint {
+            timestamp: ts,
+            price,
+            avg_price: avg,
+            volume: 10.0,
+            amount: 1000.0,
+        }
+    }
+
+    fn symbol() -> Symbol {
+        Symbol::new("600519", Market::Shanghai)
+    }
+
+    #[test]
+    fn kline_sorts_drops_duplicates_and_repairs_ohlc() {
+        let data = KlineData {
+            symbol: symbol(),
+            adjustment: Adjustment::Forward,
+            bars: vec![
+                bar(300, 10.0, 9.0, 11.0, 10.5), // high/low swapped
+                bar(100, 10.0, 11.0, 9.0, 10.0),
+                bar(300, 10.0, 12.0, 9.5, 11.5), // duplicate timestamp wins
+                bar(200, f64::NAN, 11.0, 9.0, 10.0),
+            ],
+        }
+        .sanitize();
+
+        assert_eq!(
+            data.bars
+                .iter()
+                .map(|bar| bar.timestamp)
+                .collect::<Vec<_>>(),
+            [100, 300]
+        );
+        let repaired = data.bars[1];
+        assert!(repaired.high >= repaired.close);
+        assert!(repaired.low <= repaired.open);
+    }
+
+    #[test]
+    fn intraday_handles_empty_and_invalid_points() {
+        let empty = IntradayData {
+            symbol: symbol(),
+            pre_close: 0.0,
+            points: Vec::new(),
+        }
+        .sanitize();
+        assert!(empty.points.is_empty());
+        assert_eq!(empty.change_pct(), None);
+
+        let data = IntradayData {
+            symbol: symbol(),
+            pre_close: 0.0,
+            points: vec![
+                point(3, 11.0, 0.0),
+                point(1, 10.0, 10.0),
+                point(1, 10.0, 10.0),
+                point(2, -1.0, 9.0),
+            ],
+        }
+        .sanitize();
+        assert_eq!(data.points.len(), 2);
+        assert_eq!(data.points[0].timestamp, 1);
+        // Missing average falls back to the traded price.
+        assert_eq!(data.points[1].avg_price, 11.0);
+        // Pre-close falls back to the first point.
+        assert_eq!(data.pre_close, 10.0);
+    }
+
+    #[test]
+    fn price_range_includes_pre_close_and_never_collapses() {
+        let data = IntradayData {
+            symbol: symbol(),
+            pre_close: 12.0,
+            points: vec![point(1, 10.0, 10.0), point(2, 10.5, 10.2)],
+        };
+        let range = PriceRange::from_intraday(&data);
+        assert!(range.min <= 10.0);
+        assert!(range.max >= 12.0);
+        assert!(range.span() > 0.0);
+
+        let flat = PriceRange::from_intraday(&IntradayData {
+            symbol: symbol(),
+            pre_close: 10.0,
+            points: vec![point(1, 10.0, 10.0)],
+        });
+        assert!(flat.span() > 1e-6, "flat series must still map to pixels");
+    }
+
+    #[test]
+    fn adjustments_map_to_eastmoney_parameters() {
+        assert_eq!(Adjustment::None.eastmoney_fqt(), 0);
+        assert_eq!(Adjustment::Forward.eastmoney_fqt(), 1);
+        assert_eq!(Adjustment::Backward.eastmoney_fqt(), 2);
+    }
+
+    #[test]
+    fn volume_helpers_tolerate_empty_series() {
+        assert_eq!(max_volume(&[]), 0.0);
+        assert_eq!(max_intraday_volume(&[]), 0.0);
+        assert_eq!(
+            max_volume(&[bar(1, 1.0, 2.0, 1.0, 2.0), bar(2, 2.0, 3.0, 2.0, 3.0)]),
+            100.0
+        );
+    }
+}
+
+/// Visible slice of a series for pan/zoom charts.
+///
+/// Kept in the data crate because it is pure index math with hard bounds; the
+/// view only turns pointer gestures into `zoom`/`pan` calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Viewport {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Viewport {
+    pub fn full(total: usize) -> Self {
+        Self {
+            start: 0,
+            end: total,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn is_full(&self, total: usize) -> bool {
+        self.start == 0 && self.end >= total
+    }
+
+    pub fn clamp(&mut self, total: usize) {
+        self.start = self.start.min(total);
+        self.end = self.end.clamp(self.start, total);
+        if self.len() < 2 && total >= 2 {
+            // Never collapse to a single point; keep the window usable.
+            if self.start + 2 <= total {
+                self.end = self.start + 2;
+            } else {
+                self.start = total - 2;
+                self.end = total;
+            }
+        }
+    }
+
+    /// Zooms by a wheel delta: positive delta = zoom in.
+    ///
+    /// `anchor_ratio` (0..1) keeps the sample under the pointer in place.
+    pub fn zoom(&mut self, delta: f32, anchor_ratio: f32, total: usize, min_len: usize) {
+        if total <= 2 {
+            *self = Self::full(total);
+            return;
+        }
+        let current = self.len().max(2);
+        let factor = (-delta * 0.0015).exp();
+        let target = ((current as f32 * factor).round() as usize).clamp(min_len.min(total), total);
+        if target == current {
+            return;
+        }
+        let ratio = anchor_ratio.clamp(0.0, 1.0) as f64;
+        // Keep the sample under the pointer at the same relative position.
+        let anchor = self.start as f64 + (current as f64 - 1.0) * ratio;
+        let start = (anchor - ratio * (target as f64 - 1.0)).round() as i64;
+        let start = start.clamp(0, total.saturating_sub(target) as i64) as usize;
+        self.start = start;
+        self.end = start + target;
+        self.clamp(total);
+    }
+
+    /// Moves the window by `samples` (negative = towards older data).
+    pub fn pan(&mut self, samples: i32, total: usize) {
+        if total == 0 {
+            return;
+        }
+        let len = self.len().max(1);
+        let max_start = total.saturating_sub(len);
+        let next = (self.start as i64 + i64::from(samples)).clamp(0, max_start as i64) as usize;
+        self.start = next;
+        self.end = (next + len).min(total);
+    }
+}
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::Viewport;
+
+    #[test]
+    fn full_then_clamped_window() {
+        let mut view = Viewport::full(100);
+        assert!(view.is_full(100));
+        view.clamp(100);
+        assert_eq!(view, Viewport { start: 0, end: 100 });
+    }
+
+    #[test]
+    fn zoom_keeps_anchor_roughly_fixed() {
+        let mut view = Viewport::full(100);
+        view.zoom(500.0, 0.5, 100, 10);
+        assert!(view.len() < 100);
+        let anchor_before = 50.0;
+        let anchor_after =
+            view.start as f64 + (view.len() as f64 - 1.0) * ((anchor_before - 0.0) / 99.0);
+        assert!(
+            (anchor_after - anchor_before).abs() < 2.0,
+            "{anchor_after} vs {anchor_before}"
+        );
+        assert!(view.start < view.end);
+        assert!(view.end <= 100);
+    }
+
+    #[test]
+    fn zoom_out_returns_to_full_and_is_bounded() {
+        let mut view = Viewport { start: 40, end: 60 };
+        view.zoom(-10_000.0, 0.5, 100, 10);
+        assert_eq!(view, Viewport { start: 0, end: 100 });
+        view.zoom(-10_000.0, 0.5, 100, 10);
+        assert_eq!(view, Viewport { start: 0, end: 100 });
+    }
+
+    #[test]
+    fn pan_stops_at_edges() {
+        let mut view = Viewport { start: 10, end: 30 };
+        view.pan(-100, 100);
+        assert_eq!(view.start, 0);
+        view.pan(1000, 100);
+        assert_eq!(view.end, 100);
+        assert_eq!(view.len(), 20);
+    }
+
+    #[test]
+    fn tiny_total_series_stays_valid() {
+        let mut view = Viewport::full(1);
+        view.zoom(500.0, 0.5, 1, 10);
+        assert_eq!(view, Viewport { start: 0, end: 1 });
+        let mut empty = Viewport::full(0);
+        empty.pan(5, 0);
+        assert_eq!(empty, Viewport { start: 0, end: 0 });
+    }
+}

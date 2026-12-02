@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["apps/desktop", "crates/platform", "crates/app-ui"]
+members = [
+    "apps/desktop",
+    "crates/app-core",
+    "crates/app-ui",
+    "crates/chart-data",
+    "crates/platform",
+    "crates/watchlist",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +26,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 panban-platform = { path = "crates/platform" }
 panban-ui = { path = "crates/app-ui" }
+panban-core = { path = "crates/app-core" }
+panban-watchlist = { path = "crates/watchlist" }
+panban-chart = { path = "crates/chart-data" }
+serde = { version = "1.0", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
 # GPUI renders through several heavy generic layers. Optimising dependencies in
 # dev builds keeps the 3s quote refresh and chart repaints smooth while our own

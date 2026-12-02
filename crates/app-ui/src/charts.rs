@@ -1,0 +1,409 @@
+//! Custom-painted intraday and daily-K charts.
+//!
+//! Everything is drawn with GPUI's low-level canvas API: grid, polylines,
+//! dashed reference line, candles and volume histogram. Axis labels are
+//! regular GPUI text elements laid out around the canvas, which keeps text
+//! shaping (including Chinese) in the framework.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use panban_chart::{Bar, IntradayData, KlineData, PriceRange, max_intraday_volume, max_volume};
+
+use crate::theme;
+
+pub const AXIS_WIDTH: f32 = 46.0;
+pub const TIME_AXIS_HEIGHT: f32 = 16.0;
+const VOLUME_FRACTION: f32 = 0.24;
+const MIN_VOLUME_HEIGHT: f32 = 38.0;
+
+/// Chart-local geometry, computed once in `prepaint` and reused while painting.
+#[derive(Clone, Copy)]
+pub struct ChartLayout {
+    pub plot: Bounds<Pixels>,
+    pub volume: Bounds<Pixels>,
+    pub price: PriceRange,
+    pub max_volume: f64,
+    pub first_index: usize,
+    pub count: usize,
+}
+
+impl ChartLayout {
+    fn new(
+        bounds: Bounds<Pixels>,
+        price: PriceRange,
+        max_volume: f64,
+        first: usize,
+        count: usize,
+    ) -> Self {
+        let inner_width = (bounds.size.width - px(AXIS_WIDTH)).max(px(10.0));
+        let inner_height = (bounds.size.height - px(TIME_AXIS_HEIGHT)).max(px(20.0));
+        let volume_height = (inner_height * VOLUME_FRACTION).max(px(MIN_VOLUME_HEIGHT));
+        let plot_height = (inner_height - volume_height - px(6.0)).max(px(20.0));
+        let origin = bounds.origin;
+        Self {
+            plot: Bounds::new(origin, size(inner_width, plot_height)),
+            volume: Bounds::new(
+                point(origin.x, origin.y + plot_height + px(6.0)),
+                size(inner_width, volume_height),
+            ),
+            price,
+            max_volume,
+            first_index: first,
+            count: count.max(1),
+        }
+    }
+
+    fn price_y(&self, price: f64) -> Pixels {
+        let fraction = self.price.fraction(price);
+        self.plot.origin.y + (self.plot.size.height * (1.0 - fraction))
+    }
+
+    fn volume_y(&self, volume: f64) -> Pixels {
+        let ratio = if self.max_volume > 0.0 {
+            (volume / self.max_volume).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        self.volume.origin.y + self.volume.size.height * (1.0 - ratio)
+    }
+
+    fn bar_x(&self, index: usize) -> Pixels {
+        let step = self.plot.size.width / self.count as f32;
+        self.plot.origin.x + step * (index as f32 + 0.5)
+    }
+
+    fn bar_width(&self) -> Pixels {
+        (self.plot.size.width / self.count as f32 * 0.62)
+            .max(px(1.0))
+            .min(px(9.0))
+    }
+
+    fn point_x(&self, index: usize) -> Pixels {
+        if self.count <= 1 {
+            return self.plot.origin.x;
+        }
+        let step = self.plot.size.width / (self.count as f32 - 1.0);
+        self.plot.origin.x + step * index as f32
+    }
+}
+
+fn paint_line(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, color: u32, width: f32) {
+    let mut builder = PathBuilder::stroke(px(width));
+    builder.move_to(from);
+    builder.line_to(to);
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, Hsla::from(rgba(color)));
+    }
+}
+
+fn paint_quad(window: &mut Window, bounds: Bounds<Pixels>, color: u32) {
+    if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
+        return;
+    }
+    window.paint_quad(PaintQuad {
+        bounds,
+        corner_radii: Corners::default(),
+        background: rgba(color).into(),
+        border_widths: Edges::all(px(0.0)),
+        border_color: Hsla::from(rgba(0x00000000)),
+        border_style: BorderStyle::default(),
+    });
+}
+
+fn paint_grid(window: &mut Window, layout: &ChartLayout) {
+    for step in 1..4 {
+        let fraction = step as f32 / 4.0;
+        let y = layout.plot.origin.y + layout.plot.size.height * fraction;
+        paint_line(
+            window,
+            point(layout.plot.origin.x, y),
+            point(layout.plot.origin.x + layout.plot.size.width, y),
+            theme::GRID,
+            1.0,
+        );
+        let x = layout.plot.origin.x + layout.plot.size.width * fraction;
+        paint_line(
+            window,
+            point(x, layout.plot.origin.y),
+            point(x, layout.volume.origin.y + layout.volume.size.height),
+            theme::GRID,
+            1.0,
+        );
+    }
+    paint_line(
+        window,
+        point(
+            layout.plot.origin.x,
+            layout.volume.origin.y + layout.volume.size.height,
+        ),
+        point(
+            layout.plot.origin.x + layout.plot.size.width,
+            layout.volume.origin.y + layout.volume.size.height,
+        ),
+        theme::GRID,
+        1.0,
+    );
+}
+
+fn paint_crosshair(window: &mut Window, layout: &ChartLayout, hover: Point<Pixels>) {
+    if hover.x < layout.plot.origin.x
+        || hover.x > layout.plot.origin.x + layout.plot.size.width
+        || hover.y < layout.plot.origin.y
+        || hover.y > layout.plot.origin.y + layout.plot.size.height
+    {
+        return;
+    }
+    paint_line(
+        window,
+        point(hover.x, layout.plot.origin.y),
+        point(hover.x, layout.volume.origin.y + layout.volume.size.height),
+        theme::CROSSHAIR,
+        1.0,
+    );
+    paint_line(
+        window,
+        point(layout.plot.origin.x, hover.y),
+        point(layout.plot.origin.x + layout.plot.size.width, hover.y),
+        theme::CROSSHAIR,
+        1.0,
+    );
+}
+
+/// Element that paints the intraday price/volume chart.
+pub fn intraday_chart(
+    data: IntradayData,
+    price: PriceRange,
+    hover: Option<Point<Pixels>>,
+    layout_out: Rc<Cell<Bounds<Pixels>>>,
+) -> impl IntoElement {
+    let max_volume = max_intraday_volume(&data.points);
+    let count = data.points.len();
+    let rising = data
+        .last()
+        .map(|point| point.price >= data.pre_close)
+        .unwrap_or(true);
+    let line_color = if rising { theme::UP } else { theme::DOWN };
+
+    let paint_data = data.clone();
+
+    canvas(
+        move |bounds, _window, _cx| {
+            layout_out.set(bounds);
+            ChartLayout::new(bounds, price, max_volume, 0, count)
+        },
+        move |_bounds, layout, window, _cx| {
+            paint_grid(window, &layout);
+
+            // Volume first so the price line stays crisp on top.
+            let bar_width = (layout.plot.size.width / layout.count as f32 * 0.7)
+                .max(px(1.0))
+                .min(px(6.0));
+            for (index, sample) in paint_data.points.iter().enumerate() {
+                let x = layout.point_x(index);
+                let color = if sample.price >= paint_data.pre_close {
+                    theme::UP
+                } else {
+                    theme::DOWN
+                };
+                paint_quad(
+                    window,
+                    Bounds::new(
+                        point(x - bar_width * 0.5, layout.volume_y(sample.volume)),
+                        size(
+                            bar_width,
+                            layout.volume.origin.y + layout.volume.size.height
+                                - layout.volume_y(sample.volume),
+                        ),
+                    ),
+                    fade(color),
+                );
+            }
+
+            if paint_data.pre_close > 0.0 {
+                let y = layout.price_y(paint_data.pre_close);
+                let mut builder = PathBuilder::stroke(px(1.0)).dash_array(&[px(3.0), px(3.0)]);
+                builder.move_to(point(layout.plot.origin.x, y));
+                builder.line_to(point(layout.plot.origin.x + layout.plot.size.width, y));
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, Hsla::from(rgba(theme::TEXT_FAINT)));
+                }
+            }
+
+            let mut price_line = PathBuilder::stroke(px(1.6));
+            let mut avg_line = PathBuilder::stroke(px(1.0));
+            for (index, sample) in paint_data.points.iter().enumerate() {
+                let x = layout.point_x(index);
+                let y = layout.price_y(sample.price);
+                if index == 0 {
+                    price_line.move_to(point(x, y));
+                    avg_line.move_to(point(x, layout.price_y(sample.avg_price)));
+                } else {
+                    price_line.line_to(point(x, y));
+                    avg_line.line_to(point(x, layout.price_y(sample.avg_price)));
+                }
+            }
+            if let Ok(path) = price_line.build() {
+                window.paint_path(path, Hsla::from(rgba(line_color)));
+            }
+            if let Ok(path) = avg_line.build() {
+                window.paint_path(path, Hsla::from(rgba(theme::AVG_LINE)));
+            }
+
+            if let Some(hover) = hover {
+                paint_crosshair(window, &layout, hover);
+            }
+        },
+    )
+    .size_full()
+}
+
+/// Element that paints candlesticks plus their volume histogram.
+pub fn kline_chart(
+    data: KlineData,
+    visible: Range<usize>,
+    price: PriceRange,
+    hover: Option<Point<Pixels>>,
+    layout_out: Rc<Cell<Bounds<Pixels>>>,
+) -> impl IntoElement {
+    let start = visible.start.min(data.bars.len());
+    let end = visible.end.clamp(start, data.bars.len());
+    let bars: Vec<Bar> = data.bars[start..end].to_vec();
+    let max_volume = max_volume(&bars);
+    let count = bars.len();
+
+    let paint_bars = bars;
+
+    canvas(
+        move |bounds, _window, _cx| {
+            layout_out.set(bounds);
+            ChartLayout::new(bounds, price, max_volume, start, count)
+        },
+        move |_bounds, layout, window, _cx| {
+            paint_grid(window, &layout);
+
+            let body_width = layout.bar_width();
+            for (index, bar) in paint_bars.iter().enumerate() {
+                let rising = bar.close >= bar.open;
+                let color = if rising { theme::UP } else { theme::DOWN };
+                let x = layout.bar_x(index);
+
+                // Wick
+                let wick = Bounds::new(
+                    point(x - px(0.5), layout.price_y(bar.high)),
+                    size(
+                        px(1.0),
+                        (layout.price_y(bar.low) - layout.price_y(bar.high)).max(px(1.0)),
+                    ),
+                );
+                paint_quad(window, wick, color);
+
+                // Body: a doji still needs one visible pixel row.
+                let top = layout.price_y(bar.open.max(bar.close));
+                let bottom = layout.price_y(bar.open.min(bar.close));
+                let body = Bounds::new(
+                    point(x - body_width * 0.5, top),
+                    size(body_width, (bottom - top).max(px(1.0))),
+                );
+                paint_quad(window, body, color);
+
+                // Volume
+                let volume_top = layout.volume_y(bar.volume);
+                paint_quad(
+                    window,
+                    Bounds::new(
+                        point(x - body_width * 0.5, volume_top),
+                        size(
+                            body_width,
+                            layout.volume.origin.y + layout.volume.size.height - volume_top,
+                        ),
+                    ),
+                    fade(color),
+                );
+            }
+
+            if let Some(hover) = hover {
+                paint_crosshair(window, &layout, hover);
+            }
+        },
+    )
+    .size_full()
+}
+
+/// Slightly transparent variant of a token colour for volume bars.
+fn fade(color: u32) -> u32 {
+    (color & 0xFFFF_FF00) | 0x99
+}
+
+/// Index of the intraday point closest to a chart-local x position.
+pub fn intraday_index_at(layout: Bounds<Pixels>, count: usize, x: Pixels) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let width = layout.size.width - px(AXIS_WIDTH);
+    if x < layout.origin.x || x > layout.origin.x + width {
+        return None;
+    }
+    let ratio = ((x - layout.origin.x) / width).clamp(0.0, 1.0) as f32;
+    if count <= 1 {
+        return Some(0);
+    }
+    Some((ratio * (count - 1) as f32).round() as usize)
+}
+
+/// Index of the candle closest to a chart-local x position.
+pub fn kline_index_at(
+    layout: Bounds<Pixels>,
+    count: usize,
+    first_index: usize,
+    x: Pixels,
+) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let width = layout.size.width - px(AXIS_WIDTH);
+    if x < layout.origin.x || x > layout.origin.x + width {
+        return None;
+    }
+    let step = width / count as f32;
+    let offset = ((x - layout.origin.x) / step).floor() as usize;
+    Some((offset + first_index).min(first_index + count - 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AXIS_WIDTH, ChartLayout, MIN_VOLUME_HEIGHT, intraday_index_at, kline_index_at};
+    use gpui_kit::{Bounds, point, px, size};
+    use panban_chart::PriceRange;
+
+    #[test]
+    fn layout_keeps_volume_below_price_panel() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
+        let layout = ChartLayout::new(bounds, PriceRange::new(10.0, 12.0), 100.0, 0, 100);
+        assert!(layout.volume.origin.y > layout.plot.origin.y + layout.plot.size.height);
+        assert!(layout.plot.size.height > px(20.0));
+        assert!(layout.volume.size.height >= px(MIN_VOLUME_HEIGHT));
+    }
+
+    #[test]
+    fn price_mapping_is_inverted_and_bounded() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
+        let layout = ChartLayout::new(bounds, PriceRange::new(10.0, 12.0), 100.0, 0, 10);
+        assert!(layout.price_y(12.0) < layout.price_y(10.0));
+        assert!(layout.price_y(10.0) <= layout.plot.origin.y + layout.plot.size.height + px(0.1));
+    }
+
+    #[test]
+    fn hover_index_maps_to_nearest_sample() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
+        assert_eq!(intraday_index_at(bounds, 11, px(0.0)), Some(0));
+        assert_eq!(intraday_index_at(bounds, 11, px(300.0)), None);
+        let mid = px(300.0 - AXIS_WIDTH) * 0.5;
+        assert_eq!(intraday_index_at(bounds, 11, mid), Some(5));
+        assert_eq!(kline_index_at(bounds, 10, 4, px(1.0)), Some(4));
+        assert!(kline_index_at(bounds, 0, 0, px(1.0)).is_none());
+    }
+}

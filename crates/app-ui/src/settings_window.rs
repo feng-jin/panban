@@ -1,0 +1,301 @@
+//! Settings window: the few global switches PanBan exposes.
+
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use panban_core::FeedStatus;
+use panban_platform::NativeWindow;
+
+use crate::app::PanBanApp;
+use crate::theme;
+
+const WIDTH: f32 = 340.0;
+const HEIGHT: f32 = 402.0;
+
+pub struct SettingsWindow {
+    app: Entity<PanBanApp>,
+    opacity: Entity<SliderState>,
+    _observe: Subscription,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SettingsWindow {
+    fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (opacity_value, always_on_top, passthrough) = {
+            let state = app.read(cx);
+            (
+                state.settings.opacity,
+                state.settings.always_on_top,
+                state.settings.passthrough,
+            )
+        };
+        let _ = (always_on_top, passthrough);
+        let opacity = cx.new(|_| {
+            SliderState::new()
+                .min(0.6)
+                .max(1.0)
+                .step(0.01)
+                .default_value(opacity_value)
+        });
+        let subscription = cx.subscribe(&opacity, |this, _state, event: &SliderEvent, cx| {
+            let value = match event {
+                SliderEvent::Change(value) | SliderEvent::Release(value) => value.start(),
+            };
+            this.app.update(cx, |app, cx| app.set_opacity(value, cx));
+        });
+
+        if let Ok(native) = NativeWindow::new(&*window) {
+            let _ = native.make_frameless();
+            let _ = native.set_corner_radius(f64::from(theme::RADIUS_PANEL));
+        }
+
+        let observe = cx.observe(&app, |_, _, cx| cx.notify());
+        Self {
+            app,
+            opacity,
+            _observe: observe,
+            _subscriptions: vec![subscription],
+        }
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let _ = cx;
+        div()
+            .h(px(40.0))
+            .pl(px(14.0))
+            .pr(px(8.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .id("settings-titlebar")
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
+                    .child(
+                        theme::text(13.0)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("设置"),
+                    ),
+            )
+            .child(
+                theme::glyph_button("settings-close", "×")
+                    .on_click(|_, window, _| window.remove_window()),
+            )
+    }
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let app = self.app.read(cx);
+        let settings = app.settings.clone();
+        let status = app.feed_status();
+        let last_update = app.last_update_label.clone();
+        let hotkey = app.hotkey_label.clone();
+        let hotkey_error = app.hotkey_error.clone();
+        let frame = app.frame_summary();
+        let count = app.watchlist.len();
+
+        let status_color = match status {
+            FeedStatus::Live => theme::DOWN,
+            FeedStatus::Closed => theme::TEXT_FAINT,
+            FeedStatus::Delayed => theme::WARN,
+            FeedStatus::Stale | FeedStatus::Offline => theme::UP,
+        };
+
+        let always_on_top = settings.always_on_top;
+        let passthrough = settings.passthrough;
+        let opacity_percent = format!("{:.0}%", settings.opacity * 100.0);
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .rounded(px(theme::RADIUS_PANEL))
+            .bg(rgba(theme::PANEL))
+            .child(self.header(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .px(px(16.0))
+                    .pb(px(14.0))
+                    .child(theme::caption(10.0).child("窗口"))
+                    .child(div().h(px(4.0)))
+                    .child(theme::setting_row(
+                        "始终置顶",
+                        "浮在其他窗口之上",
+                        Switch::new("settings-top")
+                            .checked(always_on_top)
+                            .small()
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.app
+                                    .update(cx, |app, cx| app.set_always_on_top(*checked, cx));
+                            })),
+                    ))
+                    .child(theme::setting_row(
+                        "鼠标穿透",
+                        "点击穿透到下层应用",
+                        Switch::new("settings-passthrough")
+                            .checked(passthrough)
+                            .small()
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.app
+                                    .update(cx, |app, cx| app.set_passthrough(*checked, cx));
+                            })),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .py(px(7.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(theme::text(12.5).child("窗口透明度"))
+                                    .child(theme::mono(
+                                        opacity_percent,
+                                        11.0,
+                                        theme::TEXT_MUTED,
+                                    )),
+                            )
+                            .child(Slider::new(&self.opacity).w_full()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .py(px(8.0))
+                            .child(theme::caption(10.0).child("恢复鼠标交互快捷键"))
+                            .child(theme::mono(
+                                hotkey,
+                                10.5,
+                                if hotkey_error.is_some() {
+                                    theme::WARN
+                                } else {
+                                    theme::TEXT
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .py(px(4.0))
+                            .child(theme::caption(10.0).child("窗口位置"))
+                            .child(theme::mono(frame, 10.0, theme::TEXT_FAINT)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .p(px(10.0))
+                            .rounded(px(10.0))
+                            .bg(rgba(theme::SURFACE))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(div().size(px(5.0)).rounded_full().bg(rgba(status_color)))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgba(theme::TEXT_MUTED))
+                                                    .child(format!(
+                                                        "行情 · {} · 自选 {count} 只",
+                                                        status.label()
+                                                    )),
+                                            ),
+                                    )
+                                    .child(theme::mono(last_update, 10.0, theme::TEXT_FAINT)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgba(theme::TEXT_FAINT))
+                                    .child("数据来源 东方财富公开行情接口 · 仅供个人参考，不构成投资建议"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(10.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .text_color(rgba(theme::TEXT_FAINT))
+                                    .child(format!("盘伴 v{}", env!("CARGO_PKG_VERSION"))),
+                            )
+                            .child(
+                                Button::new("settings-ok")
+                                    .label("完成")
+                                    .small()
+                                    .on_click(|_, window, _| window.remove_window()),
+                            ),
+                    ),
+            )
+    }
+}
+
+/// Focuses the settings window or creates it.
+pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
+    if let Some(handle) = app.read(cx).settings_window {
+        if handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return Ok(());
+        }
+        app.update(cx, |app, _| app.settings_window = None);
+    }
+
+    let window_size = size(px(WIDTH), px(HEIGHT));
+    let bounds = Bounds::centered(None, window_size, cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("盘伴 设置".into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        kind: WindowKind::Normal,
+        focus: true,
+        show: true,
+        is_resizable: false,
+        window_background: WindowBackgroundAppearance::Blurred,
+        app_owns_titlebar_drag: true,
+        ..Default::default()
+    };
+
+    let app_for_window = app.clone();
+    let (handle, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| SettingsWindow::new(app_for_window, window, cx))
+    })
+    .map_err(|error| anyhow::anyhow!("open_window failed: {error}"))?;
+    app.update(cx, |app, _| app.settings_window = Some(handle));
+    Ok(())
+}

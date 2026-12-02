@@ -5,23 +5,31 @@ over the screen. Built with Rust, GPUI and GPUI Kit.
 
 ## Status
 
-Phase 1 (desktop window foundation) is implemented and verified on macOS:
+Phase 1 (desktop shell) and Phase 2 (complete UI on mock data) are implemented
+and verified on macOS:
 
-- frameless, rounded, frosted window with no native title bar
+- frameless, rounded, frosted floating window with no native title bar
 - always-on-top, per-window opacity, click-through ("mouse passthrough")
 - drag from the custom title bar, resize from the bottom-right grip
 - global shortcut `⌥⇧Space` (macOS) / `Ctrl+Shift+Space` (Windows) restores
-  interaction when click-through is on
-- menu bar (macOS) / notification area (Windows) entry with show, hide,
-  restore-interaction and quit
-- multi-display placement
+  interaction; the menu bar (macOS) / notification area (Windows) entry offers
+  show, hide, restore and quit
+- watchlist with A-share colour rules, search by name or code, add, delete via
+  the right-click menu, and an empty state
+- detail window with an intraday chart (price, average line, previous close,
+  volume) and a daily-K candlestick chart, crosshair tooltips, wheel zoom and
+  drag panning; one detail window is reused per selection
+- settings window with always-on-top, click-through, opacity, shortcut state
+  and data status
 
-Quotes, watchlist management, charts and persistence arrive in later phases;
-the window still shows a capability panel rather than market data.
+Market data is still the deterministic mock (`panban-core::mock`) and the
+watchlist lives in memory: persistence and the Eastmoney provider are Phase 3
+and 4 work. The window says so in its footer ("行情" status) and the mock is
+never presented as a real quote.
 
 Windows code is written and type-checked with
 `cargo check --target x86_64-pc-windows-msvc -p panban-platform`, but has not
-been run on Windows hardware.
+been run on Windows hardware yet.
 
 ## Requirements
 

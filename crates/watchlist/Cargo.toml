@@ -1,0 +1,12 @@
+[package]
+name = "panban-watchlist"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Watchlist model and rules for PanBan."
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

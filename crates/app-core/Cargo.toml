@@ -1,0 +1,17 @@
+[package]
+name = "panban-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Application state and market-data orchestration for PanBan."
+
+[dependencies]
+panban-watchlist.workspace = true
+panban-chart.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+futures-lite = "2"
