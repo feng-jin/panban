@@ -11,6 +11,7 @@ use panban_watchlist::{Board, Symbol};
 
 use crate::app::PanBanApp;
 use crate::format;
+use crate::metrics;
 use crate::theme;
 
 pub const DEFAULT_WIDTH: f32 = 248.0;
@@ -201,7 +202,7 @@ impl MainWindow {
             .items_center()
             .justify_between()
             .px(px(8.0))
-            .py(px(5.0))
+            .h(px(metrics::ROW))
             .rounded(px(7.0))
             .cursor(CursorStyle::PointingHand)
             .when(selected, |this| this.bg(rgba(theme::SURFACE_HOVER)))
@@ -264,7 +265,8 @@ impl MainWindow {
     /// Height available to the list right now, derived from the window size so
     /// manual resizes and add/remove keep the scroll bounds correct.
     fn viewport_height(&self) -> f32 {
-        (self.window_height - 36.0 - 26.0 - 12.0).max(46.0)
+        (self.window_height - metrics::HEADER - metrics::FOOTER - metrics::GAP - 6.0)
+            .max(metrics::ROW)
     }
 
     fn list(&self, rows: Vec<Row>, cx: &mut Context<Self>) -> AnyElement {
@@ -306,7 +308,7 @@ impl MainWindow {
         // Bottom padding keeps the last row clear of the footer, so scrolling to
         // the end never clips it.
         const BOTTOM_PAD: f32 = 12.0;
-        let content = children.len() as f32 * 46.0 + BOTTOM_PAD;
+        let content = children.len() as f32 * metrics::ROW + BOTTOM_PAD;
         let viewport = self.viewport_height();
         let max_scroll = (content - viewport).max(0.0);
         let offset = self.list_scroll.clamp(0.0, max_scroll);
@@ -378,12 +380,13 @@ impl MainWindow {
                         .rounded(px(7.0))
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
-                        .on_click(cx.listener(move |this, _, _window, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             if already {
                                 return;
                             }
                             this.app
                                 .update(cx, |app, cx| app.add_symbol(&hit_for_add, cx));
+                            fit_height(this, window, cx);
                         }))
                         .child(
                             div()
@@ -604,11 +607,12 @@ impl MainWindow {
                                 .child("删除自选")
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, _, _window, cx| {
+                                    cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.app.update(cx, |app, cx| {
                                             app.remove_symbol(&remove_symbol, cx)
                                         });
+                                        fit_height(this, window, cx);
                                     }),
                                 ),
                         ),
@@ -616,6 +620,12 @@ impl MainWindow {
                 .into_any_element(),
         )
     }
+}
+
+fn fit_height(this: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>) {
+    let height = this.app.read(cx).desired_height();
+    let width = window.bounds().size.width;
+    window.resize(size(width, px(height as f32)));
 }
 
 impl Render for MainWindow {

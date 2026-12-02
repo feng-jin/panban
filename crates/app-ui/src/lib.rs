@@ -3,6 +3,7 @@ pub mod charts;
 pub mod detail_window;
 pub mod format;
 pub mod main_window;
+pub mod metrics;
 pub mod settings_window;
 pub mod theme;
 

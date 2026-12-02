@@ -158,13 +158,6 @@ pub struct PanBanApp {
     pub settings_window: Option<AnyWindowHandle>,
     pub stored_main_window: Option<StoredWindow>,
     pub stored_detail_window: Option<StoredWindow>,
-    /// The detail view is rendered inside the floating window instead of a
-    /// separate one, so a click never opens another window.
-    pub inline_detail: bool,
-    /// Collapses the chart pane so only the watchlist is visible.
-    pub chart_visible: bool,
-    /// User-set height of the list area; the chart is glued underneath.
-    pub list_height: f32,
     /// Whether the floating window is currently ordered out.
     hidden: bool,
     store: Option<Store>,
@@ -266,16 +259,6 @@ impl PanBanApp {
             settings_window: None,
             stored_main_window: None,
             stored_detail_window: None,
-            inline_detail: false,
-            chart_visible: stored_settings
-                .as_ref()
-                .map(|stored| stored.chart_visible)
-                .unwrap_or(true),
-            list_height: stored_settings
-                .as_ref()
-                .map(|stored| stored.list_height)
-                .unwrap_or(200.0)
-                .clamp(80.0, 420.0),
             hidden: false,
             store,
             last_saved_frame: None,
@@ -366,8 +349,6 @@ impl PanBanApp {
             opacity: self.settings.opacity,
             passthrough: self.settings.passthrough,
             data_source: self.data_source.id().to_string(),
-            chart_visible: self.chart_visible,
-            list_height: self.list_height,
         };
         if let Err(error) = store.save_settings(&settings) {
             warn!(%error, "failed to persist settings");
@@ -427,17 +408,9 @@ impl PanBanApp {
     }
 
     /// Height that hugs the current content: header + rows + footer.
-    pub const CHART_HEIGHT: f32 = 160.0;
-
     /// The window is always two rows tall; more stocks scroll inside the list.
     pub fn desired_height(&self) -> u32 {
         36 + 8 + 2 * 46 + 26
-    }
-
-    /// Splitter drag: the list grows, the window follows so the chart stays
-    /// glued to the list's bottom edge.
-    pub fn set_list_height(&mut self, height: f32) {
-        self.list_height = height.clamp(80.0, 420.0);
     }
 
     /// Keeps exactly one valid selection: the current one, otherwise the first
@@ -463,32 +436,6 @@ impl PanBanApp {
                 cx.notify();
             }
         }
-    }
-
-    /// Expands the chart, making sure there is a stock to show.
-    pub fn expand_chart(&mut self, cx: &mut Context<Self>) {
-        self.chart_visible = true;
-        self.ensure_selection(cx);
-        self.persist_settings();
-        cx.notify();
-    }
-
-    pub fn toggle_chart(&mut self, cx: &mut Context<Self>) {
-        self.chart_visible = !self.chart_visible;
-        self.persist_settings();
-        cx.notify();
-    }
-
-    /// A click on a row drills into the stock inside the same window.
-    pub fn open_inline(&mut self, symbol: Symbol, cx: &mut Context<Self>) {
-        self.open_detail(symbol, cx);
-        self.inline_detail = true;
-        cx.notify();
-    }
-
-    pub fn close_inline(&mut self, cx: &mut Context<Self>) {
-        self.inline_detail = false;
-        cx.notify();
     }
 
     /// Opens the standalone detail window (context menu only; a normal click
