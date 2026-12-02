@@ -70,7 +70,9 @@ Windows (built in CI) ships `PanBan.exe` from `cargo build --release --bin panba
 cargo run -p panban
 ```
 
-Logs go to stderr; raise detail with `RUST_LOG=debug`.
+Logs go to stderr; raise detail with `RUST_LOG=debug`. State lives in
+`~/Library/Application Support/PanBan/panban.sqlite3` on macOS and
+`%APPDATA%\PanBan\panban.sqlite3` on Windows.
 
 ## Checks
 
