@@ -165,6 +165,7 @@ impl MainWindow {
 
         div()
             .h(px(36.0))
+            .flex_shrink_0()
             .pl(px(10.0))
             .pr(px(4.0))
             .flex()
@@ -309,7 +310,8 @@ impl MainWindow {
             .collect();
         div()
             .id("watchlist")
-            .flex_1()
+            .flex_shrink_0()
+            .max_h(px(168.0))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -460,6 +462,7 @@ impl MainWindow {
 
         div()
             .h(px(26.0))
+            .flex_shrink_0()
             .px(px(10.0))
             .flex()
             .items_center()
@@ -1032,6 +1035,7 @@ impl Render for MainWindow {
 
         body = body.child(self.list(rows, cx));
         if self.app.read(cx).chart_visible {
+            body = body.child(div().h(px(1.0)).mx(px(6.0)).bg(rgba(theme::HAIRLINE)));
             body = body.child(self.chart_pane(cx));
         }
 
