@@ -293,7 +293,8 @@ impl MainWindow {
             .collect();
         div()
             .id("watchlist")
-            .flex_1()
+            .h(px(92.0))
+            .flex_shrink_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()

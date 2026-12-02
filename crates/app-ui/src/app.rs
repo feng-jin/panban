@@ -429,14 +429,9 @@ impl PanBanApp {
     /// Height that hugs the current content: header + rows + footer.
     pub const CHART_HEIGHT: f32 = 160.0;
 
+    /// The window is always two rows tall; more stocks scroll inside the list.
     pub fn desired_height(&self) -> u32 {
-        let list = self.list_height.max(60.0);
-        let chart = if self.chart_visible {
-            Self::CHART_HEIGHT
-        } else {
-            0.0
-        };
-        (36.0 + list + chart + 18.0 + 26.0).round() as u32
+        36 + 8 + 2 * 46 + 26
     }
 
     /// Splitter drag: the list grows, the window follows so the chart stays
