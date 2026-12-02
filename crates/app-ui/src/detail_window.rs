@@ -603,103 +603,135 @@ impl DetailWindow {
 
     fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
-        let hover = self.hover;
+        let tab = app.detail.tab;
         let bounds = self.chart_bounds.get();
-        let row = |label: &'static str, value: String, color: u32| {
+        let hover = self.hover;
+        let (prev_close, _day_open, day_high, day_low) = app
+            .detail
+            .symbol
+            .as_ref()
+            .and_then(|symbol| app.quotes.get(symbol))
+            .map(|quote| (quote.prev_close, quote.open, quote.high, quote.low))
+            .unwrap_or((0.0, 0.0, 0.0, 0.0));
+
+        let row = |label: &str, value: String, color: u32| {
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(px(3.0))
                 .child(
                     div()
                         .text_size(px(9.0))
                         .text_color(rgba(theme::TEXT_FAINT))
-                        .child(label),
+                        .child(label.to_string()),
                 )
                 .child(theme::mono(value, 9.5, color))
         };
+        let price = |value: f64| {
+            if value > 0.0 {
+                format::price(value)
+            } else {
+                "--".to_string()
+            }
+        };
+        let pct_color = |change: f64| PanBanApp::change_color(panban_core::direction_for(change));
 
-        let (open, high, low, close, volume, amount) = match app.detail.tab {
+        let (first, second) = match tab {
             DetailTab::Intraday => {
                 let data = app.detail.intraday.ready();
+                let index = data.and_then(|data| {
+                    hover.and_then(|hover| {
+                        charts::intraday_index_at(bounds, data.points.len(), hover.x)
+                    })
+                });
                 let point = data.and_then(|data| {
-                    hover
-                        .and_then(|hover| {
-                            charts::intraday_index_at(bounds, data.points.len(), hover.x)
-                        })
+                    index
                         .and_then(|index| data.points.get(index))
                         .or_else(|| data.last())
                 });
-                let price = point.map(|point| point.price).unwrap_or(0.0);
-                let volume = point.map(|point| point.volume).unwrap_or(0.0);
-                let amount = point.map(|point| point.amount).unwrap_or(0.0);
-                let quote = app
-                    .detail
-                    .symbol
-                    .as_ref()
-                    .and_then(|symbol| app.quotes.get(symbol));
+                let (time, last, avg, volume, amount) = match point {
+                    Some(point) => (
+                        format::intraday_time(point.timestamp),
+                        point.price,
+                        point.avg_price,
+                        point.volume,
+                        point.amount,
+                    ),
+                    None => ("--:--".to_string(), 0.0, 0.0, 0.0, 0.0),
+                };
+                let change = if prev_close > 0.0 {
+                    (last - prev_close) / prev_close * 100.0
+                } else {
+                    0.0
+                };
+                let amplitude = if prev_close > 0.0 && day_high > 0.0 {
+                    (day_high - day_low) / prev_close * 100.0
+                } else {
+                    0.0
+                };
                 (
-                    quote.map(|quote| quote.open).unwrap_or(price),
-                    quote.map(|quote| quote.high).unwrap_or(price),
-                    quote.map(|quote| quote.low).unwrap_or(price),
-                    price,
-                    volume,
-                    amount,
+                    vec![
+                        row("时间", time, theme::TEXT_MUTED),
+                        row("价", price(last), pct_color(change)),
+                        row("均", price(avg), theme::ACCENT),
+                        row("涨跌", format::percent(change), pct_color(change)),
+                    ],
+                    vec![
+                        row("昨", price(prev_close), theme::TEXT_MUTED),
+                        row("量", format::volume(volume), theme::TEXT_MUTED),
+                        row("额", format::amount(amount), theme::TEXT_MUTED),
+                        row("振", format::percent(amplitude), theme::TEXT_MUTED),
+                    ],
                 )
             }
             DetailTab::Kline => {
                 let data = app.detail.kline.ready();
+                let index = data.and_then(|_data| {
+                    hover.and_then(|hover| {
+                        charts::kline_index_at(
+                            bounds,
+                            self.kline_view.len(),
+                            self.kline_view.start,
+                            hover.x,
+                        )
+                    })
+                });
                 let bar = data.and_then(|data| {
-                    hover
-                        .and_then(|hover| {
-                            charts::kline_index_at(
-                                bounds,
-                                self.kline_view.len(),
-                                self.kline_view.start,
-                                hover.x,
-                            )
-                        })
+                    index
                         .and_then(|index| data.bars.get(index))
                         .or_else(|| data.last())
                 });
+                let (date, open, high, low, close, volume, amount) = match bar {
+                    Some(bar) => (
+                        format::day_label(bar.timestamp),
+                        bar.open,
+                        bar.high,
+                        bar.low,
+                        bar.close,
+                        bar.volume,
+                        bar.amount,
+                    ),
+                    None => ("--".to_string(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                };
+                let change = if open > 0.0 {
+                    (close - open) / open * 100.0
+                } else {
+                    0.0
+                };
                 (
-                    bar.map(|bar| bar.open).unwrap_or(0.0),
-                    bar.map(|bar| bar.high).unwrap_or(0.0),
-                    bar.map(|bar| bar.low).unwrap_or(0.0),
-                    bar.map(|bar| bar.close).unwrap_or(0.0),
-                    bar.map(|bar| bar.volume).unwrap_or(0.0),
-                    bar.map(|bar| bar.amount).unwrap_or(0.0),
+                    vec![
+                        row("日期", date, theme::TEXT_MUTED),
+                        row("开", price(open), pct_color(change)),
+                        row("高", price(high), pct_color(change)),
+                        row("低", price(low), pct_color(change)),
+                        row("收", price(close), pct_color(change)),
+                    ],
+                    vec![
+                        row("涨跌", format::percent(change), pct_color(change)),
+                        row("量", format::volume(volume), theme::TEXT_MUTED),
+                        row("额", format::amount(amount), theme::TEXT_MUTED),
+                    ],
                 )
-            }
-        };
-        let direction = panban_core::direction_for(close - open);
-        let color = PanBanApp::change_color(direction);
-
-        let (prev_close, avg, amplitude) = {
-            let quote = app
-                .detail
-                .symbol
-                .as_ref()
-                .and_then(|symbol| app.quotes.get(symbol));
-            let prev_close = quote.map(|quote| quote.prev_close).unwrap_or(0.0);
-            let avg = app
-                .detail
-                .intraday
-                .ready()
-                .and_then(|data| data.last().map(|point| point.avg_price))
-                .unwrap_or(0.0);
-            let amplitude = if prev_close > 0.0 && high > 0.0 {
-                (high - low) / prev_close * 100.0
-            } else {
-                0.0
-            };
-            (prev_close, avg, amplitude)
-        };
-        let value = |value: f64, fallback: String| {
-            if value > 0.0 {
-                format::price(value)
-            } else {
-                fallback
             }
         };
 
@@ -709,36 +741,8 @@ impl DetailWindow {
             .flex()
             .flex_col()
             .gap(px(3.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(row("开", format::price(open), color))
-                    .child(row("高", format::price(high), color))
-                    .child(row("低", format::price(low), color))
-                    .child(row("收", format::price(close), color))
-                    .child(row("量", format::volume(volume), theme::TEXT_MUTED)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(row("昨", value(prev_close, "--".into()), theme::TEXT_MUTED))
-                    .child(row("均", value(avg, "--".into()), theme::TEXT_MUTED))
-                    .child(row(
-                        "振",
-                        if amplitude > 0.0 {
-                            format::percent(amplitude)
-                        } else {
-                            "--".into()
-                        },
-                        theme::TEXT_MUTED,
-                    ))
-                    .child(row("额", format::amount(amount), theme::TEXT_MUTED))
-                    .child(div().flex_1()),
-            )
+            .child(div().flex().items_center().gap(px(12.0)).children(first))
+            .child(div().flex().items_center().gap(px(12.0)).children(second))
             .into_any_element()
     }
 }
