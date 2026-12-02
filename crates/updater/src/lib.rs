@@ -23,6 +23,8 @@ pub enum UpdateError {
     Signature(String),
     #[error("更新清单签名校验失败")]
     Verify,
+    #[error("网络请求失败：{0}")]
+    Network(String),
     #[error("下载内容与清单不一致")]
     Checksum,
 }
@@ -50,6 +52,17 @@ pub fn verify_manifest(bytes: &[u8], signature_base64: &str) -> Result<(), Updat
 /// Lowercase SHA-256, used to compare a downloaded asset with the manifest.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+/// Which asset this binary should install.
+pub fn current_asset(assets: &Assets) -> Option<&Asset> {
+    if cfg!(target_os = "windows") {
+        assets.windows_x64.as_ref()
+    } else if cfg!(target_arch = "aarch64") {
+        assets.macos_arm64.as_ref()
+    } else {
+        assets.macos_x64.as_ref()
+    }
 }
 
 pub fn manifest_url() -> String {
@@ -98,6 +111,8 @@ fn parse(version: &str) -> Option<(u64, u64, u64)> {
     let patch = parts.next().unwrap_or("0").parse().ok()?;
     Some((major, minor, patch))
 }
+
+pub mod client;
 
 #[cfg(test)]
 mod tests {
@@ -152,6 +167,25 @@ mod tests {
     fn checksums_are_lowercase_hex() {
         assert_eq!(sha256_hex(b"panban"), "a24cd86c92d652b9c8774af74804161bcd1548fe425f20e9df71a1876dba5c51");
         assert_eq!(sha256_hex(b"panban").len(), 64);
+    }
+
+    #[test]
+    fn current_asset_matches_this_platform() {
+        let asset = |url: &str| Asset { url: url.into(), sha256: String::new(), size: 1 };
+        let assets = Assets {
+            macos_arm64: Some(asset("arm")),
+            macos_x64: Some(asset("x64")),
+            windows_x64: Some(asset("win")),
+        };
+        let picked = current_asset(&assets).expect("this platform has an asset");
+        let expected = if cfg!(windows) {
+            "win"
+        } else if cfg!(target_arch = "aarch64") {
+            "arm"
+        } else {
+            "x64"
+        };
+        assert_eq!(picked.url, expected);
     }
 
     #[test]
