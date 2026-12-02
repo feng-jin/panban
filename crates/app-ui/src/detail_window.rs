@@ -18,7 +18,7 @@ use crate::format;
 use crate::theme;
 
 const WIDTH: f32 = 320.0;
-const HEIGHT: f32 = 260.0;
+const HEIGHT: f32 = 282.0;
 const MIN_WIDTH: f32 = 280.0;
 const MIN_HEIGHT: f32 = 220.0;
 const DEFAULT_KLINE_BARS: usize = 120;
@@ -675,27 +675,70 @@ impl DetailWindow {
         let direction = panban_core::direction_for(close - open);
         let color = PanBanApp::change_color(direction);
 
+        let (prev_close, avg, amplitude) = {
+            let quote = app
+                .detail
+                .symbol
+                .as_ref()
+                .and_then(|symbol| app.quotes.get(symbol));
+            let prev_close = quote.map(|quote| quote.prev_close).unwrap_or(0.0);
+            let avg = app
+                .detail
+                .intraday
+                .ready()
+                .and_then(|data| data.last().map(|point| point.avg_price))
+                .unwrap_or(0.0);
+            let amplitude = if prev_close > 0.0 && high > 0.0 {
+                (high - low) / prev_close * 100.0
+            } else {
+                0.0
+            };
+            (prev_close, avg, amplitude)
+        };
+        let value = |value: f64, fallback: String| {
+            if value > 0.0 {
+                format::price(value)
+            } else {
+                fallback
+            }
+        };
+
         div()
-            .h(px(30.0))
             .px(px(16.0))
+            .py(px(5.0))
             .flex()
-            .items_center()
-            .gap(px(14.0))
-            .child(row("开", format::price(open), color))
-            .child(row("高", format::price(high), color))
-            .child(row("低", format::price(low), color))
-            .child(row("收", format::price(close), color))
-            .child(row("量", format::volume(volume), theme::TEXT_MUTED))
-            .child(row("额", format::amount(amount), theme::TEXT_MUTED))
-            .child(div().flex_1())
-            .child(row(
-                "数据",
-                match &app.detail.symbol {
-                    Some(symbol) => symbol.secid(),
-                    None => "--".into(),
-                },
-                theme::TEXT_FAINT,
-            ))
+            .flex_col()
+            .gap(px(3.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(row("开", format::price(open), color))
+                    .child(row("高", format::price(high), color))
+                    .child(row("低", format::price(low), color))
+                    .child(row("收", format::price(close), color))
+                    .child(row("量", format::volume(volume), theme::TEXT_MUTED)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(row("昨", value(prev_close, "--".into()), theme::TEXT_MUTED))
+                    .child(row("均", value(avg, "--".into()), theme::TEXT_MUTED))
+                    .child(row(
+                        "振",
+                        if amplitude > 0.0 {
+                            format::percent(amplitude)
+                        } else {
+                            "--".into()
+                        },
+                        theme::TEXT_MUTED,
+                    ))
+                    .child(row("额", format::amount(amount), theme::TEXT_MUTED))
+                    .child(div().flex_1()),
+            )
             .into_any_element()
     }
 }
