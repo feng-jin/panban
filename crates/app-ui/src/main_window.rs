@@ -293,8 +293,8 @@ impl MainWindow {
             .collect();
         div()
             .id("watchlist")
-            .h(px(92.0))
-            .flex_shrink_0()
+            .flex_1()
+            .min_h(px(92.0))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -470,6 +470,7 @@ impl MainWindow {
     }
 
     fn row_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const MENU_HEIGHT: f32 = 76.0;
         let menu = self.app.read(cx).row_menu.clone()?;
         let symbol = menu.symbol.clone();
         let name = self
@@ -480,7 +481,18 @@ impl MainWindow {
             .map(|item| item.name.clone())
             .unwrap_or_else(|| symbol.code.clone());
         let x = menu.x;
-        let y = menu.y;
+        let window_height = self
+            .app
+            .read(cx)
+            .last_frame
+            .map(|frame| frame.height as f32)
+            .unwrap_or(162.0);
+        // Flip above the row when the menu would fall outside the window.
+        let y = if menu.y + MENU_HEIGHT > window_height - 4.0 {
+            (menu.y - MENU_HEIGHT).max(4.0)
+        } else {
+            menu.y
+        };
         let remove_symbol = symbol.clone();
         let open_symbol = symbol.clone();
 
