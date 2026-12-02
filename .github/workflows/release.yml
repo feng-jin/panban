@@ -84,6 +84,11 @@ jobs:
           UPDATE_KEY: ${{ secrets.PANBAN_UPDATE_KEY }}
         run: |
           VERSION="${VERSION#v}"
+          CARGO_VERSION="$(python3 -c "import re;print(re.search(r'^version = \"([^\"]+)\"', open('Cargo.toml').read(), re.M).group(1))")"
+          if [ "$VERSION" != "$CARGO_VERSION" ]; then
+            echo "::error::tag $VERSION does not match Cargo.toml $CARGO_VERSION"
+            exit 1
+          fi
           python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" assets feng-jin/panban assets
           if [ -n "$UPDATE_KEY" ]; then
             printf '%s\n' "$UPDATE_KEY" | base64 -d > update-key.pem

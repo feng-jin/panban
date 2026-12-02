@@ -6,6 +6,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+VERSION="$(python3 - <<'PYVER'
+import re
+text = open("Cargo.toml").read()
+print(re.search(r'^version = "([^"]+)"', text, re.M).group(1))
+PYVER
+)"
+
 cargo build --release --bin panban
 
 APP="$ROOT/dist/PanBan.app"
@@ -14,6 +21,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp target/release/panban "$APP/Contents/MacOS/panban"
 cp packaging/Info.plist "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
 if [ -f assets/icon.icns ]; then
     cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
 fi
