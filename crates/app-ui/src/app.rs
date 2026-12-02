@@ -414,7 +414,7 @@ impl PanBanApp {
         } else {
             0.0
         };
-        (36.0 + list + chart + 8.0 + 26.0).round() as u32
+        (36.0 + list + chart + 18.0 + 26.0).round() as u32
     }
 
     /// Splitter drag: the list grows, the window follows so the chart stays
