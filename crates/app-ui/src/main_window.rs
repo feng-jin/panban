@@ -638,6 +638,7 @@ impl Render for MainWindow {
         let mut body = div()
             .relative()
             .flex_1()
+            .min_h(px(0.0))
             .flex()
             .flex_col()
             .px(px(6.0))
