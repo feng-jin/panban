@@ -291,11 +291,9 @@ impl MainWindow {
             .enumerate()
             .map(|(index, row)| self.row(index, row, cx))
             .collect();
-        let list_height = self.app.read(cx).list_height;
         div()
             .id("watchlist")
-            .flex_shrink_0()
-            .h(px(list_height))
+            .flex_1()
             .overflow_y_scroll()
             .flex()
             .flex_col()

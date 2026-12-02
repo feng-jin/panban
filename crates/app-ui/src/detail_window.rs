@@ -19,8 +19,8 @@ use crate::theme;
 
 const WIDTH: f32 = 320.0;
 const HEIGHT: f32 = 260.0;
-const MIN_WIDTH: f32 = 460.0;
-const MIN_HEIGHT: f32 = 380.0;
+const MIN_WIDTH: f32 = 280.0;
+const MIN_HEIGHT: f32 = 220.0;
 const DEFAULT_KLINE_BARS: usize = 120;
 
 pub struct DetailWindow {
