@@ -1,0 +1,20 @@
+[package]
+name = "panban-sina"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Sina Finance public quote provider for PanBan."
+
+[dependencies]
+panban-core.workspace = true
+panban-chart.workspace = true
+panban-watchlist.workspace = true
+reqwest = { version = "0.13", features = ["json", "query"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+encoding_rs = "0.8"
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+chrono.workspace = true

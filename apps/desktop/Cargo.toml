@@ -17,6 +17,7 @@ gpui-kit.workspace = true
 panban-ui.workspace = true
 panban-core.workspace = true
 panban-eastmoney.workspace = true
+panban-sina.workspace = true
 panban-storage.workspace = true
 panban-platform.workspace = true
 anyhow.workspace = true

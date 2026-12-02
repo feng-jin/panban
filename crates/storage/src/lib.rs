@@ -33,6 +33,8 @@ pub struct StoredSettings {
     pub always_on_top: bool,
     pub opacity: f32,
     pub passthrough: bool,
+    /// `eastmoney` or `sina`; unknown values fall back to the default.
+    pub data_source: String,
 }
 
 impl Default for StoredSettings {
@@ -41,6 +43,7 @@ impl Default for StoredSettings {
             always_on_top: true,
             opacity: 1.0,
             passthrough: false,
+            data_source: "eastmoney".to_string(),
         }
     }
 }
@@ -232,6 +235,7 @@ impl Store {
                 "always_on_top" => settings.always_on_top = value == "true",
                 "opacity" => settings.opacity = value.parse().unwrap_or(settings.opacity),
                 "passthrough" => settings.passthrough = value == "true",
+                "data_source" if !value.trim().is_empty() => settings.data_source = value,
                 other => tracing::debug!(key = other, "ignoring unknown setting"),
             }
         }
@@ -245,6 +249,7 @@ impl Store {
             ("always_on_top", settings.always_on_top.to_string()),
             ("opacity", format!("{:.3}", settings.opacity)),
             ("passthrough", settings.passthrough.to_string()),
+            ("data_source", settings.data_source.clone()),
         ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -489,12 +494,14 @@ mod tests {
                 always_on_top: false,
                 opacity: 0.78,
                 passthrough: true,
+                data_source: "sina".into(),
             })
             .unwrap();
         let loaded = store.load_settings().unwrap();
         assert!(!loaded.always_on_top);
         assert!((loaded.opacity - 0.78).abs() < 0.001);
         assert!(loaded.passthrough);
+        assert_eq!(loaded.data_source, "sina");
 
         // Out-of-range values in the file must not reach the window.
         store

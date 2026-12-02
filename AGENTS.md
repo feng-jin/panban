@@ -11,8 +11,10 @@
   `raw-window-handle`. UI never performs HTTP or SQLite access directly.
 - Never reach into GPUI private structures to find a native window. Use the
   public `HasWindowHandle` implementation plus AppKit/Win32.
-- Market data comes only from Eastmoney's public HTTP endpoints, behind the
-  `eastmoney` crate's typed models. UI and business logic never see raw JSON.
+- Market data comes only from the two supported public providers — Eastmoney
+  (`eastmoney`) and Sina (`sina`) — behind their typed models and the
+  `MarketData` contract. The active `DataSource` is persisted and chosen in
+  settings; UI and business logic never see raw JSON.
 - All pointer/keyboard work runs on GPUI's main thread. Native callbacks
   (Carbon hotkey, Win32 message threads, status item menu) only enqueue
   `platform::PlatformEvent`; the UI drains that queue from a foreground task.

@@ -5009,6 +5009,7 @@ dependencies = [
  "panban-core",
  "panban-eastmoney",
  "panban-platform",
+ "panban-sina",
  "panban-storage",
  "panban-ui",
  "tracing",
@@ -5062,6 +5063,22 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "panban-sina"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "encoding_rs",
+ "panban-chart",
+ "panban-core",
+ "panban-watchlist",
+ "reqwest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

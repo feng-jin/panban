@@ -48,6 +48,49 @@ pub trait MarketData: Send + Sync {
     ) -> MarketFuture<'a, KlineData>;
 }
 
+/// Where quotes come from. Selected in settings and persisted; the transport
+/// itself lives outside this crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DataSource {
+    #[default]
+    Eastmoney,
+    Sina,
+}
+
+impl DataSource {
+    pub const ALL: [DataSource; 2] = [DataSource::Eastmoney, DataSource::Sina];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            DataSource::Eastmoney => "eastmoney",
+            DataSource::Sina => "sina",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DataSource::Eastmoney => "东方财富",
+            DataSource::Sina => "新浪财经",
+        }
+    }
+
+    /// Caveat shown under the selector; the two sources are not equivalent.
+    pub fn note(self) -> &'static str {
+        match self {
+            DataSource::Eastmoney => "支持前复权日K、成交额与批量行情",
+            DataSource::Sina => "不复权数据，日K无成交额",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "eastmoney" => Some(DataSource::Eastmoney),
+            "sina" => Some(DataSource::Sina),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
     pub symbol: Symbol,
@@ -269,6 +312,15 @@ mod tests {
         let down = quote("600519", 9.99, 10.0, 0);
         assert_eq!(down.direction(), Direction::Down);
         assert!((down.change_pct() - -0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn data_source_ids_round_trip() {
+        for source in DataSource::ALL {
+            assert_eq!(DataSource::parse(source.id()), Some(source));
+        }
+        assert_eq!(DataSource::parse("nope"), None);
+        assert_eq!(DataSource::default(), DataSource::Eastmoney);
     }
 
     #[test]

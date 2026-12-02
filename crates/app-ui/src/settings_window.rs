@@ -6,7 +6,7 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use panban_core::FeedStatus;
+use panban_core::{DataSource, FeedStatus};
 use panban_platform::NativeWindow;
 
 use crate::app::PanBanApp;
@@ -104,6 +104,9 @@ impl Render for SettingsWindow {
         let frame = app.frame_summary();
         let count = app.watchlist.len();
         let provider = app.provider_label();
+        let data_source = app.data_source;
+        let source_error = app.source_error.clone();
+        let mock_mode = app.is_mock();
 
         let status_color = match status {
             FeedStatus::Live => theme::DOWN,
@@ -169,6 +172,60 @@ impl Render for SettingsWindow {
                                     .child(theme::mono(opacity_percent, 11.0, theme::TEXT_MUTED)),
                             )
                             .child(Slider::new(&self.opacity).w_full()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .py(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(theme::text(12.5).child("行情数据源"))
+                                    .child(div().flex().items_center().gap(px(4.0)).children(
+                                        DataSource::ALL.into_iter().map(|source| {
+                                            let selected = source == data_source && !mock_mode;
+                                            div()
+                                                .id(match source {
+                                                    DataSource::Eastmoney => "source-eastmoney",
+                                                    DataSource::Sina => "source-sina",
+                                                })
+                                                .px(px(9.0))
+                                                .py(px(3.0))
+                                                .rounded(px(6.0))
+                                                .text_size(px(10.5))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .bg(rgba(if selected {
+                                                    theme::ACCENT
+                                                } else {
+                                                    theme::SURFACE_HOVER
+                                                }))
+                                                .text_color(rgba(if selected {
+                                                    theme::TEXT
+                                                } else {
+                                                    theme::TEXT_MUTED
+                                                }))
+                                                .child(source.label())
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.app.update(cx, |app, cx| {
+                                                        app.set_data_source(source, cx)
+                                                    });
+                                                }))
+                                        }),
+                                    )),
+                            )
+                            .child(theme::caption(10.0).child(data_source.note()))
+                            .when_some(source_error.clone(), |this, error| {
+                                this.child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(rgba(theme::WARN))
+                                        .child(error),
+                                )
+                            }),
                     )
                     .child(
                         div()

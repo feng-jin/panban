@@ -17,14 +17,24 @@ V1 features implemented and verified on macOS (Apple Silicon):
 - stock detail window with intraday (price, average, previous close, volume)
   and daily-K candlesticks, crosshair tooltips, wheel zoom, drag panning; one
   detail window reused per selection
-- settings window (topmost, click-through, opacity, shortcut state, feed status)
+- settings window (topmost, click-through, opacity, shortcut state, feed status,
+  and the 东方财富 / 新浪财经 data-source selector)
 - SQLite persistence for watchlist, settings, window position/size and quote
   caches, restored on restart
 - feed health states: 正常 / 延迟 / 陈旧 / 已断开 / 休市, with a 15s poll while
   the window is hidden instead of 3s
 
-Market data comes from Eastmoney's public endpoints (`crates/eastmoney`). What
-was verified against live responses from this machine:
+Market data comes from one of two providers, selectable in settings and
+persisted: Eastmoney (`crates/eastmoney`) or Sina Finance (`crates/sina`). The
+Sina option is the fallback for networks where Eastmoney's quote edge is
+unreachable; it returns unadjusted prices and daily bars without an amount.
+
+Sina was verified end to end from this machine: snapshot quotes, the search
+suggest endpoint, 1-minute bars (used as the intraday chart) and daily bars all
+render in the app. Caveats: first intraday bar is 09:31, daily volume arrives as
+shares (converted to lots), and there is no adjustment parameter.
+
+Eastmoney's public endpoints (`crates/eastmoney`) were verified as follows:
 
 - stock search (`searchapi.eastmoney.com/api/suggest/get`) — verified, used by
   the running app

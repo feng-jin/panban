@@ -12,7 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_core::clock::{self, SessionState};
-use panban_core::{FeedHealth, FeedStatus, MarketData, QuoteBook, SearchHit};
+use panban_core::{DataSource, FeedHealth, FeedStatus, MarketData, QuoteBook, SearchHit};
 use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
 use panban_platform::tray::TrayHandle;
@@ -27,6 +27,10 @@ use crate::theme;
 const QUOTE_INTERVAL: Duration = Duration::from_secs(3);
 /// Platform callbacks are drained far more often than quotes refresh.
 const EVENT_INTERVAL: Duration = Duration::from_millis(120);
+
+/// Builds the transport for a data source. Kept as a closure so `app-core` never
+/// depends on a provider and the UI can swap sources at runtime.
+pub type ProviderFactory = Arc<dyn Fn(DataSource) -> Option<Arc<dyn MarketData>>>;
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -131,7 +135,12 @@ pub struct RowMenu {
 
 pub struct PanBanApp {
     provider: Arc<dyn MarketData>,
-    provider_label: &'static str,
+    provider_factory: ProviderFactory,
+    pub data_source: DataSource,
+    /// True when no provider could be built and the deterministic mock is used.
+    mock_mode: bool,
+    /// Last failed attempt to switch sources, shown in settings.
+    pub source_error: Option<String>,
     pub watchlist: Watchlist,
     pub quotes: QuoteBook,
     pub health: FeedHealth,
@@ -158,11 +167,47 @@ pub struct PanBanApp {
 
 impl PanBanApp {
     pub fn new(
-        provider: Arc<dyn MarketData>,
-        provider_label: &'static str,
+        provider_factory: ProviderFactory,
         store: Option<Store>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let stored_settings = store
+            .as_ref()
+            .and_then(|store| match store.load_settings() {
+                Ok(settings) => Some(settings),
+                Err(error) => {
+                    warn!(%error, "failed to load settings");
+                    None
+                }
+            });
+        let data_source = stored_settings
+            .as_ref()
+            .and_then(|settings| DataSource::parse(&settings.data_source))
+            .unwrap_or_default();
+        let (provider, mock_mode, source_error) = match provider_factory(data_source) {
+            Some(provider) => (provider, false, None),
+            None => {
+                warn!(source = data_source.id(), "数据源不可用，回退到模拟数据");
+                (
+                    Arc::new(panban_core::mock::MockMarketData::new()) as Arc<dyn MarketData>,
+                    true,
+                    Some(format!(
+                        "{} 初始化失败，当前使用模拟数据",
+                        data_source.label()
+                    )),
+                )
+            }
+        };
+        let settings = stored_settings
+            .as_ref()
+            .map(|stored| AppSettings {
+                always_on_top: stored.always_on_top,
+                opacity: stored.opacity,
+                // Click-through is never restored silently.
+                passthrough: false,
+            })
+            .unwrap_or_default();
+
         let hotkey_label = Hotkey::default().to_string();
         let tray = match TrayHandle::install() {
             Ok(tray) => Some(tray),
@@ -189,14 +234,17 @@ impl PanBanApp {
         let now = now_ms();
         let mut app = Self {
             provider,
-            provider_label,
+            provider_factory,
+            data_source,
+            mock_mode,
+            source_error,
             watchlist: Watchlist::default(),
             quotes: QuoteBook::default(),
             health: FeedHealth {
                 market_open: clock::is_market_open(now),
                 ..Default::default()
             },
-            settings: AppSettings::default(),
+            settings,
             search: SearchState::default(),
             detail: DetailState::default(),
             row_menu: None,
@@ -227,7 +275,8 @@ impl PanBanApp {
         app
     }
 
-    /// Loads watchlist, settings and the main window frame from SQLite.
+    /// Loads the watchlist and the main window frame from SQLite. Settings are
+    /// read before construction because they decide which provider to build.
     fn restore_persisted_state(&mut self) {
         let Some(store) = &self.store else {
             return;
@@ -238,23 +287,6 @@ impl PanBanApp {
             }
             Ok(_) => {}
             Err(error) => warn!(%error, "failed to load the watchlist"),
-        }
-        match store.load_settings() {
-            Ok(StoredSettings {
-                always_on_top,
-                opacity,
-                // Click-through must never be restored silently: if it were on
-                // when the app quit, the user would come back to a window that
-                // ignores the mouse.
-                passthrough: _,
-            }) => {
-                self.settings = AppSettings {
-                    always_on_top,
-                    opacity,
-                    passthrough: false,
-                };
-            }
-            Err(error) => warn!(%error, "failed to load settings"),
         }
         match store.load_window("main") {
             Ok(window) => self.stored_main_window = window,
@@ -279,6 +311,7 @@ impl PanBanApp {
             always_on_top: self.settings.always_on_top,
             opacity: self.settings.opacity,
             passthrough: self.settings.passthrough,
+            data_source: self.data_source.id().to_string(),
         };
         if let Err(error) = store.save_settings(&settings) {
             warn!(%error, "failed to persist settings");
@@ -827,11 +860,43 @@ impl PanBanApp {
 
     /// Colour for a price change, following the A-share convention.
     pub fn provider_label(&self) -> &'static str {
-        self.provider_label
+        if self.mock_mode {
+            "模拟数据"
+        } else {
+            self.data_source.label()
+        }
     }
 
     pub fn is_mock(&self) -> bool {
-        self.provider_label == "模拟数据"
+        self.mock_mode
+    }
+
+    /// Swaps the quote transport, clears stale quotes from the previous source
+    /// and refreshes immediately. Persisted so a restart keeps the choice.
+    pub fn set_data_source(&mut self, source: DataSource, cx: &mut Context<Self>) {
+        if source == self.data_source && !self.mock_mode {
+            return;
+        }
+        let Some(provider) = (self.provider_factory)(source) else {
+            self.source_error = Some(format!("{} 初始化失败，请稍后重试", source.label()));
+            cx.notify();
+            return;
+        };
+        debug!(source = source.id(), "switching market data source");
+        self.provider = provider;
+        self.data_source = source;
+        self.mock_mode = false;
+        self.source_error = None;
+        self.quotes = QuoteBook::default();
+        self.detail = DetailState::default();
+        self.health = FeedHealth {
+            market_open: clock::is_market_open(now_ms()),
+            ..Default::default()
+        };
+        self.last_update_label = "--:--:--".to_string();
+        self.persist_settings();
+        self.request_quotes_now(cx);
+        cx.notify();
     }
 
     pub fn change_color(direction: panban_core::Direction) -> u32 {
