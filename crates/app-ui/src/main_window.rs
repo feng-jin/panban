@@ -193,6 +193,7 @@ impl MainWindow {
 
     fn row(&self, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let color = PanBanApp::change_color(row.direction);
+        let selected = self.app.read(cx).detail.symbol.as_ref() == Some(&row.symbol);
         let symbol = row.symbol.clone();
         let click_app = self.app.clone();
         let menu_symbol = symbol.clone();
@@ -206,12 +207,12 @@ impl MainWindow {
             .py(px(5.0))
             .rounded(px(7.0))
             .cursor(CursorStyle::PointingHand)
+            .when(selected, |this| this.bg(rgba(theme::SURFACE_HOVER)))
             .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, _window, cx| {
                 let symbol = symbol.clone();
                 // Drill into the stock inside this window; no second window.
                 this.app.update(cx, |app, cx| app.open_inline(symbol, cx));
-                resize_to_content(this, window, cx);
                 let _ = &click_app;
             }))
             .on_mouse_down(
@@ -349,13 +350,12 @@ impl MainWindow {
                         .rounded(px(7.0))
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(move |this, _, _window, cx| {
                             if already {
                                 return;
                             }
                             this.app
                                 .update(cx, |app, cx| app.add_symbol(&hit_for_add, cx));
-                            resize_to_content(this, window, cx);
                         }))
                         .child(
                             div()
@@ -562,12 +562,11 @@ impl MainWindow {
                                 .child("删除自选")
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
+                                    cx.listener(move |this, _, _window, cx| {
                                         cx.stop_propagation();
                                         this.app.update(cx, |app, cx| {
                                             app.remove_symbol(&remove_symbol, cx)
                                         });
-                                        resize_to_content(this, window, cx);
                                     }),
                                 ),
                         ),
@@ -580,36 +579,14 @@ impl MainWindow {
 impl MainWindow {
     /// The detail view lives inside the floating window: a click drills in,
     /// the back arrow returns to the list. No second window, no focus steal.
-    fn inline_detail(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (name, code, price, change, direction, volume, ohlc, tab) = {
+    /// Chart of the selected row: tabs, the plot and a compact OHLC footer.
+    fn chart_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (volume, ohlc, tab) = {
             let app = self.app.read(cx);
             let Some(symbol) = app.detail.symbol.clone() else {
                 return div().into_any_element();
             };
-            let name = app
-                .watchlist
-                .get(&symbol)
-                .map(|item| item.name.clone())
-                .or_else(|| app.quotes.get(&symbol).map(|quote| quote.name.clone()))
-                .unwrap_or_else(|| symbol.code.clone());
             let quote = app.quotes.get(&symbol);
-            let (price, change, direction) = if let Some(quote) = quote.filter(|q| q.has_price()) {
-                (
-                    format::price(quote.last),
-                    format::percent(quote.change_pct()),
-                    quote.direction(),
-                )
-            } else if let Some(data) = app.detail.intraday.ready() {
-                let last = data.last().map(|point| point.price).unwrap_or(0.0);
-                let pct = data.change_pct().unwrap_or(0.0);
-                (
-                    format::price(last),
-                    format::percent(pct),
-                    panban_core::direction_for(pct),
-                )
-            } else {
-                ("--".into(), "--".into(), Direction::Flat)
-            };
             let cell = |value: f64| {
                 if value > 0.0 {
                     format::price(value)
@@ -630,18 +607,8 @@ impl MainWindow {
             let volume = quote
                 .map(|quote| format::volume(quote.volume))
                 .unwrap_or_else(|| "--".into());
-            (
-                name,
-                symbol.code.clone(),
-                price,
-                change,
-                direction,
-                volume,
-                ohlc,
-                app.detail.tab,
-            )
+            (volume, ohlc, app.detail.tab)
         };
-        let color = PanBanApp::change_color(direction);
 
         div()
             .flex_1()
@@ -649,44 +616,6 @@ impl MainWindow {
             .flex_col()
             .px(px(8.0))
             .pb(px(4.0))
-            .child(
-                div()
-                    .h(px(32.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        theme::glyph_button("inline-back", "‹").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.hover = None;
-                                this.app.update(cx, |app, cx| app.close_inline(cx));
-                                resize_to_content(this, window, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(0.0))
-                            .child(
-                                theme::text(12.5)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name),
-                            )
-                            .child(theme::mono(code, 8.5, theme::TEXT_FAINT)),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_end()
-                            .gap(px(0.0))
-                            .child(theme::mono(price, 13.0, color))
-                            .child(theme::mono(change, 9.5, color)),
-                    ),
-            )
             .child(
                 div()
                     .h(px(24.0))
@@ -996,14 +925,6 @@ impl MainWindow {
     }
 }
 
-/// Resizes through GPUI's own window API so its bookkeeping stays in sync; the
-/// native `set_size` path re-enters GPUI's resize handling.
-fn resize_to_content(this: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>) {
-    let height = this.app.read(cx).desired_height();
-    let width = window.bounds().size.width;
-    window.resize(size(width, px(height as f32)));
-}
-
 fn time_labels(
     first: Option<i64>,
     mid: Option<i64>,
@@ -1060,7 +981,6 @@ impl Render for MainWindow {
         let hotkey_error = self.app.read(cx).hotkey_error.clone();
         let search_open = self.app.read(cx).search.open;
         let row_menu = self.row_menu(cx);
-        let inline = self.app.read(cx).inline_detail && self.app.read(cx).detail.symbol.is_some();
 
         let mut body = div()
             .relative()
@@ -1101,6 +1021,7 @@ impl Render for MainWindow {
         }
 
         body = body.child(self.list(rows, cx));
+        body = body.child(self.chart_pane(cx));
 
         let panel = div()
             .relative()
@@ -1111,8 +1032,8 @@ impl Render for MainWindow {
             .bg(rgba(theme::PANEL))
             .overflow_hidden()
             .child(self.header(passthrough, cx))
-            .when(inline, |this| this.child(self.inline_detail(cx)))
-            .when(!inline, |this| this.child(body).child(self.footer(cx)));
+            .child(body)
+            .child(self.footer(cx));
 
         let panel = if search_open {
             panel.child(self.search_overlay(cx))

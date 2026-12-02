@@ -283,6 +283,12 @@ impl PanBanApp {
             app.seed_demo_watchlist();
             app.persist_watchlist();
         }
+        // The chart pane is always visible, so start on the first stock.
+        if app.detail.symbol.is_none()
+            && let Some(first) = app.watchlist.items().first().cloned()
+        {
+            app.open_detail(first.symbol, cx);
+        }
         app.start_event_loop(cx);
         app.start_quote_loop(cx);
         app
@@ -385,11 +391,10 @@ impl PanBanApp {
 
     /// Height that hugs the current content: header + rows + footer.
     pub fn desired_height(&self) -> u32 {
-        if self.inline_detail {
-            return 372;
+        if self.watchlist.is_empty() {
+            return 180;
         }
-        let rows = self.watchlist.len().max(1) as u32;
-        (36 + 8 + rows * 40 + 30).clamp(168, 520)
+        372
     }
 
     /// A click on a row drills into the stock inside the same window.

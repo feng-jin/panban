@@ -16,11 +16,10 @@ V1 features implemented and verified on macOS (Apple Silicon):
   show, hide, restore and quit
 - watchlist with A-share colour rules, search by name or code (live Eastmoney
   search), add, delete via the right-click menu, empty state
-- a click drills into the stock **inside the same window**: the floating window
-  grows to 372pt and shows intraday or daily-K with a crosshair, a back arrow
-  returns to the list. No second window appears; the standalone detail window
-  (with wheel zoom and drag panning) is still reachable from the right-click
-  menu
+- one fixed 300x372 window holds the watchlist and the chart of the selected
+  stock at the same time. Clicking a row only swaps the chart, so nothing
+  resizes or jumps; the standalone zoom/pan detail window is still reachable
+  from the right-click menu
 - settings window (topmost, click-through, opacity, shortcut state, feed status,
   and the 东方财富 / 新浪财经 data-source selector)
 - SQLite persistence for watchlist, settings, window position/size and quote
