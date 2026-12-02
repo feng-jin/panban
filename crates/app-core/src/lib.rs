@@ -52,8 +52,8 @@ pub trait MarketData: Send + Sync {
 /// itself lives outside this crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DataSource {
-    #[default]
     Eastmoney,
+    #[default]
     Sina,
 }
 
@@ -320,7 +320,7 @@ mod tests {
             assert_eq!(DataSource::parse(source.id()), Some(source));
         }
         assert_eq!(DataSource::parse("nope"), None);
-        assert_eq!(DataSource::default(), DataSource::Eastmoney);
+        assert_eq!(DataSource::default(), DataSource::Sina);
     }
 
     #[test]

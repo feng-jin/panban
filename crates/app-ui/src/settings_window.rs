@@ -13,7 +13,7 @@ use crate::app::PanBanApp;
 use crate::theme;
 
 const WIDTH: f32 = 340.0;
-const HEIGHT: f32 = 402.0;
+const HEIGHT: f32 = 462.0;
 
 pub struct SettingsWindow {
     app: Entity<PanBanApp>,
@@ -173,6 +173,8 @@ impl Render for SettingsWindow {
                             )
                             .child(Slider::new(&self.opacity).w_full()),
                     )
+                    .child(div().h(px(10.0)))
+                    .child(theme::caption(10.0).child("行情"))
                     .child(
                         div()
                             .flex()

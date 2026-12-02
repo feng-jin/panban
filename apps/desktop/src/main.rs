@@ -50,9 +50,12 @@ fn main() {
                 None
             }
         };
+        info!("building application state");
         let app = cx.new(|cx| panban_ui::app::PanBanApp::new(factory, store, cx));
-        if let Err(error) = panban_ui::main_window::open(app, cx) {
-            error!(%error, "failed to open the main window");
+        info!("opening the main window");
+        match panban_ui::main_window::open(app, cx) {
+            Ok(()) => info!("main window opened"),
+            Err(error) => error!(%error, "failed to open the main window"),
         }
         cx.activate(true);
     });

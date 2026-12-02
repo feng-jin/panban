@@ -25,9 +25,10 @@ V1 features implemented and verified on macOS (Apple Silicon):
   the window is hidden instead of 3s
 
 Market data comes from one of two providers, selectable in settings and
-persisted: Eastmoney (`crates/eastmoney`) or Sina Finance (`crates/sina`). The
-Sina option is the fallback for networks where Eastmoney's quote edge is
-unreachable; it returns unadjusted prices and daily bars without an amount.
+persisted: Sina Finance (`crates/sina`, the default) or Eastmoney
+(`crates/eastmoney`). Sina is the fallback for networks where Eastmoney's quote
+edge is unreachable; it returns unadjusted prices and daily bars without an
+amount.
 
 Sina was verified end to end from this machine: snapshot quotes, the search
 suggest endpoint, 1-minute bars (used as the intraday chart) and daily bars all
@@ -80,9 +81,20 @@ Windows (built in CI) ships `PanBan.exe` from `cargo build --release --bin panba
 cargo run -p panban
 ```
 
-Logs go to stderr; raise detail with `RUST_LOG=debug`. State lives in
-`~/Library/Application Support/PanBan/panban.sqlite3` on macOS and
-`%APPDATA%\PanBan\panban.sqlite3` on Windows.
+Logs go to stderr; raise detail with `RUST_LOG=debug`.
+
+State is persisted in SQLite at `~/Library/Application Support/PanBan/panban.sqlite3`
+(macOS) or `%APPDATA%\PanBan\panban.sqlite3` (Windows):
+
+| table | contents |
+|---|---|
+| `watchlist` | code, market, name, order, added time |
+| `settings` | always-on-top, opacity, click-through, data source |
+| `window_state` | main window position and size |
+| `intraday_cache` / `kline_cache` | last successful series with TTL and payload version |
+
+Quotes themselves are not stored; only these caches, so a restart starts from
+the cached series and refreshes immediately.
 
 ## Checks
 

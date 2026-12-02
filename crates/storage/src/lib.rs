@@ -43,7 +43,7 @@ impl Default for StoredSettings {
             always_on_top: true,
             opacity: 1.0,
             passthrough: false,
-            data_source: "eastmoney".to_string(),
+            data_source: "sina".to_string(),
         }
     }
 }

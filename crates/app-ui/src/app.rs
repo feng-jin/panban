@@ -264,6 +264,15 @@ impl PanBanApp {
             _tray: tray,
         };
         app.restore_persisted_state();
+        // Click-through is deliberately not restored; make the file say so
+        // instead of leaving a stale `true` that never takes effect.
+        if stored_settings
+            .as_ref()
+            .is_some_and(|stored| stored.passthrough)
+        {
+            app.settings.passthrough = false;
+            app.persist_settings();
+        }
         if app.watchlist.is_empty() && app.stored_main_window.is_none() {
             // A brand-new profile: seed a short list so the first launch is not
             // an empty box. Deleting them all is persisted and not re-seeded.
