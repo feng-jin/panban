@@ -606,7 +606,7 @@ impl DetailWindow {
         let tab = app.detail.tab;
         let bounds = self.chart_bounds.get();
         let hover = self.hover;
-        let (prev_close, _day_open, day_high, day_low) = app
+        let (prev_close, _day_open, _day_high, _day_low) = app
             .detail
             .symbol
             .as_ref()
@@ -664,11 +664,6 @@ impl DetailWindow {
                 } else {
                     0.0
                 };
-                let amplitude = if prev_close > 0.0 && day_high > 0.0 {
-                    (day_high - day_low) / prev_close * 100.0
-                } else {
-                    0.0
-                };
                 (
                     vec![
                         row("时间", time, theme::TEXT_MUTED),
@@ -680,7 +675,6 @@ impl DetailWindow {
                         row("昨", price(prev_close), theme::TEXT_MUTED),
                         row("量", format::volume(volume), theme::TEXT_MUTED),
                         row("额", format::amount(amount), theme::TEXT_MUTED),
-                        row("振", format::percent(amplitude), theme::TEXT_MUTED),
                     ],
                 )
             }
@@ -701,7 +695,7 @@ impl DetailWindow {
                         .and_then(|index| data.bars.get(index))
                         .or_else(|| data.last())
                 });
-                let (date, open, high, low, close, volume, amount) = match bar {
+                let (date, open, high, low, close, volume, _amount) = match bar {
                     Some(bar) => (
                         format::day_label(bar.timestamp),
                         bar.open,
@@ -729,7 +723,6 @@ impl DetailWindow {
                     vec![
                         row("涨跌", format::percent(change), pct_color(change)),
                         row("量", format::volume(volume), theme::TEXT_MUTED),
-                        row("额", format::amount(amount), theme::TEXT_MUTED),
                     ],
                 )
             }
