@@ -9,14 +9,25 @@ permissions:
 
 jobs:
   macos-arm64:
-    runs-on: macos-15
+    # Built on the Intel runner: arm64 macOS runners are not available for this
+    # repository, and cross-compiling is reliable for a pure Rust binary.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - run: ./scripts/bundle-macos.sh
+      - run: cargo build --release --bin panban --target aarch64-apple-darwin
+      - name: Bundle
+        run: |
+          APP=dist/PanBan.app
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp target/aarch64-apple-darwin/release/panban "$APP/Contents/MacOS/panban"
+          cp packaging/Info.plist "$APP/Contents/Info.plist"
+          cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
+          codesign --force --deep --sign - "$APP"
       - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
