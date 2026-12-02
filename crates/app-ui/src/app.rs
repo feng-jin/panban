@@ -399,13 +399,46 @@ impl PanBanApp {
     /// Height that hugs the current content: header + rows + footer.
     pub fn desired_height(&self) -> u32 {
         if self.watchlist.is_empty() {
-            return 180;
+            return 140;
         }
         if self.chart_visible {
-            return 372;
+            return 340;
         }
         let rows = self.watchlist.len().min(4) as u32;
-        (36 + 8 + rows * 40 + 30).clamp(168, 372)
+        (36 + 8 + rows * 40 + 30).clamp(140, 340)
+    }
+
+    /// Keeps exactly one valid selection: the current one, otherwise the first
+    /// row. Called after every watchlist change so expanding never shows blank.
+    pub fn ensure_selection(&mut self, cx: &mut Context<Self>) {
+        let valid = self
+            .detail
+            .symbol
+            .as_ref()
+            .is_some_and(|symbol| self.watchlist.contains(symbol));
+        if valid {
+            return;
+        }
+        let first = self
+            .watchlist
+            .items()
+            .first()
+            .map(|item| item.symbol.clone());
+        match first {
+            Some(symbol) => self.open_detail(symbol, cx),
+            None => {
+                self.detail = DetailState::default();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Expands the chart, making sure there is a stock to show.
+    pub fn expand_chart(&mut self, cx: &mut Context<Self>) {
+        self.chart_visible = true;
+        self.ensure_selection(cx);
+        self.persist_settings();
+        cx.notify();
     }
 
     pub fn toggle_chart(&mut self, cx: &mut Context<Self>) {
@@ -528,6 +561,7 @@ impl PanBanApp {
                 self.search.hits.clear();
                 debug!(symbol = %hit.symbol, "added to watchlist");
                 self.persist_watchlist();
+                self.ensure_selection(cx);
                 self.request_quotes_now(cx);
             }
             Err(error) => {
@@ -547,6 +581,7 @@ impl PanBanApp {
         if self.detail.symbol.as_ref() == Some(symbol) {
             self.detail = DetailState::default();
         }
+        self.ensure_selection(cx);
         cx.notify();
     }
 

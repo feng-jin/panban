@@ -18,9 +18,9 @@ use crate::charts;
 use crate::format;
 use crate::theme;
 
-pub const DEFAULT_WIDTH: f32 = 272.0;
+pub const DEFAULT_WIDTH: f32 = 248.0;
 pub const DEFAULT_HEIGHT: f32 = 372.0;
-pub const MIN_WIDTH: f32 = 240.0;
+pub const MIN_WIDTH: f32 = 216.0;
 pub const MIN_HEIGHT: f32 = 160.0;
 
 struct Row {
@@ -188,28 +188,15 @@ impl MainWindow {
             .child(
                 theme::glyph_button("toggle-chart", "▤").on_click(cx.listener(
                     |this, _, window, cx| {
-                        this.app.update(cx, |app, cx| app.toggle_chart(cx));
-                        let origin = window.bounds().origin;
-                        let height = this.app.read(cx).desired_height();
-                        let width = window.bounds().size.width;
-                        window.resize(size(width, px(height as f32)));
-                        let entity = cx.entity();
-                        // GPUI grows the window from its bottom edge, so put the
-                        // top-left back on the next frame (a move, not a resize,
-                        // so it cannot re-enter GPUI's resize handler).
-                        window.on_next_frame(move |_window, cx| {
-                            entity.update(cx, |this, cx| {
-                                let app = this.app.read(cx);
-                                if let Some(native) = &app.main_window
-                                    && let Err(error) = native.set_position(
-                                        f32::from(origin.x).round() as i32,
-                                        f32::from(origin.y).round() as i32,
-                                    )
-                                {
-                                    tracing::warn!(%error, "failed to restore the window position");
-                                }
-                            });
+                        let expanding = !this.app.read(cx).chart_visible;
+                        this.app.update(cx, |app, cx| {
+                            if expanding {
+                                app.expand_chart(cx);
+                            } else {
+                                app.toggle_chart(cx);
+                            }
                         });
+                        resize_after_content_change(this, window, cx);
                     },
                 )),
             )
@@ -380,12 +367,13 @@ impl MainWindow {
                         .rounded(px(7.0))
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
-                        .on_click(cx.listener(move |this, _, _window, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             if already {
                                 return;
                             }
                             this.app
                                 .update(cx, |app, cx| app.add_symbol(&hit_for_add, cx));
+                            resize_after_content_change(this, window, cx);
                         }))
                         .child(
                             div()
@@ -593,11 +581,12 @@ impl MainWindow {
                                 .child("删除自选")
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, _, _window, cx| {
+                                    cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.app.update(cx, |app, cx| {
                                             app.remove_symbol(&remove_symbol, cx)
                                         });
+                                        resize_after_content_change(this, window, cx);
                                     }),
                                 ),
                         ),
@@ -954,6 +943,32 @@ impl MainWindow {
             }
         }
     }
+}
+
+/// Applies the content height, keeping the top-left corner where it is.
+fn resize_after_content_change(
+    this: &mut MainWindow,
+    window: &mut Window,
+    cx: &mut Context<MainWindow>,
+) {
+    let origin = window.bounds().origin;
+    let height = this.app.read(cx).desired_height();
+    let width = window.bounds().size.width;
+    window.resize(size(width, px(height as f32)));
+    let entity = cx.entity();
+    window.on_next_frame(move |_window, cx| {
+        entity.update(cx, |this, cx| {
+            let app = this.app.read(cx);
+            if let Some(native) = &app.main_window
+                && let Err(error) = native.set_position(
+                    f32::from(origin.x).round() as i32,
+                    f32::from(origin.y).round() as i32,
+                )
+            {
+                tracing::warn!(%error, "failed to restore the window position");
+            }
+        });
+    });
 }
 
 fn time_labels(
