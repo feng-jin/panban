@@ -32,6 +32,8 @@ pub struct MainWindow {
     app: Entity<PanBanApp>,
     /// Pixels the list is scrolled up by.
     list_scroll: f32,
+    /// Last known window height, used for scroll bounds.
+    window_height: f32,
     input: Entity<InputState>,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
@@ -76,6 +78,7 @@ impl MainWindow {
         Self {
             app,
             list_scroll: 0.0,
+            window_height: 168.0,
             input,
             _observe: observe,
             _subscriptions: vec![subscription],
@@ -258,6 +261,12 @@ impl MainWindow {
             .into_any_element()
     }
 
+    /// Height available to the list right now, derived from the window size so
+    /// manual resizes and add/remove keep the scroll bounds correct.
+    fn viewport_height(&self) -> f32 {
+        (self.window_height - 36.0 - 26.0 - 12.0).max(46.0)
+    }
+
     fn list(&self, rows: Vec<Row>, cx: &mut Context<Self>) -> AnyElement {
         if rows.is_empty() {
             let app = self.app.clone();
@@ -294,17 +303,11 @@ impl MainWindow {
             .enumerate()
             .map(|(index, row)| self.row(index, row, cx))
             .collect();
-        let content = children.len() as f32 * 46.0;
-        let viewport = (self
-            .app
-            .read(cx)
-            .last_frame
-            .map(|frame| frame.height as f32)
-            .unwrap_or(162.0)
-            - 36.0
-            - 8.0
-            - 26.0)
-            .max(46.0);
+        // Bottom padding keeps the last row clear of the footer, so scrolling to
+        // the end never clips it.
+        const BOTTOM_PAD: f32 = 12.0;
+        let content = children.len() as f32 * 46.0 + BOTTOM_PAD;
+        let viewport = self.viewport_height();
         let max_scroll = (content - viewport).max(0.0);
         let offset = self.list_scroll.clamp(0.0, max_scroll);
         div()
@@ -326,6 +329,7 @@ impl MainWindow {
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
+                    .pb(px(BOTTOM_PAD))
                     .mt(px(-offset))
                     .children(children),
             )
@@ -374,13 +378,12 @@ impl MainWindow {
                         .rounded(px(7.0))
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(move |this, _, _window, cx| {
                             if already {
                                 return;
                             }
                             this.app
                                 .update(cx, |app, cx| app.add_symbol(&hit_for_add, cx));
-                            resize_after_content_change(this, window, cx);
                         }))
                         .child(
                             div()
@@ -601,12 +604,11 @@ impl MainWindow {
                                 .child("删除自选")
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
+                                    cx.listener(move |this, _, _window, cx| {
                                         cx.stop_propagation();
                                         this.app.update(cx, |app, cx| {
                                             app.remove_symbol(&remove_symbol, cx)
                                         });
-                                        resize_after_content_change(this, window, cx);
                                     }),
                                 ),
                         ),
@@ -616,18 +618,8 @@ impl MainWindow {
     }
 }
 
-fn resize_after_content_change(
-    this: &mut MainWindow,
-    window: &mut Window,
-    cx: &mut Context<MainWindow>,
-) {
-    let height = this.app.read(cx).desired_height();
-    let width = window.bounds().size.width;
-    window.resize(size(width, px(height as f32)));
-}
-
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = Self::rows(self.app.read(cx));
         let passthrough = self.app.read(cx).settings.passthrough;
         let hotkey_label = self.app.read(cx).hotkey_label.clone();
@@ -674,6 +666,7 @@ impl Render for MainWindow {
             );
         }
 
+        self.window_height = f32::from(window.bounds().size.height);
         body = body.child(self.list(rows, cx));
         let panel = div()
             .relative()
