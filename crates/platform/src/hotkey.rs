@@ -30,11 +30,8 @@ impl Hotkey {
 
 impl Default for Hotkey {
     fn default() -> Self {
-        #[cfg(target_os = "macos")]
-        let modifiers = Modifiers::OptionShift;
-        #[cfg(target_os = "windows")]
-        let modifiers = Modifiers::OptionShift;
-        Self::new(modifiers, Key::Space)
+        // `OptionShift` renders as ⌥⇧ on macOS and Ctrl+Shift on Windows.
+        Self::new(Modifiers::OptionShift, Key::Space)
     }
 }
 

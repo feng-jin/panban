@@ -53,7 +53,7 @@ fn main() {
         info!("building application state");
         let app = cx.new(|cx| panban_ui::app::PanBanApp::new(factory, store, cx));
         info!("opening the main window");
-        match panban_ui::main_window::open(app, cx) {
+        match panban_ui::main_window::open(app, None, true, cx) {
             Ok(()) => info!("main window opened"),
             Err(error) => error!(%error, "failed to open the main window"),
         }

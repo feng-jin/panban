@@ -12,7 +12,7 @@ use panban_chart::{IntradayData, PriceRange, Viewport};
 use panban_platform::{NativeWindow, WindowController};
 use panban_watchlist::Board;
 
-use crate::app::{DetailTab, PanBanApp};
+use crate::app::{DetailTab, Frame, PanBanApp};
 use crate::charts;
 use crate::format;
 use crate::theme;
@@ -25,30 +25,54 @@ const DEFAULT_KLINE_BARS: usize = 120;
 
 pub struct DetailWindow {
     app: Entity<PanBanApp>,
+    /// The adopted native window, reused for opacity and topmost updates
+    /// instead of re-adopting the handle on every frame.
+    native: Option<NativeWindow>,
     hover: Option<Point<Pixels>>,
     chart_bounds: Rc<Cell<Bounds<Pixels>>>,
     kline_view: Viewport,
     intraday_view: Viewport,
     dragging: bool,
     drag_anchor: f32,
-    /// Last opacity pushed to the native window.
+    /// Last opacity/topmost state pushed to the native window.
     applied_opacity: f32,
+    applied_topmost: bool,
     _observe: Subscription,
 }
 
 impl DetailWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        if let Ok(native) = NativeWindow::new(&*window) {
-            let _ = native.make_frameless();
-            let _ = native.set_corner_radius(f64::from(theme::RADIUS_PANEL));
-            let _ = native.set_opacity(app.read(cx).detail_opacity);
-            let _ = native.set_always_on_top(app.read(cx).settings.always_on_top);
-        }
-        let opacity_at_open = app.read(cx).detail_opacity;
+        let (opacity, topmost) = {
+            let app = app.read(cx);
+            (app.detail_opacity, app.settings.always_on_top)
+        };
+        let native = match NativeWindow::new(&*window) {
+            Ok(native) => {
+                if let Err(error) = native.make_frameless() {
+                    tracing::warn!(%error, "failed to hide the detail window chrome");
+                }
+                if let Err(error) = native.set_corner_radius(f64::from(theme::RADIUS_PANEL)) {
+                    tracing::warn!(%error, "failed to round the detail window");
+                }
+                if let Err(error) = native.set_opacity(opacity) {
+                    tracing::warn!(%error, "failed to set detail window opacity");
+                }
+                if let Err(error) = native.set_always_on_top(topmost) {
+                    tracing::warn!(%error, "failed to set detail window topmost");
+                }
+                Some(native)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "failed to adopt the detail window");
+                None
+            }
+        };
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
-            applied_opacity: opacity_at_open,
+            native,
+            applied_opacity: opacity,
+            applied_topmost: topmost,
             hover: None,
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
             kline_view: Viewport::full(0),
@@ -125,14 +149,10 @@ impl DetailWindow {
                     .flex_col()
                     .justify_center()
                     .gap(px(1.0))
+                    .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            let _ = (this, cx);
-                            if let Ok(native) = NativeWindow::new(&*window) {
-                                native.begin_move();
-                            }
-                        }),
+                        cx.listener(|_, _, window, _| window.start_window_move()),
                     )
                     .child(
                         div()
@@ -165,12 +185,9 @@ impl DetailWindow {
             .child(
                 theme::glyph_button("detail-close", "×").on_click(cx.listener(
                     |this, _, window, cx| {
-                        if let Ok(native) = NativeWindow::new(&*window)
-                            && let Ok(frame) = native.frame()
-                        {
-                            this.app
-                                .update(cx, |app, _| app.persist_detail_frame(frame));
-                        }
+                        let frame = Frame::from_bounds(window.bounds());
+                        this.app
+                            .update(cx, |app, _| app.persist_detail_frame(frame));
                         window.remove_window();
                     },
                 )),
@@ -748,13 +765,24 @@ impl DetailWindow {
 }
 
 impl Render for DetailWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wanted = self.app.read(cx).detail_opacity;
-        if (wanted - self.applied_opacity).abs() > 0.001 {
-            if let Ok(native) = NativeWindow::new(&*window) {
-                let _ = native.set_opacity(wanted);
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (wanted_opacity, wanted_topmost) = {
+            let app = self.app.read(cx);
+            (app.detail_opacity, app.settings.always_on_top)
+        };
+        if let Some(native) = &self.native {
+            if (wanted_opacity - self.applied_opacity).abs() > 0.001 {
+                if let Err(error) = native.set_opacity(wanted_opacity) {
+                    tracing::warn!(%error, "failed to set detail window opacity");
+                }
+                self.applied_opacity = wanted_opacity;
             }
-            self.applied_opacity = wanted;
+            if wanted_topmost != self.applied_topmost {
+                if let Err(error) = native.set_always_on_top(wanted_topmost) {
+                    tracing::warn!(%error, "failed to set detail window topmost");
+                }
+                self.applied_topmost = wanted_topmost;
+            }
         }
         let tab = self.app.read(cx).detail.tab;
         let header = self.header(cx);

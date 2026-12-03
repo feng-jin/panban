@@ -7,13 +7,14 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::{DataSource, FeedStatus};
-use panban_platform::{NativeWindow, WindowController};
+use panban_platform::NativeWindow;
 
 use crate::app::PanBanApp;
 use crate::theme;
+use panban_storage::{MAX_OPACITY, MIN_OPACITY};
 
 const WIDTH: f32 = 340.0;
-const HEIGHT: f32 = 506.0;
+const HEIGHT: f32 = 604.0;
 
 pub struct SettingsWindow {
     app: Entity<PanBanApp>,
@@ -31,8 +32,8 @@ impl SettingsWindow {
         };
         let opacity = cx.new(|_| {
             SliderState::new()
-                .min(0.6)
-                .max(1.0)
+                .min(MIN_OPACITY)
+                .max(MAX_OPACITY)
                 .step(0.01)
                 .default_value(opacity_value)
         });
@@ -45,8 +46,8 @@ impl SettingsWindow {
 
         let detail_opacity = cx.new(|_| {
             SliderState::new()
-                .min(0.3)
-                .max(1.0)
+                .min(MIN_OPACITY)
+                .max(MAX_OPACITY)
                 .step(0.01)
                 .default_value(detail_opacity_value)
         });
@@ -59,9 +60,16 @@ impl SettingsWindow {
                     .update(cx, |app, cx| app.set_detail_opacity(value, cx));
             });
 
-        if let Ok(native) = NativeWindow::new(&*window) {
-            let _ = native.make_frameless();
-            let _ = native.set_corner_radius(f64::from(theme::RADIUS_PANEL));
+        match NativeWindow::new(&*window) {
+            Ok(native) => {
+                if let Err(error) = native.make_frameless() {
+                    tracing::warn!(%error, "failed to hide the settings window chrome");
+                }
+                if let Err(error) = native.set_corner_radius(f64::from(theme::RADIUS_PANEL)) {
+                    tracing::warn!(%error, "failed to round the settings window");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "failed to adopt the settings window"),
         }
 
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
@@ -90,14 +98,10 @@ impl SettingsWindow {
                     .h_full()
                     .flex()
                     .items_center()
+                    .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            let _ = (this, cx);
-                            if let Ok(native) = NativeWindow::new(&*window) {
-                                native.begin_move();
-                            }
-                        }),
+                        cx.listener(|_, _, window, _| window.start_window_move()),
                     )
                     .child(
                         theme::text(13.0)
@@ -163,6 +167,7 @@ impl Render for SettingsWindow {
             crate::app::UpdateStatus::Failed(error) => (error.clone(), theme::WARN),
         };
         let detail_opacity_percent = format!("{:.0}%", detail_opacity * 100.0);
+        let compact = app.settings.compact;
 
         div()
             .size_full()
@@ -202,6 +207,16 @@ impl Render for SettingsWindow {
                                     .update(cx, |app, cx| app.set_passthrough(*checked, cx));
                             })),
                     ))
+                    .child(theme::setting_row(
+                        "紧凑悬浮窗",
+                        "更小的窗口、行高与字号",
+                        Switch::new("settings-compact")
+                            .checked(compact)
+                            .small()
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.app.update(cx, |app, cx| app.set_compact(*checked, cx));
+                            })),
+                    ))
                     .child(
                         div()
                             .flex()
@@ -213,7 +228,7 @@ impl Render for SettingsWindow {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(theme::text(12.5).child("窗口透明度"))
+                                    .child(theme::text(12.5).child("窗口不透明度"))
                                     .child(theme::mono(opacity_percent, 11.0, theme::TEXT_MUTED)),
                             )
                             .child(Slider::new(&self.opacity).w_full()),
@@ -229,7 +244,7 @@ impl Render for SettingsWindow {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(theme::text(12.5).child("弹窗透明度"))
+                                    .child(theme::text(12.5).child("弹窗不透明度"))
                                     .child(theme::mono(
                                         detail_opacity_percent,
                                         11.0,

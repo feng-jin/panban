@@ -7,6 +7,8 @@
 //!
 //! Colours are `0xRRGGBBAA` because that is the format GPUI's `rgba()` takes.
 
+use std::sync::OnceLock;
+
 use gpui_kit::component::{Colorize, Theme, ThemeMode};
 use gpui_kit::*;
 
@@ -40,6 +42,11 @@ pub const AVG_LINE: u32 = 0xE0B25CFF;
 pub const RADIUS_PANEL: f32 = 14.0;
 pub const RADIUS_CONTROL: f32 = 8.0;
 
+/// GPUI Kit picks the right monospace family per platform (Menlo on macOS,
+/// Consolas on Windows). Cache it so the price columns do not hard-code Menlo
+/// and silently fall back on Windows.
+static MONO_FAMILY: OnceLock<SharedString> = OnceLock::new();
+
 pub fn install(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
@@ -60,6 +67,7 @@ pub fn install(cx: &mut App) {
         theme.colors.ring = accent;
         theme.colors.selection = accent.alpha(0.28);
     });
+    let _ = MONO_FAMILY.set(Theme::global(cx).mono_font_family.clone());
 }
 
 /// Text in PanBan's primary tone.
@@ -75,8 +83,12 @@ pub fn caption(size: f32) -> Div {
 /// Monospaced digits so prices line up between rows and do not jitter while
 /// quotes refresh.
 pub fn mono(content: impl Into<SharedString>, size: f32, color: u32) -> Div {
+    let family = MONO_FAMILY
+        .get()
+        .cloned()
+        .unwrap_or_else(|| SharedString::from("monospace"));
     div()
-        .font_family("Menlo")
+        .font_family(family)
         .text_size(px(size))
         .text_color(rgba(color))
         .child(content.into())
@@ -85,15 +97,25 @@ pub fn mono(content: impl Into<SharedString>, size: f32, color: u32) -> Div {
 /// Fixed-size square glyph button for the title bar, where GPUI Kit's button
 /// chrome would be too heavy.
 pub fn glyph_button(id: &'static str, glyph: &'static str) -> Stateful<Div> {
+    glyph_button_sized(id, glyph, 22.0, 14.0)
+}
+
+/// Same control with the floating window's density-aware hit box and glyph.
+pub fn glyph_button_sized(
+    id: &'static str,
+    glyph: &'static str,
+    size: f32,
+    font: f32,
+) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(22.0))
+        .size(px(size))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.0))
+        .rounded(px(size * 0.27))
         .cursor(CursorStyle::PointingHand)
-        .text_size(px(14.0))
+        .text_size(px(font))
         .text_color(rgba(TEXT_MUTED))
         .hover(|style| style.bg(rgba(SURFACE_HOVER)).text_color(rgba(TEXT)))
         .child(glyph)

@@ -1,40 +1,33 @@
 use std::cell::Cell;
 
 use raw_window_handle::RawWindowHandle;
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::Foundation::{GetLastError, HWND, SetLastError};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST,
-    LWA_ALPHA, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, SW_HIDE, SW_SHOWNA,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED,
     WS_EX_TRANSPARENT,
 };
 
-use crate::window::{Frame, WindowController, WindowError};
+use crate::window::{WindowController, WindowError};
 
-#[derive(Clone, Copy)]
-struct ResizeState {
-    start: Frame,
-    start_cursor: POINT,
-    min_width: i32,
-    min_height: i32,
-}
+/// Matches the product's 50% floor; the UI never sends a lower value.
+const MIN_OPACITY: f32 = 0.5;
 
 pub struct NativeWindow {
     hwnd: HWND,
-    resize: Cell<Option<ResizeState>>,
-    drag: Cell<Option<DragState>>,
+    /// Last requested values. Windows does not expose a reliable getter for the
+    /// layered-window alpha, so the apply path remembers what it wrote.
     opacity: Cell<f32>,
-}
-
-#[derive(Clone, Copy)]
-struct DragState {
-    frame: Frame,
-    cursor: POINT,
+    passthrough: Cell<bool>,
 }
 
 fn native(message: impl Into<String>) -> WindowError {
     WindowError::Native(message.into())
+}
+
+fn last_error() -> u32 {
+    unsafe { GetLastError() }
 }
 
 impl NativeWindow {
@@ -48,68 +41,95 @@ impl NativeWindow {
         }
         Ok(Self {
             hwnd,
-            resize: Cell::new(None),
-            drag: Cell::new(None),
             opacity: Cell::new(1.0),
+            passthrough: Cell::new(false),
         })
     }
 
-    fn scale(&self) -> f32 {
-        let dpi = unsafe { GetDpiForWindow(self.hwnd) };
-        if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
-    }
-
-    fn rect(&self) -> Result<RECT, WindowError> {
-        let mut rect: RECT = unsafe { std::mem::zeroed() };
-        if unsafe { GetWindowRect(self.hwnd, &mut rect) } == 0 {
-            return Err(native("GetWindowRect failed"));
+    fn ex_style(&self) -> Result<isize, WindowError> {
+        // SetWindowLongPtrW returns 0 both for a zero style and for failure, so
+        // the error has to be disambiguated through GetLastError.
+        unsafe { SetLastError(0) };
+        let style = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) };
+        if style == 0 && last_error() != 0 {
+            return Err(native("GetWindowLongPtrW(GWL_EXSTYLE) failed"));
         }
-        Ok(rect)
+        Ok(style)
     }
 
-    fn set_frame(&self, frame: Frame) -> Result<(), WindowError> {
-        let result = unsafe {
-            SetWindowPos(
-                self.hwnd,
-                std::ptr::null_mut(),
-                frame.x,
-                frame.y,
-                frame.width as i32,
-                frame.height as i32,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
-        if result == 0 {
-            return Err(native("SetWindowPos failed"));
+    fn set_ex_style(&self, style: isize) -> Result<(), WindowError> {
+        unsafe { SetLastError(0) };
+        let previous = unsafe { SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style) };
+        if previous == 0 && last_error() != 0 {
+            return Err(native("SetWindowLongPtrW(GWL_EXSTYLE) failed"));
         }
         Ok(())
     }
 
-    fn ex_style(&self) -> isize {
-        unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) }
+    /// Writes both extended-style switches and the layered alpha as one state.
+    ///
+    /// `WS_EX_LAYERED` is needed for both whole-window alpha and click-through
+    /// hit testing. It is removed again at full opacity with click-through off
+    /// so the common case stays a plain DirectComposition window.
+    fn apply_window_state(&self) -> Result<(), WindowError> {
+        let opacity = self.opacity.get();
+        let passthrough = self.passthrough.get();
+        let layered = passthrough || opacity < 1.0;
+
+        let previous = self.ex_style()?;
+        let mut style = previous;
+        if layered {
+            style |= WS_EX_LAYERED as isize;
+        } else {
+            style &= !(WS_EX_LAYERED as isize);
+        }
+        if passthrough {
+            style |= WS_EX_TRANSPARENT as isize;
+        } else {
+            style &= !(WS_EX_TRANSPARENT as isize);
+        }
+        if style == previous {
+            // Still refresh the alpha: it is independent of the style bits.
+            return self.apply_alpha(opacity, layered);
+        }
+        self.set_ex_style(style)?;
+
+        // A style change only affects the non-client frame and composition
+        // surface after a frame recalculation.
+        let result = unsafe {
+            SetWindowPos(
+                self.hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
+        if result == 0 {
+            return Err(native("SetWindowPos(SWP_FRAMECHANGED) failed"));
+        }
+        self.apply_alpha(opacity, layered)
     }
 
-    fn set_ex_style(&self, style: isize) {
-        unsafe {
-            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style);
+    fn apply_alpha(&self, opacity: f32, layered: bool) -> Result<(), WindowError> {
+        if !layered {
+            return Ok(());
         }
-    }
-
-    fn apply_layered_alpha(&self, opacity: f32) {
-        let opacity = opacity.clamp(0.2, 1.0);
-        self.opacity.set(opacity);
-        let style = self.ex_style() | WS_EX_LAYERED as isize;
-        self.set_ex_style(style);
-        let alpha = (opacity * 255.0).round() as u8;
-        unsafe {
-            SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
+        let alpha = (opacity.clamp(MIN_OPACITY, 1.0) * 255.0).round() as u8;
+        if unsafe { SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA) } == 0 {
+            return Err(native(format!(
+                "SetLayeredWindowAttributes failed (error {})",
+                last_error()
+            )));
         }
+        Ok(())
     }
 
     pub fn make_frameless(&self) -> Result<(), WindowError> {
-        // The window is created with a client-side frame by GPUI; nothing else
-        // to hide here, but keeping the hook symmetrical with macOS makes the
-        // call sites platform-agnostic.
+        // GPUI creates the window without a native title bar (`appears_transparent`)
+        // and draws the shell itself; there is no Win32 chrome to hide.
         Ok(())
     }
 
@@ -118,95 +138,9 @@ impl NativeWindow {
         // per-window radius API. GPUI draws the card's rounded corners.
         Ok(())
     }
-
-    pub fn begin_drag(&self) -> Result<(), WindowError> {
-        let mut cursor: POINT = unsafe { std::mem::zeroed() };
-        if unsafe { GetCursorPos(&mut cursor) } == 0 {
-            return Err(native("GetCursorPos failed"));
-        }
-        self.drag.set(Some(DragState {
-            frame: self.frame()?,
-            cursor,
-        }));
-        Ok(())
-    }
-
-    pub fn drag_to_cursor(&self) -> Result<(), WindowError> {
-        let Some(state) = self.drag.get() else {
-            return Ok(());
-        };
-        let mut cursor: POINT = unsafe { std::mem::zeroed() };
-        if unsafe { GetCursorPos(&mut cursor) } == 0 {
-            return Err(native("GetCursorPos failed"));
-        }
-        self.set_frame(Frame {
-            x: state.frame.x + (cursor.x - state.cursor.x),
-            y: state.frame.y + (cursor.y - state.cursor.y),
-            ..state.frame
-        })
-    }
-
-    pub fn end_drag(&self) {
-        self.drag.set(None);
-    }
-
-    pub fn begin_corner_resize(&self, min_width: u32, min_height: u32) -> Result<(), WindowError> {
-        let mut cursor: POINT = unsafe { std::mem::zeroed() };
-        if unsafe { GetCursorPos(&mut cursor) } == 0 {
-            return Err(native("GetCursorPos failed"));
-        }
-        let frame = self.frame()?;
-        self.resize.set(Some(ResizeState {
-            start: frame,
-            start_cursor: cursor,
-            min_width: min_width.max(200) as i32,
-            min_height: min_height.max(200) as i32,
-        }));
-        Ok(())
-    }
-
-    pub fn update_corner_resize(&self) -> Result<(), WindowError> {
-        let Some(state) = self.resize.get() else {
-            return Ok(());
-        };
-        let mut cursor: POINT = unsafe { std::mem::zeroed() };
-        if unsafe { GetCursorPos(&mut cursor) } == 0 {
-            return Err(native("GetCursorPos failed"));
-        }
-        let frame = Frame {
-            x: state.start.x,
-            y: state.start.y,
-            width: (state.start.width as i32 + (cursor.x - state.start_cursor.x))
-                .max(state.min_width) as u32,
-            height: (state.start.height as i32 + (cursor.y - state.start_cursor.y))
-                .max(state.min_height) as u32,
-        };
-        self.set_frame(frame)
-    }
-
-    pub fn end_corner_resize(&self) -> Result<(), WindowError> {
-        self.resize.set(None);
-        Ok(())
-    }
 }
 
 impl WindowController for NativeWindow {
-    fn begin_move(&self) {
-        let _ = self.begin_drag();
-    }
-
-    fn begin_drag(&self) -> Result<(), WindowError> {
-        self.begin_drag()
-    }
-
-    fn drag_to_cursor(&self) -> Result<(), WindowError> {
-        self.drag_to_cursor()
-    }
-
-    fn end_drag(&self) {
-        self.end_drag()
-    }
-
     fn set_always_on_top(&self, enabled: bool) -> Result<(), WindowError> {
         let insert_after = if enabled {
             HWND_TOPMOST
@@ -231,72 +165,31 @@ impl WindowController for NativeWindow {
     }
 
     fn set_opacity(&self, opacity: f32) -> Result<(), WindowError> {
-        self.apply_layered_alpha(opacity);
-        Ok(())
+        if !opacity.is_finite() {
+            return Err(native("opacity must be a finite number"));
+        }
+        // GPUI renders through DirectComposition and creates the window with
+        // `WS_EX_NOREDIRECTIONBITMAP`. `WS_EX_LAYERED` plus
+        // `SetLayeredWindowAttributes` is the only public Win32 whole-window
+        // alpha control; whether the DWM applies it to that composition surface
+        // must be verified on Windows hardware. Do not patch GPUI's renderer if
+        // it does not.
+        self.opacity.set(opacity.clamp(MIN_OPACITY, 1.0));
+        self.apply_window_state()
     }
 
     fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError> {
-        let mut style = self.ex_style();
-        if enabled {
-            style |= WS_EX_LAYERED as isize | WS_EX_TRANSPARENT as isize;
-        } else {
-            style &= !(WS_EX_TRANSPARENT as isize);
-        }
-        self.set_ex_style(style);
-        // Changing the extended style drops the layered-window alpha; restore it.
-        self.apply_layered_alpha(self.opacity.get());
-        Ok(())
-    }
-
-    fn set_position(&self, x: i32, y: i32) -> Result<(), WindowError> {
-        let rect = self.rect()?;
-        let scale = self.scale();
-        let frame = Frame {
-            x,
-            y,
-            width: ((rect.right - rect.left) as f32 / scale).round() as u32,
-            height: ((rect.bottom - rect.top) as f32 / scale).round() as u32,
-        };
-        self.set_frame(frame)
-    }
-
-    fn resize_keeping_top_left(&self, width: u32, height: u32) -> Result<(), WindowError> {
-        // Win32 rectangles are already top-left based, so a size change keeps
-        // the origin.
-        self.set_size(width, height)
-    }
-
-    fn set_size(&self, width: u32, height: u32) -> Result<(), WindowError> {
-        let frame = self.frame()?;
-        self.set_frame(Frame {
-            width,
-            height,
-            ..frame
-        })
-    }
-
-    fn frame(&self) -> Result<Frame, WindowError> {
-        let rect = self.rect()?;
-        let scale = self.scale();
-        Ok(Frame {
-            x: (rect.left as f32 / scale).round() as i32,
-            y: (rect.top as f32 / scale).round() as i32,
-            width: ((rect.right - rect.left).max(1) as f32 / scale).round() as u32,
-            height: ((rect.bottom - rect.top).max(1) as f32 / scale).round() as u32,
-        })
+        self.passthrough.set(enabled);
+        self.apply_window_state()
     }
 
     fn show(&self) -> Result<(), WindowError> {
-        unsafe {
-            ShowWindow(self.hwnd, SW_SHOWNA);
-        }
+        unsafe { ShowWindow(self.hwnd, SW_SHOWNA) };
         Ok(())
     }
 
     fn hide(&self) -> Result<(), WindowError> {
-        unsafe {
-            ShowWindow(self.hwnd, SW_HIDE);
-        }
+        unsafe { ShowWindow(self.hwnd, SW_HIDE) };
         Ok(())
     }
 }

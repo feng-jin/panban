@@ -10,23 +10,40 @@ V1 features implemented and verified on macOS (Apple Silicon):
 - floating, frameless, frosted watchlist window with rounded corners; its
   height hugs the content (header + rows + footer) while the width stays
   resizable
-- always-on-top, window opacity, click-through, custom drag and resize grip
+- always-on-top, window opacity and click-through; the title bar is dragged
+  with GPUI's own window move (the OS move on Windows), not a native drag loop
 - global shortcut `⌥⇧Space` (macOS) / `Ctrl+Shift+Space` (Windows) restores
   interaction; the menu bar (macOS) / notification area (Windows) entry offers
-  show, hide, restore and quit
+  show, hide, restore and quit; Escape closes the search/menu/cancels a drag,
+  then hides the floating window; Cmd+W (Ctrl+W on Windows) hides it
 - watchlist with A-share colour rules, search by name or code (live Eastmoney
-  search), add, delete via the right-click menu, empty state
-- one compact 272x372 window holds the watchlist and the chart of the selected
-  stock at the same time; clicking a row only swaps the chart, so nothing
-  jumps. The chart can be collapsed to a 272x194 list-only strip with the
-  header toggle (remembered across restarts); the standalone zoom/pan detail
-  window stays in the right-click menu
-- settings window (topmost, click-through, opacity, shortcut state, feed status,
-  and the 东方财富 / 新浪财经 data-source selector)
+  search), add, drag-to-reorder with a lifted preview, insertion line and a
+  short settle animation (edge auto-scroll included; 上移/下移 also in the
+  right-click menu), delete, empty state
+- a compact floating watchlist; clicking a row selects it and opens (or
+  focuses) the separate detail window with intraday and daily-K tabs, a
+  crosshair, pan and zoom. The right-click menu also opens the detail window
+  for a specific stock
+- settings window (topmost, click-through, window/detail opacity, compact
+  floating-window switch, shortcut state, feed status, and the 东方财富 /
+  新浪财经 data-source selector)
 - SQLite persistence for watchlist, settings, window position/size and quote
   caches, restored on restart
 - feed health states: 正常 / 延迟 / 陈旧 / 已断开 / 休市, with a 15s poll while
   the window is hidden instead of 3s
+
+### Verification status
+
+macOS (Apple Silicon), 2026-12-03: window creation/rendering, Escape handling,
+hide/show, the global-hotkey wake path, always-on-top on/off, window opacity,
+click-through, watchlist drag-to-reorder (insertion line, FLIP settle, edge
+auto-scroll, persisted across restart), the compact/standard floating-window
+profiles (live resize, persisted), and the settings/detail windows were
+exercised end to end.
+
+Still verify by hand: native title-bar dragging, tray menu actions, multiple
+Spaces / full-screen apps, and Chinese IME composition. Windows code is
+compile-checked but not run there.
 
 Market data comes from one of two providers, selectable in settings and
 persisted: Sina Finance (`crates/sina`, the default) or Eastmoney
@@ -93,8 +110,8 @@ State is persisted in SQLite at `~/Library/Application Support/PanBan/panban.sql
 | table | contents |
 |---|---|
 | `watchlist` | code, market, name, order, added time |
-| `settings` | always-on-top, opacity, click-through, data source |
-| `window_state` | main window position and size |
+| `settings` | always-on-top, opacity 50–100%, click-through, detail opacity 50–100%, compact mode, data source |
+| `window_state` | main/detail window position and size |
 | `intraday_cache` / `kline_cache` | last successful series with TTL and payload version |
 
 Quotes themselves are not stored; only these caches, so a restart starts from
@@ -114,12 +131,16 @@ quotes instead of the network.
 Windows-specific compile check (needs the Windows target installed):
 `rustup target add x86_64-pc-windows-msvc`, then
 `cargo check --target x86_64-pc-windows-msvc -p panban-platform`.
+GPUI itself needs a Windows resource compiler for the `panban-ui` check; with
+`cargo-xwin` installed, `cargo xwin check --target x86_64-pc-windows-msvc -p panban-ui` works from macOS.
 
 ## Layout
 
 ```text
 apps/desktop        binary: logging, GPUI bootstrap, provider selection
-crates/platform     native window/tray/hotkey layer (AppKit, Win32); no GPUI
+crates/platform     minimal native layer (AppKit, Win32): topmost, opacity,
+                    click-through, tray and global hotkey; no GPUI, and core
+                    code never reaches into AppKit/Win32 directly
 crates/app-ui       GPUI views, chart drawing, design tokens
 crates/app-core     state, feed health, trading clock, MarketData contract
 crates/eastmoney    Eastmoney HTTP provider (implements MarketData)

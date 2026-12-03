@@ -3,11 +3,14 @@
 //!
 //! This crate deliberately does not depend on GPUI. A window is adopted through
 //! the public [`raw_window_handle`] contract, so nothing here relies on GPUI
-//! internals or memory layout.
+//! internals or memory layout. Window geometry, dragging and resizing stay in
+//! GPUI; they are not duplicated here.
+//!
+//! Native callbacks only enqueue [`PlatformEvent`] and wake the waiting UI
+//! task. They never run application code.
 
 pub mod events;
 pub mod hotkey;
-pub mod keyboard;
 pub mod tray;
 pub mod window;
 
@@ -22,11 +25,11 @@ compile_error!("PanBan V1 supports macOS and Windows only");
 pub use events::PlatformEvent;
 pub use hotkey::{Hotkey, HotkeyError, HotkeyHandle, Key, Modifiers};
 pub use tray::{TrayError, TrayHandle};
-pub use window::{Frame, NativeWindow, WindowController, WindowError};
+pub use window::{NativeWindow, WindowController, WindowError};
 
 #[cfg(test)]
 mod tests {
-    use super::{Hotkey, Key, Modifiers, PlatformEvent, events};
+    use super::{Hotkey, Key, Modifiers};
 
     #[test]
     fn hotkey_renders_platform_shortcut() {
@@ -36,28 +39,5 @@ mod tests {
         assert_eq!(rendered, "⌥ + ⇧ + Space");
         #[cfg(target_os = "windows")]
         assert_eq!(rendered, "Ctrl + Shift + Space");
-    }
-
-    #[test]
-    fn events_keep_arrival_order_across_threads() {
-        events::drain();
-        let mut handles = Vec::new();
-        for index in 0..4u8 {
-            handles.push(std::thread::spawn(move || {
-                events::push(if index % 2 == 0 {
-                    PlatformEvent::ShowMainWindow
-                } else {
-                    PlatformEvent::HideMainWindow
-                });
-            }));
-        }
-        for handle in handles {
-            handle.join().expect("producer thread should not panic");
-        }
-        let drained = events::drain();
-        assert_eq!(drained.len(), 4);
-        assert!(drained.contains(&PlatformEvent::ShowMainWindow));
-        assert!(drained.contains(&PlatformEvent::HideMainWindow));
-        assert!(events::drain().is_empty(), "drain must empty the queue");
     }
 }

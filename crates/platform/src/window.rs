@@ -1,16 +1,13 @@
+//! The minimal native window surface GPUI does not expose.
+//!
+//! Window creation, rendering, layout, dragging, resizing and geometry all stay
+//! in GPUI. This module only carries the four desktop-widget switches GPUI has no
+//! public API for: always-on-top, whole-window opacity, click-through and
+//! (macOS) hiding the standard title-bar buttons so the GPUI-drawn shell is the
+//! only visible frame.
+
 use raw_window_handle::{HandleError, HasWindowHandle};
 use thiserror::Error;
-
-/// Window geometry in logical points with a top-left origin in the global
-/// desktop coordinate space. Runs spanning several monitors may have negative
-/// coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Frame {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-}
 
 #[derive(Debug, Error)]
 pub enum WindowError {
@@ -39,31 +36,23 @@ pub trait WindowController {
     /// The window keeps rendering but the system routes pointer events to
     /// whatever is underneath it.
     fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError>;
-    fn set_position(&self, x: i32, y: i32) -> Result<(), WindowError>;
-
-    /// Begins an interactive window move; the platform decides how it is driven.
-    fn begin_move(&self);
-    /// Starts a manual window drag (Windows has no native title bar here).
-    fn begin_drag(&self) -> Result<(), WindowError>;
-    /// Moves the window so the grab point follows the cursor.
-    fn drag_to_cursor(&self) -> Result<(), WindowError>;
-    fn end_drag(&self);
-
-    /// Resizes while keeping the window's top-left corner where it is.
-    fn resize_keeping_top_left(&self, width: u32, height: u32) -> Result<(), WindowError>;
-    fn set_size(&self, width: u32, height: u32) -> Result<(), WindowError>;
-    fn frame(&self) -> Result<Frame, WindowError>;
     fn show(&self) -> Result<(), WindowError>;
     fn hide(&self) -> Result<(), WindowError>;
 }
 
+/// Adopts the native window behind a live GPUI window.
+///
+/// The handle borrows no GPUI memory: it is the operating system's own window
+/// object resolved through [`raw_window_handle`]. It stays valid until GPUI
+/// destroys the window, so the owner must drop it when GPUI reports the window
+/// closed (`App::on_window_closed`) rather than keeping it for the process
+/// lifetime.
 pub struct NativeWindow {
     inner: imp::NativeWindow,
 }
 
 impl NativeWindow {
-    /// Adopts the native window behind a GPUI window. Must be called while the
-    /// window is alive; the handle stays valid until GPUI destroys the window.
+    /// Must be called on the main thread while the GPUI window is alive.
     pub fn new(window: &impl HasWindowHandle) -> Result<Self, WindowError> {
         let handle = window.window_handle()?;
         let raw = handle.as_raw();
@@ -74,30 +63,20 @@ impl NativeWindow {
 
     /// Hides the standard title-bar buttons and makes the chrome transparent so
     /// the GPUI-drawn shell is the only visible frame.
+    ///
+    /// GPUI already configures a transparent, frameless title bar through
+    /// `TitlebarOptions`; this only removes the AppKit buttons that GPUI keeps
+    /// visible for windows that draw their own controls.
     pub fn make_frameless(&self) -> Result<(), WindowError> {
         self.inner.make_frameless()
     }
 
     /// Rounds the native window so its backdrop (frosted or transparent) is
-    /// clipped to the same shape as the panel drawn inside it.
+    /// clipped to the same shape as the panel drawn inside it. GPUI's own
+    /// `set_client_corner_radii` is a no-op on macOS and Windows today, so this
+    /// remains the only way to clip the native backdrop layer.
     pub fn set_corner_radius(&self, radius: f64) -> Result<(), WindowError> {
         self.inner.set_corner_radius(radius)
-    }
-
-    /// Remembers the frame and cursor position at the start of a corner drag.
-    /// `min_width`/`min_height` are logical points.
-    pub fn begin_corner_resize(&self, min_width: u32, min_height: u32) -> Result<(), WindowError> {
-        self.inner.begin_corner_resize(min_width, min_height)
-    }
-
-    /// Resizes towards the current cursor position. Safe to call at pointer
-    /// move cadence; the top-left corner stays fixed.
-    pub fn update_corner_resize(&self) -> Result<(), WindowError> {
-        self.inner.update_corner_resize()
-    }
-
-    pub fn end_corner_resize(&self) -> Result<(), WindowError> {
-        self.inner.end_corner_resize()
     }
 }
 
@@ -112,38 +91,6 @@ impl WindowController for NativeWindow {
 
     fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError> {
         self.inner.set_mouse_passthrough(enabled)
-    }
-
-    fn set_position(&self, x: i32, y: i32) -> Result<(), WindowError> {
-        self.inner.set_position(x, y)
-    }
-
-    fn set_size(&self, width: u32, height: u32) -> Result<(), WindowError> {
-        self.inner.set_size(width, height)
-    }
-
-    fn resize_keeping_top_left(&self, width: u32, height: u32) -> Result<(), WindowError> {
-        self.inner.resize_keeping_top_left(width, height)
-    }
-
-    fn begin_move(&self) {
-        self.inner.begin_move()
-    }
-
-    fn begin_drag(&self) -> Result<(), WindowError> {
-        self.inner.begin_drag()
-    }
-
-    fn drag_to_cursor(&self) -> Result<(), WindowError> {
-        self.inner.drag_to_cursor()
-    }
-
-    fn end_drag(&self) {
-        self.inner.end_drag()
-    }
-
-    fn frame(&self) -> Result<Frame, WindowError> {
-        self.inner.frame()
     }
 
     fn show(&self) -> Result<(), WindowError> {

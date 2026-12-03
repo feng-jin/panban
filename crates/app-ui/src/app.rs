@@ -16,17 +16,16 @@ use panban_core::{DataSource, FeedHealth, FeedStatus, MarketData, QuoteBook, Sea
 use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
 use panban_platform::tray::TrayHandle;
-use panban_platform::{Frame, NativeWindow, WindowController};
-use panban_storage::{Store, StoredSettings, StoredWindow};
+use panban_platform::{NativeWindow, WindowController};
+use panban_storage::{MAX_OPACITY, MIN_OPACITY, Store, StoredSettings, StoredWindow};
 use panban_watchlist::{Symbol, WatchItem, Watchlist};
 use tracing::{debug, error, warn};
 
+use crate::metrics::MainLayout;
 use crate::theme;
 
 /// Quote polling cadence while the window is visible.
 const QUOTE_INTERVAL: Duration = Duration::from_secs(3);
-/// Platform callbacks are drained far more often than quotes refresh.
-const EVENT_INTERVAL: Duration = Duration::from_millis(120);
 
 /// Builds the transport for a data source. Kept as a closure so `app-core` never
 /// depends on a provider and the UI can swap sources at runtime.
@@ -39,11 +38,35 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// A window frame in logical points with a top-left origin in the global
+/// desktop coordinate space. GPUI's [`Window::bounds`] is the only source; the
+/// platform layer no longer performs a second coordinate conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Frame {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Frame {
+    pub fn from_bounds(bounds: Bounds<Pixels>) -> Self {
+        Self {
+            x: f32::from(bounds.origin.x).round() as i32,
+            y: f32::from(bounds.origin.y).round() as i32,
+            width: f32::from(bounds.size.width).round().max(1.0) as u32,
+            height: f32::from(bounds.size.height).round().max(1.0) as u32,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppSettings {
     pub always_on_top: bool,
     pub opacity: f32,
     pub passthrough: bool,
+    /// Compact floating-window profile: smaller window, rows and type.
+    pub compact: bool,
 }
 
 impl Default for AppSettings {
@@ -52,6 +75,7 @@ impl Default for AppSettings {
             always_on_top: true,
             opacity: 1.0,
             passthrough: false,
+            compact: true,
         }
     }
 }
@@ -174,7 +198,20 @@ pub struct PanBanApp {
     pub search: SearchState,
     pub detail: DetailState,
     pub row_menu: Option<RowMenu>,
+    /// True while a watchlist row drag is in flight. Escape must cancel the
+    /// drag instead of hiding the window: hiding during GPUI's drag session
+    /// leaves the preview and hit-testing stuck.
+    pub drag_active: bool,
+    /// Incremented when Escape asks the main window to cancel the active drag.
+    pub drag_cancel: u64,
     pub main_window: Option<NativeWindow>,
+    /// Identity of the adopted native window, used to drop the handle when GPUI
+    /// reports the window closed. Without it the HWND/NSWindow would outlive the
+    /// GPUI window.
+    main_window_id: Option<WindowId>,
+    /// GPUI handle of the floating window, used to resize it live when the
+    /// compact profile changes.
+    main_window_handle: Option<AnyWindowHandle>,
     pub hotkey_label: String,
     pub hotkey_error: Option<String>,
     pub last_frame: Option<Frame>,
@@ -190,6 +227,8 @@ pub struct PanBanApp {
     last_saved_frame: Option<Frame>,
     _hotkey: Option<HotkeyHandle>,
     _tray: Option<TrayHandle>,
+    _window_closed: Subscription,
+    _escape: Subscription,
 }
 
 impl PanBanApp {
@@ -232,6 +271,7 @@ impl PanBanApp {
                 opacity: stored.opacity,
                 // Click-through is never restored silently.
                 passthrough: false,
+                compact: stored.compact,
             })
             .unwrap_or_default();
 
@@ -258,6 +298,52 @@ impl PanBanApp {
             None
         };
 
+        let weak = cx.weak_entity();
+        let window_closed = cx.on_window_closed(move |cx, window_id| {
+            let _ = weak.update(cx, |app, _| app.window_closed(window_id));
+        });
+
+        // A window-wide interceptor, not an element key listener: Escape must
+        // work even when nothing is focused. It is scoped to the floating window
+        // so Escape in Settings/Detail never hides the main window.
+        let escape_weak = cx.weak_entity();
+        let escape = cx.intercept_keystrokes(move |event, window, cx| {
+            let close_shortcut =
+                event.keystroke.key == "w" && event.keystroke.modifiers.secondary(cx);
+            if event.keystroke.key != "escape" && !close_shortcut {
+                return;
+            }
+            let window_id = window.window_handle().window_id();
+            let Some(entity) = escape_weak.upgrade() else {
+                return;
+            };
+            let handled = entity.update(cx, |app, cx| {
+                if app.main_window_id != Some(window_id) {
+                    return false;
+                }
+                if app.drag_active {
+                    app.request_drag_cancel(cx);
+                    return true;
+                }
+                if close_shortcut {
+                    app.hide_main_window();
+                    return true;
+                }
+                let (search_open, menu_open) = (app.search.open, app.row_menu.is_some());
+                if search_open {
+                    app.close_search(cx);
+                } else if menu_open {
+                    app.close_row_menu(cx);
+                } else {
+                    app.hide_main_window();
+                }
+                true
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+
         let now = now_ms();
         let mut app = Self {
             provider,
@@ -280,7 +366,11 @@ impl PanBanApp {
             search: SearchState::default(),
             detail: DetailState::default(),
             row_menu: None,
+            drag_active: false,
+            drag_cancel: 0,
             main_window: None,
+            main_window_id: None,
+            main_window_handle: None,
             hotkey_label,
             hotkey_error,
             last_frame: None,
@@ -295,6 +385,8 @@ impl PanBanApp {
             last_saved_frame: None,
             _hotkey: hotkey,
             _tray: tray,
+            _window_closed: window_closed,
+            _escape: escape,
         };
         app.restore_persisted_state();
         // Click-through is deliberately not restored; make the file say so
@@ -380,6 +472,7 @@ impl PanBanApp {
             opacity: self.settings.opacity,
             passthrough: self.settings.passthrough,
             detail_opacity: self.detail_opacity,
+            compact: self.settings.compact,
             data_source: self.data_source.id().to_string(),
         };
         if let Err(error) = store.save_settings(&settings) {
@@ -389,11 +482,7 @@ impl PanBanApp {
 
     /// Writes the current window frame when it changed since the last save.
     pub fn persist_window_if_changed(&mut self) {
-        let Some(frame) = self
-            .main_window
-            .as_ref()
-            .and_then(|native| native.frame().ok())
-        else {
+        let Some(frame) = self.last_frame else {
             return;
         };
         if self.last_saved_frame == Some(frame) {
@@ -433,16 +522,45 @@ impl PanBanApp {
         }
     }
 
-    pub fn attach_main_window(&mut self, native: NativeWindow) {
+    pub fn attach_main_window(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
         self.main_window = Some(native);
+        self.main_window_id = Some(handle.window_id());
+        self.main_window_handle = Some(handle);
         self.apply_settings();
-        self.refresh_frame();
     }
 
-    /// Height that hugs the current content: header + rows + footer.
+    /// Drops native handles whose GPUI window no longer exists.
+    fn window_closed(&mut self, window_id: WindowId) {
+        if self.main_window_id == Some(window_id) {
+            self.main_window = None;
+            self.main_window_id = None;
+            self.main_window_handle = None;
+            self.last_frame = None;
+        }
+        if self
+            .detail_window
+            .is_some_and(|handle| handle.window_id() == window_id)
+        {
+            self.detail_window = None;
+        }
+        if self
+            .settings_window
+            .is_some_and(|handle| handle.window_id() == window_id)
+        {
+            self.settings_window = None;
+        }
+    }
+
+    /// Records the latest GPUI window bounds. Persisted later by the quote tick
+    /// so dragging does not write SQLite on every pointer move.
+    pub fn record_frame(&mut self, bounds: Bounds<Pixels>) {
+        self.last_frame = Some(Frame::from_bounds(bounds));
+    }
+
+    /// Height that hugs the current content for the active density profile.
     /// The window is always two rows tall; more stocks scroll inside the list.
     pub fn desired_height(&self) -> u32 {
-        36 + 8 + 2 * 46 + 26
+        MainLayout::for_compact(self.settings.compact).window_height()
     }
 
     /// Keeps exactly one valid selection: the current one, otherwise the first
@@ -588,15 +706,60 @@ impl PanBanApp {
     }
 
     pub fn set_detail_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
-        self.detail_opacity = opacity.clamp(0.3, 1.0);
+        self.detail_opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
         self.persist_settings();
         cx.notify();
     }
 
     pub fn set_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
-        self.settings.opacity = opacity.clamp(0.6, 1.0);
+        self.settings.opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
         self.apply_settings();
         self.persist_settings();
+        cx.notify();
+    }
+
+    /// Switches between the compact and standard floating-window profiles and
+    /// resizes the live window to the matching logical size.
+    pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        if self.settings.compact == compact {
+            return;
+        }
+        self.settings.compact = compact;
+        self.persist_settings();
+
+        let layout = MainLayout::for_compact(compact);
+        let new_size = size(px(layout.width), px(layout.window_height() as f32));
+        let Some(handle) = self.main_window_handle else {
+            cx.notify();
+            return;
+        };
+        let Ok(current) = handle.update(cx, |_, window, _| window.bounds()) else {
+            cx.notify();
+            return;
+        };
+        let displays: Vec<Bounds<Pixels>> = cx
+            .displays()
+            .iter()
+            .map(|display| display.visible_bounds())
+            .collect();
+        let target = clamp_reopened_bounds(current, new_size, &displays);
+        let was_hidden = self.hidden;
+        // GPUI has no programmatic window move. Recreate the window at the
+        // right-edge-anchored bounds so switching density at the screen edge
+        // cannot leave the wider profile half off-screen. Defer it: creating a
+        // window updates PanBanApp, which is not allowed inside this update.
+        let app = cx.entity();
+        cx.defer(move |cx| {
+            if let Err(error) = handle.update(cx, |_, window, _| window.remove_window()) {
+                warn!(%error, "failed to close the floating window for a density change");
+                return;
+            }
+            if let Err(error) = crate::main_window::open(app.clone(), Some(target), false, cx) {
+                warn!(%error, "failed to reopen the floating window after a density change");
+            } else if was_hidden {
+                app.update(cx, |app, _| app.hide_main_window());
+            }
+        });
         cx.notify();
     }
 
@@ -605,13 +768,6 @@ impl PanBanApp {
         self.apply_settings();
         self.persist_settings();
         cx.notify();
-    }
-
-    pub fn refresh_frame(&mut self) {
-        self.last_frame = self
-            .main_window
-            .as_ref()
-            .and_then(|native| native.frame().ok());
     }
 
     pub fn frame_summary(&self) -> String {
@@ -632,6 +788,16 @@ impl PanBanApp {
             error!(%error, "failed to hide the window");
         }
         self.hidden = true;
+    }
+
+    /// Raises the settings window when it is open, otherwise the floating
+    /// window. `App::activate` alone leaves an inactive app's windows ordered
+    /// behind the previously frontmost app on macOS.
+    fn activate_open_window(&self, cx: &mut Context<Self>) {
+        let handle = self.settings_window.or(self.main_window_handle);
+        if let Some(handle) = handle {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        }
     }
 
     fn show_main_window(&mut self) {
@@ -683,6 +849,38 @@ impl PanBanApp {
         }
     }
 
+    /// Moves `symbol` into `gap`, where `gap` is the slot before `gap` rows
+    /// (0..=len). Returns whether the order changed.
+    pub fn move_symbol_to_gap(
+        &mut self,
+        symbol: &Symbol,
+        gap: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(from) = self
+            .watchlist
+            .items()
+            .iter()
+            .position(|item| &item.symbol == symbol)
+        else {
+            return false;
+        };
+        let len = self.watchlist.len();
+        let gap = gap.min(len);
+        // Removing the source shifts everything below it up by one slot.
+        let to = if from < gap { gap - 1 } else { gap };
+        let to = to.min(len.saturating_sub(1));
+        if self.watchlist.reorder(from, to) {
+            debug!(symbol = %symbol, from, to, "reordered watchlist");
+            self.persist_watchlist();
+            self.row_menu = None;
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn remove_symbol(&mut self, symbol: &Symbol, cx: &mut Context<Self>) {
         if let Err(error) = self.watchlist.remove(symbol) {
             warn!(%error, "failed to remove from watchlist");
@@ -694,6 +892,14 @@ impl PanBanApp {
             self.detail = DetailState::default();
         }
         self.ensure_selection(cx);
+        cx.notify();
+    }
+
+    /// Cancels a row drag from the Escape interceptor without hiding the
+    /// window. The main window clears its preview on the next observation.
+    pub fn request_drag_cancel(&mut self, cx: &mut Context<Self>) {
+        self.drag_active = false;
+        self.drag_cancel = self.drag_cancel.wrapping_add(1);
         cx.notify();
     }
 
@@ -985,15 +1191,17 @@ impl PanBanApp {
         .detach();
     }
 
+    /// Waits for native UI actions without polling: `next_event` parks the
+    /// foreground task and a native callback wakes it, so the GPUI event loop is
+    /// woken exactly when an action arrives.
     fn start_event_loop(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(EVENT_INTERVAL).await;
-                let pending = events::drain();
-                let tick = this
-                    .update(cx, |this, cx| this.handle_tick(pending, cx))
+                let event = events::next_event().await;
+                let handled = this
+                    .update(cx, |this, cx| this.handle_platform_event(event, cx))
                     .is_ok();
-                if !tick {
+                if !handled {
                     break;
                 }
             }
@@ -1001,34 +1209,25 @@ impl PanBanApp {
         .detach();
     }
 
-    fn handle_tick(&mut self, pending: Vec<PlatformEvent>, cx: &mut Context<Self>) {
-        for event in pending {
-            match event {
-                PlatformEvent::RestoreInteraction => {
-                    if self.settings.passthrough {
-                        self.settings.passthrough = false;
-                        self.apply_settings();
-                        cx.notify();
-                    }
-                    self.show_main_window();
+    fn handle_platform_event(&mut self, event: PlatformEvent, cx: &mut Context<Self>) {
+        match event {
+            PlatformEvent::RestoreInteraction => {
+                if self.settings.passthrough {
+                    self.settings.passthrough = false;
+                    self.apply_settings();
+                    self.persist_settings();
+                    cx.notify();
                 }
-                PlatformEvent::Key(panban_platform::events::AppKey::Escape) => {
-                    if self.search.open {
-                        self.close_search(cx);
-                    } else if self.row_menu.is_some() {
-                        self.close_row_menu(cx);
-                    } else {
-                        self.hide_main_window();
-                    }
-                }
-                PlatformEvent::Key(_) => {}
-                PlatformEvent::ShowMainWindow => self.show_main_window(),
-                PlatformEvent::HideMainWindow => self.hide_main_window(),
-                PlatformEvent::Quit => cx.quit(),
+                self.show_main_window();
+                self.activate_open_window(cx);
             }
+            PlatformEvent::ShowMainWindow => {
+                self.show_main_window();
+                self.activate_open_window(cx);
+            }
+            PlatformEvent::HideMainWindow => self.hide_main_window(),
+            PlatformEvent::Quit => cx.quit(),
         }
-        self.session = clock::session_state(now_ms());
-        self.health.market_open = self.session.is_open();
     }
 
     fn start_quote_loop(&mut self, cx: &mut Context<Self>) {
@@ -1061,7 +1260,6 @@ impl PanBanApp {
                 }
                 let refreshed = this
                     .update(cx, |this, cx| {
-                        this.refresh_frame();
                         this.persist_window_if_changed();
                         if detail_tick.is_multiple_of(2) {
                             this.refresh_intraday_if_open(cx);
@@ -1124,5 +1322,81 @@ impl PanBanApp {
             panban_core::Direction::Down => theme::DOWN,
             panban_core::Direction::Flat => theme::TEXT_MUTED,
         }
+    }
+}
+
+/// Keeps the right edge anchored when the density profile changes, then
+/// clamps the proposed frame to the display containing the window. Reopening at
+/// these bounds is how the app avoids a second native geometry API.
+fn clamp_reopened_bounds(
+    current: Bounds<Pixels>,
+    new_size: Size<Pixels>,
+    displays: &[Bounds<Pixels>],
+) -> Bounds<Pixels> {
+    let center_x = f32::from(current.origin.x) + f32::from(current.size.width) * 0.5;
+    let center_y = f32::from(current.origin.y) + f32::from(current.size.height) * 0.5;
+    let display = displays
+        .iter()
+        .find(|display| {
+            center_x >= f32::from(display.origin.x)
+                && center_x <= f32::from(display.origin.x + display.size.width)
+                && center_y >= f32::from(display.origin.y)
+                && center_y <= f32::from(display.origin.y + display.size.height)
+        })
+        .or_else(|| displays.first());
+
+    let proposed_x = f32::from(current.origin.x + current.size.width) - f32::from(new_size.width);
+    let proposed_y = f32::from(current.origin.y);
+    let Some(display) = display else {
+        return Bounds::new(point(px(proposed_x), px(proposed_y)), new_size);
+    };
+
+    let margin = 28.0;
+    let min_x = f32::from(display.origin.x) + margin;
+    let max_x =
+        f32::from(display.origin.x + display.size.width) - f32::from(new_size.width) - margin;
+    let min_y = f32::from(display.origin.y) + margin;
+    let max_y =
+        f32::from(display.origin.y + display.size.height) - f32::from(new_size.height) - margin;
+    Bounds::new(
+        point(
+            px(proposed_x.clamp(min_x, max_x.max(min_x))),
+            px(proposed_y.clamp(min_y, max_y.max(min_y))),
+        ),
+        new_size,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Frame, clamp_reopened_bounds};
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn density_toggle_keeps_the_right_edge_inside_the_display() {
+        let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let compact = Bounds::new(point(px(1742.0), px(58.0)), size(px(150.0), px(126.0)));
+        let standard = clamp_reopened_bounds(compact, size(px(248.0), px(162.0)), &[display]);
+        assert_eq!(f32::from(standard.origin.x), 1644.0);
+        assert_eq!(f32::from(standard.origin.y), 58.0);
+        let back = clamp_reopened_bounds(standard, size(px(150.0), px(126.0)), &[display]);
+        assert_eq!(f32::from(back.origin.x), 1742.0);
+    }
+
+    #[test]
+    fn frame_rounds_gpui_bounds_to_logical_points() {
+        let frame = Frame::from_bounds(Bounds::new(
+            point(px(-12.4), px(18.6)),
+            size(px(248.2), px(0.0)),
+        ));
+        assert_eq!(
+            frame,
+            Frame {
+                x: -12,
+                y: 19,
+                width: 248,
+                height: 1,
+            }
+        );
     }
 }

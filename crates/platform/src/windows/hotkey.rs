@@ -82,6 +82,7 @@ fn virtual_key(key: Key) -> u32 {
 pub struct HotkeyRegistration {
     thread_id: u32,
     hwnd: isize,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 pub fn register(hotkey: Hotkey, callback: Callback) -> Result<HotkeyRegistration, HotkeyError> {
@@ -89,7 +90,7 @@ pub fn register(hotkey: Hotkey, callback: Callback) -> Result<HotkeyRegistration
     let mods = modifiers(hotkey.modifiers);
     let vk = virtual_key(hotkey.key);
 
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("panban-hotkey".into())
         .spawn(move || {
             // Creating the queue first makes the unregister path (a posted
@@ -139,6 +140,12 @@ pub fn register(hotkey: Hotkey, callback: Callback) -> Result<HotkeyRegistration
                 )
             };
 
+            if hwnd.is_null() {
+                let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+                let _ = ready_tx.send((0, thread_id, false, error));
+                return;
+            }
+
             let registered = unsafe { RegisterHotKey(hwnd, HOTKEY_ID, mods, vk) } != 0;
             let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
             let _ = ready_tx.send((hwnd as isize, thread_id, registered, error));
@@ -174,6 +181,7 @@ pub fn register(hotkey: Hotkey, callback: Callback) -> Result<HotkeyRegistration
         .recv()
         .map_err(|error| HotkeyError::Unavailable(error.to_string()))?;
     if !registered {
+        let _ = thread.join();
         return Err(HotkeyError::Rejected {
             hotkey,
             code: error as i32,
@@ -181,7 +189,11 @@ pub fn register(hotkey: Hotkey, callback: Callback) -> Result<HotkeyRegistration
     }
     debug!(%hotkey, "registered global hotkey");
 
-    Ok(HotkeyRegistration { thread_id, hwnd })
+    Ok(HotkeyRegistration {
+        thread_id,
+        hwnd,
+        thread: Some(thread),
+    })
 }
 
 impl HotkeyRegistration {
@@ -189,10 +201,17 @@ impl HotkeyRegistration {
         if self.hwnd == 0 {
             return;
         }
+        // The registering thread owns the hotkey and unregisters it before it
+        // exits. Posting WM_QUIT and joining guarantees that cleanup has run
+        // before the handle is dropped.
         unsafe {
-            UnregisterHotKey(self.hwnd as HWND, HOTKEY_ID);
             PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
         }
         self.hwnd = 0;
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::warn!("the global-hotkey thread panicked");
+        }
     }
 }

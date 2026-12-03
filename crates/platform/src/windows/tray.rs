@@ -3,7 +3,6 @@ use std::sync::mpsc;
 use tracing::debug;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
@@ -127,17 +126,18 @@ unsafe extern "system" fn tray_proc(
 
 pub struct TrayRegistration {
     hwnd: isize,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 pub fn install() -> Result<TrayRegistration, TrayError> {
-    let (ready_tx, ready_rx) = mpsc::channel::<(isize, u32, bool)>();
-    std::thread::Builder::new()
+    let (ready_tx, ready_rx) = mpsc::channel::<(isize, bool)>();
+    let thread = std::thread::Builder::new()
         .name("panban-tray".into())
         .spawn(move || {
-            // Creating the queue first makes PostThreadMessage usable.
+            // Create the queue before any posting so the window procedure and
+            // the shutdown path have a message loop to return to.
             let mut msg: MSG = unsafe { std::mem::zeroed() };
             unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) };
-            let thread_id = unsafe { GetCurrentThreadId() };
 
             let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
             let window_class = WNDCLASSW {
@@ -180,7 +180,7 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
                 )
             };
             if hwnd.is_null() {
-                let _ = ready_tx.send((0, thread_id, false));
+                let _ = ready_tx.send((0, false));
                 return;
             }
 
@@ -194,7 +194,7 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
             wide("盘伴 PanBan", &mut data.szTip);
 
             let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data) } != 0;
-            let _ = ready_tx.send((hwnd as isize, thread_id, added));
+            let _ = ready_tx.send((hwnd as isize, added));
             if !added {
                 return;
             }
@@ -219,15 +219,18 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
         })
         .map_err(|error| TrayError::Unavailable(error.to_string()))?;
 
-    let (hwnd, thread_id, added) = ready_rx
+    let (hwnd, added) = ready_rx
         .recv()
         .map_err(|error| TrayError::Unavailable(error.to_string()))?;
     if !added {
+        let _ = thread.join();
         return Err(TrayError::Unavailable("Shell_NotifyIconW failed".into()));
     }
 
-    let _ = thread_id;
-    Ok(TrayRegistration { hwnd })
+    Ok(TrayRegistration {
+        hwnd,
+        thread: Some(thread),
+    })
 }
 
 impl Drop for TrayRegistration {
@@ -239,5 +242,10 @@ impl Drop for TrayRegistration {
             PostMessageW(self.hwnd as HWND, WM_DESTROY, 0, 0);
         }
         self.hwnd = 0;
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            tracing::warn!("the tray thread panicked");
+        }
     }
 }

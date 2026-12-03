@@ -28,6 +28,11 @@ pub enum StorageError {
     NoDataDirectory(String),
 }
 
+/// Shared opacity floor for every window. Below half opacity the dark panel
+/// loses text/grid contrast on light desktops; the UI must not offer it.
+pub const MIN_OPACITY: f32 = 0.5;
+pub const MAX_OPACITY: f32 = 1.0;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredSettings {
     pub always_on_top: bool,
@@ -35,6 +40,8 @@ pub struct StoredSettings {
     pub passthrough: bool,
     /// Opacity of the stock detail window (the list keeps `opacity`).
     pub detail_opacity: f32,
+    /// Compact floating-window profile: smaller window, rows and type.
+    pub compact: bool,
     /// `eastmoney` or `sina`; unknown values fall back to the default.
     pub data_source: String,
 }
@@ -46,6 +53,7 @@ impl Default for StoredSettings {
             opacity: 1.0,
             passthrough: false,
             detail_opacity: 1.0,
+            compact: true,
             data_source: "sina".to_string(),
         }
     }
@@ -240,14 +248,15 @@ impl Store {
                 "passthrough" => settings.passthrough = value == "true",
                 "detail_opacity" => {
                     if let Ok(opacity) = value.parse::<f32>() {
-                        settings.detail_opacity = opacity.clamp(0.3, 1.0);
+                        settings.detail_opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
                     }
                 }
+                "compact" => settings.compact = value == "true",
                 "data_source" if !value.trim().is_empty() => settings.data_source = value,
                 other => tracing::debug!(key = other, "ignoring unknown setting"),
             }
         }
-        settings.opacity = settings.opacity.clamp(0.6, 1.0);
+        settings.opacity = settings.opacity.clamp(MIN_OPACITY, MAX_OPACITY);
         Ok(settings)
     }
 
@@ -255,9 +264,19 @@ impl Store {
         let tx = self.conn.transaction()?;
         for (key, value) in [
             ("always_on_top", settings.always_on_top.to_string()),
-            ("opacity", format!("{:.3}", settings.opacity)),
+            (
+                "opacity",
+                format!("{:.3}", settings.opacity.clamp(MIN_OPACITY, MAX_OPACITY)),
+            ),
             ("passthrough", settings.passthrough.to_string()),
-            ("detail_opacity", format!("{:.3}", settings.detail_opacity)),
+            (
+                "detail_opacity",
+                format!(
+                    "{:.3}",
+                    settings.detail_opacity.clamp(MIN_OPACITY, MAX_OPACITY)
+                ),
+            ),
+            ("compact", settings.compact.to_string()),
             ("data_source", settings.data_source.clone()),
         ] {
             tx.execute(
@@ -504,6 +523,7 @@ mod tests {
                 opacity: 0.78,
                 passthrough: true,
                 detail_opacity: 0.85,
+                compact: false,
                 data_source: "sina".into(),
             })
             .unwrap();
@@ -513,6 +533,7 @@ mod tests {
         assert!(loaded.passthrough);
         assert_eq!(loaded.data_source, "sina");
         assert!((loaded.detail_opacity - 0.85).abs() < 0.01);
+        assert!(!loaded.compact);
 
         // Out-of-range values in the file must not reach the window.
         store
@@ -522,7 +543,15 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert!((store.load_settings().unwrap().opacity - 0.6).abs() < 0.001);
+        assert!((store.load_settings().unwrap().opacity - MIN_OPACITY).abs() < 0.001);
+        store
+            .conn
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('detail_opacity', '0.1') ON CONFLICT(key) DO UPDATE SET value = '0.1'",
+                [],
+            )
+            .unwrap();
+        assert!((store.load_settings().unwrap().detail_opacity - MIN_OPACITY).abs() < 0.001);
     }
 
     #[test]

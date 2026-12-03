@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, OnceLock};
 
 use tracing::{debug, warn};
 
@@ -58,8 +58,8 @@ unsafe extern "C" {
     fn UnregisterEventHotKey(hotkey: *mut c_void) -> i32;
 }
 
-static CALLBACKS: Mutex<Vec<Callback>> = Mutex::new(Vec::new());
-static INSTALLED: Once = Once::new();
+static CALLBACKS: Mutex<Vec<(u32, Callback)>> = Mutex::new(Vec::new());
+static HANDLER_STATUS: OnceLock<i32> = OnceLock::new();
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 unsafe extern "C" fn hotkey_pressed(
@@ -70,12 +70,12 @@ unsafe extern "C" fn hotkey_pressed(
     tracing::debug!("carbon hotkey event received");
     match CALLBACKS.lock() {
         Ok(callbacks) => {
-            for callback in callbacks.iter() {
+            for (_, callback) in callbacks.iter() {
                 callback();
             }
         }
         Err(poisoned) => {
-            for callback in poisoned.into_inner().iter() {
+            for (_, callback) in poisoned.into_inner().iter() {
                 callback();
             }
         }
@@ -84,8 +84,9 @@ unsafe extern "C" fn hotkey_pressed(
 }
 
 fn install_handler() -> Result<(), HotkeyError> {
-    let mut error: Option<HotkeyError> = None;
-    INSTALLED.call_once(|| {
+    // Cache the status, not just "already attempted": a failed install must be
+    // reported again on the next registration instead of looking successful.
+    let status = *HANDLER_STATUS.get_or_init(|| {
         let types = EventTypeSpec {
             event_class: K_EVENT_CLASS_KEYBOARD,
             event_kind: K_EVENT_HOT_KEY_PRESSED,
@@ -102,16 +103,14 @@ fn install_handler() -> Result<(), HotkeyError> {
             )
         };
         tracing::debug!(status, "carbon hotkey handler installed");
-        if status != NO_ERR {
-            error = Some(HotkeyError::Unavailable(format!(
-                "InstallEventHandler returned {status}"
-            )));
-        }
+        status
     });
-    match error {
-        Some(error) => Err(error),
-        None => Ok(()),
+    if status != NO_ERR {
+        return Err(HotkeyError::Unavailable(format!(
+            "InstallEventHandler returned {status}"
+        )));
     }
+    Ok(())
 }
 
 fn carbon_modifiers(modifiers: Modifiers) -> u32 {
@@ -162,8 +161,8 @@ pub fn register(hotkey: Hotkey, callback: Callback) -> Result<HotkeyRegistration
     }
 
     match CALLBACKS.lock() {
-        Ok(mut callbacks) => callbacks.push(callback),
-        Err(poisoned) => poisoned.into_inner().push(callback),
+        Ok(mut callbacks) => callbacks.push((id, callback)),
+        Err(poisoned) => poisoned.into_inner().push((id, callback)),
     }
     debug!(%hotkey, "registered global hotkey");
 
@@ -181,11 +180,9 @@ impl HotkeyRegistration {
         }
         self.hotkey_ref = std::ptr::null_mut();
         if let Ok(mut callbacks) = CALLBACKS.lock() {
-            // The callback list is shared; with one hotkey in V1 clearing the
-            // last entry is enough and keeps re-registration from stacking.
-            if self.id != 0 {
-                callbacks.pop();
-            }
+            // Remove this registration's callback, not whichever entry happens
+            // to be last: re-registration order is not guaranteed.
+            callbacks.retain(|(callback_id, _)| *callback_id != self.id);
         }
     }
 }
