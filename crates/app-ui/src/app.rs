@@ -1022,6 +1022,9 @@ impl PanBanApp {
                     }
                 }
                 PlatformEvent::Key(_) => {}
+                PlatformEvent::Mouse(event) => {
+                    tracing::debug!(?event, "platform mouse");
+                }
                 PlatformEvent::ShowMainWindow => self.show_main_window(),
                 PlatformEvent::HideMainWindow => self.hide_main_window(),
                 PlatformEvent::Quit => cx.quit(),

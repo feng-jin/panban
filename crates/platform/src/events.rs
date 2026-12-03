@@ -20,9 +20,26 @@ pub enum AppKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseKind {
+    Down,
+    Drag,
+    Up,
+}
+
+/// Pointer position in window coordinates (top-left origin).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MouseEvent {
+    pub kind: MouseKind,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlatformEvent {
     /// A key pressed while one of our windows had focus.
     Key(AppKey),
+    /// Raw pointer activity, used for list drag-reordering.
+    Mouse(MouseEvent),
     /// The global hotkey was pressed: turn click-through off so the user can
     /// interact with the window again.
     RestoreInteraction,
