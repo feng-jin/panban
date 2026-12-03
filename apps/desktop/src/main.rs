@@ -1,6 +1,11 @@
 //! PanBan's desktop entry point: logging, GPUI bootstrap and the floating
 //! watchlist window.
 
+// A console-subsystem binary gets its own console window when Explorer launches
+// it, which is the terminal that flashes on Windows. The release build uses the
+// GUI subsystem; debug builds keep the console so `cargo run` still prints logs.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::sync::Arc;
 
 use gpui_kit::AppContext as _;

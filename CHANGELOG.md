@@ -64,6 +64,13 @@ All notable changes to PanBan. The format follows
 
 ### Changed
 
+- Windows ships one artifact: the Inno Setup installer. It is also the in-app
+  update payload, so the separate portable exe/zip is gone and `updates.json`
+  points at the installer.
+- The Windows release build uses the GUI subsystem, so launching it from Explorer
+  no longer flashes a console window; debug builds keep the console for logs.
+- `scripts/release.sh` was removed: releases go through `scripts/bump.sh` and the
+  tag-triggered workflow, so there is one path instead of two.
 - Window chrome (frameless adoption, rounded backdrop, title bar) lives in
   `window_shell` instead of three copies.
 - The row drag state lives in `drag::DragState`.

@@ -91,13 +91,18 @@ open dist/PanBan.app
 
 The bundle is ad-hoc signed; distribution needs a Developer ID certificate and
 notarisation, otherwise Gatekeeper blocks a first download. The Windows
-executable and installer are unsigned, so SmartScreen warns until an Authenticode
-certificate is used.
+installer is unsigned, so SmartScreen warns until an Authenticode certificate is
+used.
 
-Windows (built in CI) ships `PanBan.exe` from `cargo build --release --bin
-panban` plus an Inno Setup installer. The in-app installer is macOS-only for now:
-on Windows the settings panel checks for a new version and points at the release
-page instead of offering an install it cannot perform.
+Windows (built in CI) ships a single artifact: the Inno Setup installer
+`PanBan-<version>-setup.exe`. It is also the in-app update payload, so there is
+no separate portable exe to keep in sync. The installer is per-user (under
+`LocalAppData`, no elevation) and the release build uses the GUI subsystem, so
+launching it never opens a console window.
+
+The in-app installer is macOS-only for now: on Windows the settings panel checks
+for a new version and points at the release page instead of offering an install
+it cannot perform.
 
 ## Requirements
 

@@ -11,16 +11,30 @@ import sys
 PLATFORMS = {
     "PanBan-macos-arm64.zip": "macos-arm64",
     "PanBan-macos-x64.zip": "macos-x64",
-    "PanBan-windows-x64.zip": "windows-x64",
 }
+
+# Windows ships one artifact: the Inno Setup installer. It is both the first
+# install and the payload the in-app updater runs silently, so there is no
+# separate portable exe to keep in sync.
+WINDOWS_SETUP_SUFFIX = "-setup.exe"
+
+
+def platform_for(name: str) -> str | None:
+    if name in PLATFORMS:
+        return PLATFORMS[name]
+    if name.startswith("PanBan-") and name.endswith(WINDOWS_SETUP_SUFFIX):
+        return "windows-x64"
+    return None
 
 def main() -> int:
     version, notes, assets_dir, slug = sys.argv[1:5]
     out_dir = pathlib.Path(sys.argv[5] if len(sys.argv) > 5 else assets_dir)
     assets_dir = pathlib.Path(assets_dir)
     assets = {}
-    for archive in sorted(assets_dir.glob("PanBan-*.zip")):
-        platform = PLATFORMS.get(archive.name)
+    for archive in sorted(assets_dir.iterdir()):
+        if not archive.is_file():
+            continue
+        platform = platform_for(archive.name)
         if platform is None:
             continue
         data = archive.read_bytes()

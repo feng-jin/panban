@@ -60,15 +60,14 @@ jobs:
           toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked --bin panban
-      - name: Package
+      # One artifact: the installer is both the first install and the payload
+      # the in-app updater runs silently. A separate portable exe would only
+      # duplicate it.
+      - name: Installer
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/panban.exe dist/PanBan.exe
-          Compress-Archive -Path dist/PanBan.exe -DestinationPath dist/PanBan-windows-x64.zip
-      - name: Installer
-        shell: pwsh
-        run: |
           choco install innosetup -y --no-progress
           $version = "${{ github.ref_name }}".TrimStart("v")
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "packaging\windows\PanBan.iss"
@@ -76,10 +75,6 @@ jobs:
         with:
           name: windows-setup
           path: dist/PanBan-*-setup.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-x64
-          path: dist/PanBan-windows-x64.zip
 
   publish:
     needs: [macos-arm64, macos-x64, windows-x64]
