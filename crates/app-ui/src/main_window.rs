@@ -1,6 +1,5 @@
 //! The floating watchlist window: the product's front door.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::component::Sizable;
@@ -9,10 +8,12 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::{Direction, FeedStatus};
-use panban_platform::NativeWindow;
 use panban_watchlist::{Board, Symbol};
 
+use std::collections::HashMap;
+
 use crate::app::PanBanApp;
+use crate::drag::DragState;
 use crate::format;
 use crate::metrics::MainLayout;
 use crate::theme;
@@ -104,21 +105,9 @@ pub struct MainWindow {
     /// Tracks the watchlist scroll offset so the insertion line and the drop
     /// index are computed in content coordinates.
     scroll: ScrollHandle,
-    /// Insertion slot while a row is dragged: 0 is before the first row,
-    /// `watchlist.len()` is after the last one.
-    drag_gap: Option<usize>,
-    /// Row that is currently lifted into the drag preview.
-    drag_source: Option<Symbol>,
-    /// Last pointer position during the drag, used by edge auto-scroll.
-    drag_position: Point<Pixels>,
-    /// -1 near the top edge, +1 near the bottom edge, or `None`.
-    autoscroll_direction: Option<f32>,
-    autoscroll_generation: u64,
-    /// Watchlist order captured when the drag started, used by the FLIP slide.
-    drag_order: Vec<Symbol>,
-    /// Start offsets for the post-drop slide, keyed by symbol.
-    slide: HashMap<Symbol, f32>,
-    slide_generation: u64,
+    /// Everything the row drag mutates, kept together so the preview, the
+    /// insertion line, auto-scroll and the FLIP slide stay in step.
+    drag: DragState,
     drag_cancel_seen: u64,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
@@ -146,20 +135,9 @@ impl MainWindow {
         // Adopt the native window and apply the persisted settings. The handle
         // is keyed to this GPUI window and dropped when the window closes.
         let layout = MainLayout::for_compact(app.read(cx).settings.compact);
-        match NativeWindow::new(&*window) {
-            Ok(native) => {
-                if let Err(error) = native.make_frameless() {
-                    tracing::error!(%error, "failed to hide native window chrome");
-                }
-                if let Err(error) = native.set_corner_radius(f64::from(layout.radius)) {
-                    tracing::error!(%error, "failed to round the native window");
-                }
-                let handle = window.window_handle();
-                app.update(cx, |app, _| app.attach_main_window(native, handle));
-            }
-            Err(error) => {
-                tracing::error!(%error, "failed to adopt the native window");
-            }
+        if let Some(native) = crate::window_shell::adopt(window, layout.radius, "main") {
+            let handle = window.window_handle();
+            app.update(cx, |app, _| app.attach_main_window(native, handle));
         }
 
         // The floating window is hidden, never destroyed: the tray entry and the
@@ -192,14 +170,7 @@ impl MainWindow {
             app,
             input,
             scroll: ScrollHandle::new(),
-            drag_gap: None,
-            drag_source: None,
-            drag_position: point(px(0.0), px(0.0)),
-            autoscroll_direction: None,
-            autoscroll_generation: 0,
-            drag_order: Vec::new(),
-            slide: HashMap::new(),
-            slide_generation: 0,
+            drag: DragState::default(),
             drag_cancel_seen,
             _observe: observe,
             _subscriptions: vec![subscription, bounds],
@@ -386,7 +357,7 @@ impl MainWindow {
             .rounded(px(layout.row_radius))
             .cursor(CursorStyle::PointingHand)
             .when(selected, |this| this.bg(rgba(theme::SURFACE_HOVER)))
-            .when(self.drag_source.as_ref() == Some(&symbol), |this| {
+            .when(self.drag.source.as_ref() == Some(&symbol), |this| {
                 this.opacity(0.3)
             })
             .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
@@ -421,9 +392,9 @@ impl MainWindow {
                     .map(|item| item.symbol.clone())
                     .collect();
                 view.update(cx, |this, cx| {
-                    this.drag_order = order;
-                    this.drag_gap = None;
-                    this.drag_source = Some(drag.symbol.clone());
+                    this.drag.order = order;
+                    this.drag.gap = None;
+                    this.drag.source = Some(drag.symbol.clone());
                     this.app.update(cx, |app, _| app.drag_active = true);
                     cx.notify();
                 });
@@ -479,12 +450,12 @@ impl MainWindow {
                     .child(theme::mono(row.change, secondary, color)),
             );
 
-        let Some(offset) = self.slide.get(&symbol).copied() else {
+        let Some(offset) = self.drag.slide.get(&symbol).copied() else {
             return row.into_any_element();
         };
         let animation_id = ElementId::Name(SharedString::from(format!(
             "watch-slide-{}-{}",
-            self.slide_generation, symbol.code
+            self.drag.slide_generation, symbol.code
         )));
         row.with_animation(
             animation_id,
@@ -503,10 +474,10 @@ impl MainWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drag_source.is_none() {
+        if self.drag.source.is_none() {
             return;
         }
-        self.drag_position = position;
+        self.drag.position = position;
         let layout = MainLayout::for_compact(self.app.read(cx).settings.compact);
         let bounds = self.scroll.bounds();
         let inside = position.x >= bounds.left()
@@ -515,7 +486,7 @@ impl MainWindow {
             && position.y <= bounds.bottom();
         if !inside {
             self.set_autoscroll(None, cx);
-            if self.drag_gap.take().is_some() {
+            if self.drag.gap.take().is_some() {
                 cx.notify();
             }
             return;
@@ -535,8 +506,8 @@ impl MainWindow {
 
         let len = self.app.read(cx).watchlist.len();
         let gap = self.drag_gap_at(position, len, layout);
-        if self.drag_gap != gap {
-            self.drag_gap = gap;
+        if self.drag.gap != gap {
+            self.drag.gap = gap;
             cx.notify();
         }
     }
@@ -574,7 +545,7 @@ impl MainWindow {
     }
 
     fn set_autoscroll(&mut self, direction: Option<f32>, cx: &mut Context<Self>) {
-        if self.autoscroll_direction == direction {
+        if self.drag.autoscroll_direction == direction {
             return;
         }
         if let Some(direction) = direction {
@@ -589,9 +560,9 @@ impl MainWindow {
                 return;
             }
         }
-        self.autoscroll_direction = direction;
-        self.autoscroll_generation = self.autoscroll_generation.wrapping_add(1);
-        let generation = self.autoscroll_generation;
+        self.drag.autoscroll_direction = direction;
+        self.drag.autoscroll_generation = self.drag.autoscroll_generation.wrapping_add(1);
+        let generation = self.drag.autoscroll_generation;
         let Some(direction) = direction else {
             return;
         };
@@ -603,7 +574,9 @@ impl MainWindow {
                     .await;
                 let keep = this
                     .update(cx, |this, cx| {
-                        if this.autoscroll_generation != generation || this.drag_source.is_none() {
+                        if this.drag.autoscroll_generation != generation
+                            || this.drag.source.is_none()
+                        {
                             return false;
                         }
                         let current = f32::from(this.scroll.offset().y);
@@ -612,15 +585,15 @@ impl MainWindow {
                         // dragging towards the bottom edge decreases it.
                         let next = (current - direction * 10.0).clamp(-max, 0.0);
                         if (next - current).abs() < 0.5 {
-                            this.autoscroll_direction = None;
+                            this.drag.autoscroll_direction = None;
                             return false;
                         }
                         this.scroll.set_offset(point(px(0.0), px(next)));
                         let len = this.app.read(cx).watchlist.len();
                         let layout = MainLayout::for_compact(this.app.read(cx).settings.compact);
-                        let gap = this.drag_gap_at(this.drag_position, len, layout);
-                        if this.drag_gap != gap {
-                            this.drag_gap = gap;
+                        let gap = this.drag_gap_at(this.drag.position, len, layout);
+                        if this.drag.gap != gap {
+                            this.drag.gap = gap;
                         }
                         cx.notify();
                         true
@@ -635,21 +608,21 @@ impl MainWindow {
     }
 
     fn stop_autoscroll(&mut self) {
-        self.autoscroll_direction = None;
-        self.autoscroll_generation = self.autoscroll_generation.wrapping_add(1);
+        self.drag.autoscroll_direction = None;
+        self.drag.autoscroll_generation = self.drag.autoscroll_generation.wrapping_add(1);
     }
 
     fn finish_drag(&mut self, dragged: &WatchDrag, row_index: usize, cx: &mut Context<Self>) {
         self.stop_autoscroll();
-        let was_active = self.drag_source.take().is_some();
-        let gap = self.drag_gap.take();
+        let was_active = self.drag.source.take().is_some();
+        let gap = self.drag.gap.take();
         if !was_active {
-            self.drag_order.clear();
+            self.drag.order.clear();
             cx.notify();
             return;
         }
         let gap = gap.unwrap_or(row_index);
-        let old_order = std::mem::take(&mut self.drag_order);
+        let old_order = std::mem::take(&mut self.drag.order);
         let changed = self.app.update(cx, |app, cx| {
             app.drag_active = false;
             app.move_symbol_to_gap(&dragged.symbol, gap, cx)
@@ -665,9 +638,9 @@ impl MainWindow {
         if self.app.read(cx).drag_active {
             self.app.update(cx, |app, _| app.drag_active = false);
         }
-        let had_source = self.drag_source.take().is_some();
-        if self.drag_gap.take().is_some() || !self.drag_order.is_empty() || had_source {
-            self.drag_order.clear();
+        let had_source = self.drag.source.take().is_some();
+        if self.drag.gap.take().is_some() || !self.drag.order.is_empty() || had_source {
+            self.drag.order.clear();
             cx.notify();
         }
     }
@@ -692,28 +665,28 @@ impl MainWindow {
             .collect();
 
         let step = MainLayout::for_compact(self.app.read(cx).settings.compact).row_step();
-        self.slide.clear();
+        self.drag.slide.clear();
         for (new_index, symbol) in new_order.iter().enumerate() {
             let Some(old_index) = old_positions.get(symbol).copied() else {
                 continue;
             };
             let offset = (old_index as f32 - new_index as f32) * step;
             if offset.abs() > 0.5 {
-                self.slide.insert(symbol.clone(), offset);
+                self.drag.slide.insert(symbol.clone(), offset);
             }
         }
-        self.slide_generation = self.slide_generation.wrapping_add(1);
+        self.drag.slide_generation = self.drag.slide_generation.wrapping_add(1);
 
         // Drop the offsets once the rows have settled, so ordinary renders do
         // not keep wrapping every row in an animation element.
-        let generation = self.slide_generation;
+        let generation = self.drag.slide_generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(220))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.slide_generation == generation {
-                    this.slide.clear();
+                if this.drag.slide_generation == generation {
+                    this.drag.slide.clear();
                     cx.notify();
                 }
             });
@@ -775,7 +748,7 @@ impl MainWindow {
             )
             .children(children);
 
-        if let Some(gap) = self.drag_gap {
+        if let Some(gap) = self.drag.gap {
             // A thin accent line sits exactly on the gap boundary, in content
             // coordinates, so it scrolls with the rows and never shifts layout.
             let step = layout.row_step();
@@ -1310,11 +1283,7 @@ pub fn open(
     let bounds = requested_bounds.unwrap_or(bounds);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("盘伴 PanBan".into()),
-            appears_transparent: true,
-            traffic_light_position: None,
-        }),
+        titlebar: Some(crate::window_shell::titlebar("盘伴 PanBan")),
         kind: WindowKind::Normal,
         focus,
         show: true,

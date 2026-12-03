@@ -1,11 +1,13 @@
 pub mod app;
 pub mod charts;
 pub mod detail_window;
+pub mod drag;
 pub mod format;
 pub mod main_window;
 pub mod metrics;
 pub mod settings_window;
 pub mod theme;
+pub mod window_shell;
 
 use gpui_kit::App;
 

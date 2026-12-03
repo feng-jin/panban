@@ -12,11 +12,9 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::DataSource;
-use panban_platform::NativeWindow;
 
 use crate::app::{PanBanApp, REFRESH_CHOICES};
 use crate::theme;
-use panban_storage::{MAX_OPACITY, MIN_OPACITY};
 
 const WIDTH: f32 = 340.0;
 const HEIGHT: f32 = 764.0;
@@ -36,10 +34,11 @@ impl SettingsWindow {
             let state = app.read(cx);
             (state.settings.opacity, state.detail_opacity)
         };
+        let (min_opacity, max_opacity) = PanBanApp::opacity_bounds();
         let opacity = cx.new(|_| {
             SliderState::new()
-                .min(MIN_OPACITY)
-                .max(MAX_OPACITY)
+                .min(min_opacity)
+                .max(max_opacity)
                 .step(0.01)
                 .default_value(opacity_value)
         });
@@ -60,8 +59,8 @@ impl SettingsWindow {
 
         let detail_opacity = cx.new(|_| {
             SliderState::new()
-                .min(MIN_OPACITY)
-                .max(MAX_OPACITY)
+                .min(min_opacity)
+                .max(max_opacity)
                 .step(0.01)
                 .default_value(detail_opacity_value)
         });
@@ -94,17 +93,7 @@ impl SettingsWindow {
             window.remove_window();
         });
 
-        match NativeWindow::new(&*window) {
-            Ok(native) => {
-                if let Err(error) = native.make_frameless() {
-                    tracing::warn!(%error, "failed to hide the settings window chrome");
-                }
-                if let Err(error) = native.set_corner_radius(f64::from(theme::RADIUS_PANEL)) {
-                    tracing::warn!(%error, "failed to round the settings window");
-                }
-            }
-            Err(error) => tracing::warn!(%error, "failed to adopt the settings window"),
-        }
+        crate::window_shell::adopt(window, theme::RADIUS_PANEL, "settings");
 
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
@@ -534,11 +523,7 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
     let bounds = Bounds::centered(None, window_size, cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("盘伴 设置".into()),
-            appears_transparent: true,
-            traffic_light_position: None,
-        }),
+        titlebar: Some(crate::window_shell::titlebar("盘伴 设置")),
         kind: WindowKind::Normal,
         focus: true,
         show: true,

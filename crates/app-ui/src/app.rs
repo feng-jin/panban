@@ -717,6 +717,11 @@ impl PanBanApp {
         .detach();
     }
 
+    /// Legible opacity range, so a view never needs the storage crate for it.
+    pub fn opacity_bounds() -> (f32, f32) {
+        (MIN_OPACITY, MAX_OPACITY)
+    }
+
     /// Whether this build can replace itself in place. The settings window
     /// asks before offering an install button it cannot honour.
     pub fn can_self_update() -> bool {

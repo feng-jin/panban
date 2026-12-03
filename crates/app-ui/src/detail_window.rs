@@ -60,27 +60,15 @@ impl DetailWindow {
             let app = app.read(cx);
             (app.detail_opacity, app.settings.always_on_top)
         };
-        let native = match NativeWindow::new(&*window) {
-            Ok(native) => {
-                if let Err(error) = native.make_frameless() {
-                    tracing::warn!(%error, "failed to hide the detail window chrome");
-                }
-                if let Err(error) = native.set_corner_radius(f64::from(theme::RADIUS_PANEL)) {
-                    tracing::warn!(%error, "failed to round the detail window");
-                }
-                if let Err(error) = native.set_opacity(opacity) {
-                    tracing::warn!(%error, "failed to set detail window opacity");
-                }
-                if let Err(error) = native.set_always_on_top(topmost) {
-                    tracing::warn!(%error, "failed to set detail window topmost");
-                }
-                Some(native)
+        let native = crate::window_shell::adopt(window, theme::RADIUS_PANEL, "detail");
+        if let Some(native) = &native {
+            if let Err(error) = native.set_opacity(opacity) {
+                tracing::warn!(%error, "failed to set detail window opacity");
             }
-            Err(error) => {
-                tracing::warn!(%error, "failed to adopt the detail window");
-                None
+            if let Err(error) = native.set_always_on_top(topmost) {
+                tracing::warn!(%error, "failed to set detail window topmost");
             }
-        };
+        }
         let observe = cx.observe(&app, |this, app, cx| {
             let symbol = app.read(cx).detail.symbol.clone();
             if symbol != this.symbol_seen {
@@ -902,11 +890,7 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
     };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("盘伴 个股".into()),
-            appears_transparent: true,
-            traffic_light_position: None,
-        }),
+        titlebar: Some(crate::window_shell::titlebar("盘伴 个股")),
         kind: WindowKind::Normal,
         focus: true,
         show: true,
