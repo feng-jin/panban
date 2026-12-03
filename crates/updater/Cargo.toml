@@ -12,7 +12,7 @@ serde = { workspace = true }
 serde_json.workspace = true
 thiserror.workspace = true
 ed25519-dalek = { version = "3" }
-sha2 = "0.10"
+sha2 = "0.11"
 base64 = "0.22"
 hex = "0.4"
 # Same TLS stack as the quote providers: native-tls (Security.framework /
