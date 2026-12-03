@@ -162,7 +162,7 @@ jobs:
         # Supply-chain metadata is a bonus, not a gate: a provenance outage must
         # not block a release whose signature chain is already verified.
         continue-on-error: true
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: release-assets/*
 
