@@ -131,11 +131,21 @@ impl DetailWindow {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
-                            this.title_drag = true;
-                            if let Ok(native) = NativeWindow::new(&*window) {
-                                let _ = native.begin_drag();
+                            // macOS has a native window drag; the manual path is
+                            // only needed where GPUI has no implementation.
+                            #[cfg(target_os = "macos")]
+                            {
+                                let _ = (this, cx);
+                                window.start_window_move();
                             }
-                            cx.notify();
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                this.title_drag = true;
+                                if let Ok(native) = NativeWindow::new(&*window) {
+                                    let _ = native.begin_drag();
+                                }
+                                cx.notify();
+                            }
                         }),
                     )
                     .child(

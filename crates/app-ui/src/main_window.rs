@@ -133,13 +133,21 @@ impl MainWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.title_drag = true;
-                    if let Ok(native) = NativeWindow::new(&*window)
-                        && let Err(error) = native.begin_drag()
+                    #[cfg(target_os = "macos")]
                     {
-                        tracing::warn!(%error, "failed to start window drag");
+                        let _ = (this, cx);
+                        window.start_window_move();
                     }
-                    cx.notify();
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        this.title_drag = true;
+                        if let Ok(native) = NativeWindow::new(&*window)
+                            && let Err(error) = native.begin_drag()
+                        {
+                            tracing::warn!(%error, "failed to start window drag");
+                        }
+                        cx.notify();
+                    }
                 }),
             )
             .child(div().size(px(6.0)).rounded_full().bg(rgba(if passthrough {
