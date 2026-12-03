@@ -119,11 +119,21 @@ impl Symbol {
     }
 
     /// Parses `1.600519` (Eastmoney `secid`) or a bare six-digit code.
+    ///
+    /// Beijing shares the `0.` prefix with Shenzhen, so the code range decides
+    /// between them; trusting the prefix would relabel `0.920799` as 深A.
     pub fn parse(value: &str) -> Option<Self> {
         let value = value.trim();
         if let Some((prefix, code)) = value.split_once('.') {
             let prefix: u8 = prefix.parse().ok()?;
-            let market = Market::from_secid_prefix(prefix)?;
+            if prefix > 1 {
+                return None;
+            }
+            let market = Market::infer_from_code(code).unwrap_or(if prefix == 1 {
+                Market::Shanghai
+            } else {
+                Market::Shenzhen
+            });
             return Some(Self::new(code.to_owned(), market));
         }
         Some(Self::new(value.to_owned(), Market::infer_from_code(value)?))
@@ -266,6 +276,12 @@ mod tests {
 
         let beijing = Symbol::new("920799", Market::Beijing);
         assert_eq!(beijing.secid(), "0.920799");
+        // The shared `0.` prefix must not turn a Beijing code into 深A.
+        assert_eq!(Symbol::parse("0.920799"), Some(beijing));
+        assert_eq!(
+            Symbol::parse("0.300750").map(|symbol| symbol.market),
+            Some(Market::Shenzhen)
+        );
     }
 
     #[test]

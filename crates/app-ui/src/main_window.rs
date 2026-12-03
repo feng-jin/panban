@@ -252,6 +252,12 @@ impl MainWindow {
     ) -> impl IntoElement {
         let app = self.app.clone();
         let is_mock = self.app.read(cx).is_mock();
+        // Windows drags through `WindowControlArea::Drag` (the OS answers
+        // HTCAPTION and moves the window before GPUI sees the click), while
+        // macOS uses `start_window_move` below. Registering the native region
+        // only when the window is unlocked is therefore the only way the drag
+        // lock can hold on Windows without a second geometry API.
+        let locked = self.app.read(cx).settings.locked;
         let drag_area = div()
             .id("titlebar-drag")
             .flex_1()
@@ -259,12 +265,12 @@ impl MainWindow {
             .flex()
             .items_center()
             .gap(px((layout.header * 0.06).max(1.0)))
-            .window_control_area(WindowControlArea::Drag)
+            .when(!locked, |this| {
+                this.window_control_area(WindowControlArea::Drag)
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    // Drag lock: the whole point is that a stray drag cannot
-                    // move the widget.
                     if this.app.read(cx).settings.locked {
                         return;
                     }
@@ -934,10 +940,10 @@ impl MainWindow {
         let status = app.feed_status();
         let count = app.watchlist.len();
         let color = match status {
-            FeedStatus::Live => theme::DOWN,
+            FeedStatus::Live => theme::SUCCESS,
             FeedStatus::Closed => theme::TEXT_FAINT,
             FeedStatus::Delayed => theme::WARN,
-            FeedStatus::Stale | FeedStatus::Offline => theme::UP,
+            FeedStatus::Stale | FeedStatus::Offline => theme::DANGER,
         };
         let label = status.label().to_string();
         let updated = app.last_update_label.clone();

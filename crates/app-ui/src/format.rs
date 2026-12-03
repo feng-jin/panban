@@ -20,18 +20,6 @@ pub fn percent(value: f64) -> String {
     }
 }
 
-/// Change amount with an explicit sign.
-pub fn change(value: f64) -> String {
-    if !value.is_finite() {
-        return "--".to_string();
-    }
-    if value > 0.0 {
-        format!("+{value:.2}")
-    } else {
-        format!("{value:.2}")
-    }
-}
-
 /// Volume is stored in lots (手); large numbers read better in 万手/亿手.
 pub fn volume(lots: f64) -> String {
     if !lots.is_finite() || lots <= 0.0 {
@@ -109,12 +97,11 @@ mod tests {
     }
 
     #[test]
-    fn percentages_and_changes_carry_a_sign() {
+    fn percentages_carry_a_sign() {
         assert_eq!(percent(2.31), "+2.31%");
         assert_eq!(percent(-0.82), "-0.82%");
         assert_eq!(percent(0.0), "0.00%");
-        assert_eq!(change(0.72), "+0.72");
-        assert_eq!(change(-1.2), "-1.20");
+        assert_eq!(percent(f64::NAN), "--");
     }
 
     #[test]

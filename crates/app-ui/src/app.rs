@@ -184,9 +184,6 @@ pub enum UpdateStatus {
     Downloading {
         version: String,
     },
-    Ready {
-        version: String,
-    },
     Installed {
         version: String,
     },
@@ -881,16 +878,6 @@ impl PanBanApp {
         cx.notify();
     }
 
-    pub fn frame_summary(&self) -> String {
-        match self.last_frame {
-            Some(frame) => format!(
-                "{} × {} · {}, {}",
-                frame.width, frame.height, frame.x, frame.y
-            ),
-            None => "不可用".to_string(),
-        }
-    }
-
     /// Hides the floating window (the menu-bar entry brings it back).
     pub fn hide_main_window(&mut self) {
         if let Some(native) = &self.main_window
@@ -1429,15 +1416,6 @@ impl PanBanApp {
             }
         })
         .detach();
-    }
-
-    /// Colour for a price change, following the A-share convention.
-    pub fn provider_label(&self) -> &'static str {
-        if self.mock_mode {
-            "模拟数据"
-        } else {
-            self.data_source.label()
-        }
     }
 
     pub fn is_mock(&self) -> bool {

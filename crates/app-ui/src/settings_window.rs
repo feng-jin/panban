@@ -224,9 +224,6 @@ impl Render for SettingsWindow {
             crate::app::UpdateStatus::Downloading { version } => {
                 (format!("正在下载 {version}…"), theme::TEXT_MUTED)
             }
-            crate::app::UpdateStatus::Ready { version } => {
-                (format!("{version} 已就绪"), theme::ACCENT)
-            }
             crate::app::UpdateStatus::Installed { version } => {
                 (format!("{version} 已安装，重启生效"), theme::ACCENT)
             }

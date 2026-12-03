@@ -112,7 +112,14 @@ impl Store {
     }
 
     pub fn open_default() -> Result<Self, StorageError> {
-        Self::open(Self::default_path()?)
+        let mut store = Self::open(Self::default_path()?)?;
+        // Cached series for symbols the user stopped watching would otherwise
+        // stay in the file for the lifetime of the install.
+        let cutoff = now_ms() - 30 * 24 * 60 * 60 * 1000;
+        if let Err(error) = store.prune_caches(cutoff) {
+            tracing::warn!(%error, "failed to prune the quote caches");
+        }
+        Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self, StorageError> {
@@ -452,6 +459,13 @@ impl Store {
         )?;
         Ok(intraday + kline)
     }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn market_key(market: Market) -> &'static str {
