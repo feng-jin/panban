@@ -190,12 +190,22 @@ exists.
 ```text
 apps/desktop        binary: logging, GPUI bootstrap, provider selection
 crates/platform     minimal native layer (AppKit, Win32): topmost, opacity,
-                    click-through, tray and global hotkey; no GPUI, and core
-                    code never reaches into AppKit/Win32 directly
-crates/app-ui       GPUI views, chart drawing, design tokens
-crates/app-core     state, feed health, trading clock, MarketData contract
-crates/eastmoney    Eastmoney HTTP provider (implements MarketData)
+                    click-through, tray, global hotkey and the single-instance
+                    guard; no GPUI, and no view reaches into AppKit/Win32
+crates/app-ui       GPUI views only: windows, chart drawing, design tokens,
+                    drag state; depends on state, not on SQLite or HTTP
+crates/app-state    application state: watchlist, quotes, feed health, settings,
+                    persistence, update flow; queues UiRequest for the views
+crates/app-core     models, feed health rules, trading clock, MarketData contract
+crates/http         shared throttled HTTP client (runtime, retry, TLS)
+crates/eastmoney    Eastmoney provider (implements MarketData)
+crates/sina         Sina provider (implements MarketData)
 crates/watchlist    Symbol/market rules and the watchlist
 crates/chart-data   chart models, sanitising, viewport maths
 crates/storage      SQLite migrations, watchlist/settings/window/cache
+crates/updater      manifest, signature and the platform installer
 ```
+
+Dependencies point in one direction: views depend on state, state depends on
+storage/providers/platform, and `app-core` depends on no transport. That is what
+keeps "the UI never performs I/O" true rather than aspirational.

@@ -33,6 +33,11 @@ pub enum StorageError {
 pub const MIN_OPACITY: f32 = 0.5;
 pub const MAX_OPACITY: f32 = 1.0;
 
+/// Sane bounds for a remembered window width; the view applies the profile's
+/// own minimum and preset on top.
+const MIN_WINDOW_WIDTH: f32 = 100.0;
+const MAX_WINDOW_WIDTH: f32 = 4000.0;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredSettings {
     pub always_on_top: bool,
@@ -46,6 +51,10 @@ pub struct StoredSettings {
     pub locked: bool,
     /// Quote refresh cadence in seconds.
     pub refresh_secs: u64,
+    /// Width the user last used in each density profile, so toggling density
+    /// does not throw their custom width away.
+    pub compact_width: f32,
+    pub standard_width: f32,
     /// Registered to start when the user logs in.
     pub launch_at_login: bool,
     /// `eastmoney` or `sina`; unknown values fall back to the default.
@@ -62,6 +71,8 @@ impl Default for StoredSettings {
             compact: true,
             locked: false,
             refresh_secs: 3,
+            compact_width: 150.0,
+            standard_width: 248.0,
             launch_at_login: false,
             data_source: "sina".to_string(),
         }
@@ -277,6 +288,16 @@ impl Store {
                         settings.refresh_secs = secs.clamp(1, 60);
                     }
                 }
+                "compact_width" => {
+                    if let Ok(width) = value.parse::<f32>() {
+                        settings.compact_width = width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+                    }
+                }
+                "standard_width" => {
+                    if let Ok(width) = value.parse::<f32>() {
+                        settings.standard_width = width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+                    }
+                }
                 "launch_at_login" => settings.launch_at_login = value == "true",
                 "data_source" if !value.trim().is_empty() => settings.data_source = value,
                 other => tracing::debug!(key = other, "ignoring unknown setting"),
@@ -305,6 +326,24 @@ impl Store {
             ("compact", settings.compact.to_string()),
             ("locked", settings.locked.to_string()),
             ("refresh_secs", settings.refresh_secs.to_string()),
+            (
+                "compact_width",
+                format!(
+                    "{:.0}",
+                    settings
+                        .compact_width
+                        .clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH)
+                ),
+            ),
+            (
+                "standard_width",
+                format!(
+                    "{:.0}",
+                    settings
+                        .standard_width
+                        .clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH)
+                ),
+            ),
             ("launch_at_login", settings.launch_at_login.to_string()),
             ("data_source", settings.data_source.clone()),
         ] {
@@ -562,6 +601,8 @@ mod tests {
                 compact: false,
                 locked: true,
                 refresh_secs: 10,
+                compact_width: 152.0,
+                standard_width: 260.0,
                 launch_at_login: true,
                 data_source: "sina".into(),
             })
@@ -575,6 +616,8 @@ mod tests {
         assert!(!loaded.compact);
         assert!(loaded.locked);
         assert_eq!(loaded.refresh_secs, 10);
+        assert!((loaded.compact_width - 152.0).abs() < 0.5);
+        assert!((loaded.standard_width - 260.0).abs() < 0.5);
         assert!(loaded.launch_at_login);
 
         // Out-of-range values in the file must not reach the window.

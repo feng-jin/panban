@@ -74,6 +74,15 @@ pub fn install(cx: &mut App) {
     let _ = MONO_FAMILY.set(Theme::global(cx).mono_font_family.clone());
 }
 
+/// Colour for a price change, following the A-share convention.
+pub fn change_color(direction: panban_core::Direction) -> u32 {
+    match direction {
+        panban_core::Direction::Up => UP,
+        panban_core::Direction::Down => DOWN,
+        panban_core::Direction::Flat => TEXT_MUTED,
+    }
+}
+
 /// Text in PanBan's primary tone.
 pub fn text(size: f32) -> Div {
     div().text_size(px(size)).text_color(rgba(TEXT))

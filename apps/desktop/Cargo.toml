@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit.workspace = true
 panban-ui.workspace = true
+panban-state.workspace = true
 panban-core.workspace = true
 panban-eastmoney.workspace = true
 panban-sina.workspace = true

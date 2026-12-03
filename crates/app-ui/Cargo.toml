@@ -10,11 +10,10 @@ description = "GPUI views for PanBan's floating watchlist and detail windows."
 [dependencies]
 gpui-kit.workspace = true
 panban-platform.workspace = true
+panban-state.workspace = true
 panban-core.workspace = true
 panban-chart.workspace = true
 panban-watchlist.workspace = true
-panban-storage.workspace = true
-panban-updater.workspace = true
 chrono.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

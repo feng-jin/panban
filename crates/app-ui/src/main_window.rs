@@ -12,11 +12,11 @@ use panban_watchlist::{Board, Symbol};
 
 use std::collections::HashMap;
 
-use crate::app::PanBanApp;
 use crate::drag::DragState;
 use crate::format;
 use crate::metrics::MainLayout;
 use crate::theme;
+use panban_state::{PanBanApp, UiRequest};
 
 const REORDER_ANIMATION: Duration = Duration::from_millis(180);
 
@@ -55,7 +55,7 @@ struct DragPreview {
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let color = PanBanApp::change_color(self.direction);
+        let color = theme::change_color(self.direction);
         let font = self.font_size;
         let secondary = (font * 0.73).clamp(7.5, 11.0);
         div()
@@ -164,6 +164,12 @@ impl MainWindow {
                 this.drag_cancel_seen = cancel;
                 this.cancel_drag(cx);
             }
+            // The state cannot open a window, so it queues requests; a hidden
+            // window does not render, hence the deferred drain as well.
+            let entity = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = entity.update(cx, |this, cx| this.drain_ui_requests(cx));
+            });
             cx.notify();
         });
         Self {
@@ -326,7 +332,7 @@ impl MainWindow {
         row: Row,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let color = PanBanApp::change_color(row.direction);
+        let color = theme::change_color(row.direction);
         let selected = self.app.read(cx).detail.symbol.as_ref() == Some(&row.symbol);
         let symbol = row.symbol.clone();
         // A stable id follows the stock across reorders, so hover/click state
@@ -1134,14 +1140,130 @@ impl MainWindow {
     }
 }
 
+/// Height that hugs the current content for the active density profile.
+/// The window is always two rows tall; more stocks scroll inside the list.
+fn desired_height(app: &PanBanApp) -> u32 {
+    MainLayout::for_compact(app.settings.compact).window_height()
+}
+
+impl MainWindow {
+    /// Performs the window-level actions the state queued for it.
+    fn drain_ui_requests(&mut self, cx: &mut Context<Self>) {
+        while let Some(request) = self.app.update(cx, |app, _| app.take_ui_request()) {
+            match request {
+                UiRequest::RecreateMainWindow => self.recreate_main_window(cx),
+                UiRequest::OpenSettings => {
+                    let app = self.app.clone();
+                    cx.defer(move |cx| {
+                        if let Err(error) = crate::settings_window::show(app, cx) {
+                            tracing::warn!(%error, "failed to open settings window");
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Rebuilds the floating window for a density change.
+    ///
+    /// GPUI has no programmatic move or resize to a different layout profile, so
+    /// the window is recreated at right-edge-anchored bounds that are clamped to
+    /// the display containing it. The width comes from the profile the user is
+    /// switching to, so their custom width survives a round trip.
+    fn recreate_main_window(&mut self, cx: &mut Context<Self>) {
+        let app = self.app.clone();
+        let (compact, width, hidden, handle) = {
+            let state = app.read(cx);
+            (
+                state.settings.compact,
+                state.remembered_width(),
+                state.is_hidden(),
+                state.main_window_handle(),
+            )
+        };
+        let Some(handle) = handle else {
+            return;
+        };
+        let Ok(current) = handle.update(cx, |_, window, _| window.bounds()) else {
+            return;
+        };
+        let layout = MainLayout::for_compact(compact);
+        let width = width.clamp(layout.min_width, layout.width.max(layout.min_width));
+        let new_size = size(px(width), px(layout.window_height() as f32));
+        let displays: Vec<Bounds<Pixels>> = cx
+            .displays()
+            .iter()
+            .map(|display| display.visible_bounds())
+            .collect();
+        let target = clamp_reopened_bounds(current, new_size, &displays);
+        cx.defer(move |cx| {
+            if let Err(error) = handle.update(cx, |_, window, _| window.remove_window()) {
+                tracing::warn!(%error, "failed to close the floating window for a density change");
+                return;
+            }
+            if let Err(error) = crate::main_window::open(app.clone(), Some(target), false, cx) {
+                tracing::warn!(
+                    %error,
+                    "failed to reopen the floating window after a density change"
+                );
+            } else if hidden {
+                app.update(cx, |app, _| app.hide_main_window());
+            }
+        });
+    }
+}
+
+/// Keeps the right edge anchored when the density profile changes, then
+/// clamps the proposed frame to the display containing the window. Reopening at
+/// these bounds is how the app avoids a second native geometry API.
+fn clamp_reopened_bounds(
+    current: Bounds<Pixels>,
+    new_size: Size<Pixels>,
+    displays: &[Bounds<Pixels>],
+) -> Bounds<Pixels> {
+    let center_x = f32::from(current.origin.x) + f32::from(current.size.width) * 0.5;
+    let center_y = f32::from(current.origin.y) + f32::from(current.size.height) * 0.5;
+    let display = displays
+        .iter()
+        .find(|display| {
+            center_x >= f32::from(display.origin.x)
+                && center_x <= f32::from(display.origin.x + display.size.width)
+                && center_y >= f32::from(display.origin.y)
+                && center_y <= f32::from(display.origin.y + display.size.height)
+        })
+        .or_else(|| displays.first());
+
+    let proposed_x = f32::from(current.origin.x + current.size.width) - f32::from(new_size.width);
+    let proposed_y = f32::from(current.origin.y);
+    let Some(display) = display else {
+        return Bounds::new(point(px(proposed_x), px(proposed_y)), new_size);
+    };
+
+    let margin = 28.0;
+    let min_x = f32::from(display.origin.x) + margin;
+    let max_x =
+        f32::from(display.origin.x + display.size.width) - f32::from(new_size.width) - margin;
+    let min_y = f32::from(display.origin.y) + margin;
+    let max_y =
+        f32::from(display.origin.y + display.size.height) - f32::from(new_size.height) - margin;
+    Bounds::new(
+        point(
+            px(proposed_x.clamp(min_x, max_x.max(min_x))),
+            px(proposed_y.clamp(min_y, max_y.max(min_y))),
+        ),
+        new_size,
+    )
+}
+
 fn fit_height(this: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>) {
-    let height = this.app.read(cx).desired_height();
+    let height = desired_height(this.app.read(cx));
     let width = window.bounds().size.width;
     window.resize(size(width, px(height as f32)));
 }
 
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drain_ui_requests(cx);
         let layout = MainLayout::for_compact(self.app.read(cx).settings.compact);
         let rows = Self::rows(self.app.read(cx));
         let passthrough = self.app.read(cx).settings.passthrough;
@@ -1239,14 +1361,14 @@ pub fn open(
     cx: &mut App,
 ) -> anyhow::Result<()> {
     let layout = MainLayout::for_compact(app.read(cx).settings.compact);
-    let window_size = size(px(layout.width), px(app.read(cx).desired_height() as f32));
+    let window_size = size(px(layout.width), px(desired_height(app.read(cx)) as f32));
     let displays: Vec<Bounds<Pixels>> = cx
         .displays()
         .iter()
         .map(|display| display.visible_bounds())
         .collect();
     let stored = app.read(cx).stored_main_window.filter(|window| {
-        crate::app::frame_is_reachable(
+        panban_state::frame_is_reachable(
             window,
             &displays,
             layout.min_width as u32,
@@ -1263,7 +1385,7 @@ pub fn open(
     let bounds = match stored {
         Some(window) => Bounds::new(
             point(px(window.x as f32), px(window.y as f32)),
-            size(px(saved_width), px(app.read(cx).desired_height() as f32)),
+            size(px(saved_width), px(desired_height(app.read(cx)) as f32)),
         ),
         None => match cx.primary_display() {
             Some(display) => {
@@ -1307,4 +1429,34 @@ pub fn open(
     })
     .map_err(|error| anyhow::anyhow!("open_window failed: {error}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_reopened_bounds;
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn density_toggle_keeps_the_right_edge_inside_the_display() {
+        let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let compact = Bounds::new(point(px(1742.0), px(58.0)), size(px(150.0), px(126.0)));
+        let standard = clamp_reopened_bounds(compact, size(px(248.0), px(162.0)), &[display]);
+        assert_eq!(f32::from(standard.origin.x), 1644.0);
+        assert_eq!(f32::from(standard.origin.y), 58.0);
+        let back = clamp_reopened_bounds(standard, size(px(150.0), px(126.0)), &[display]);
+        assert_eq!(f32::from(back.origin.x), 1742.0);
+    }
+
+    #[test]
+    fn a_window_at_the_screen_edge_is_pulled_back_inside() {
+        let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0)));
+        let current = Bounds::new(point(px(1400.0), px(10.0)), size(px(150.0), px(126.0)));
+        let moved = clamp_reopened_bounds(current, size(px(248.0), px(162.0)), &[display]);
+        let right = f32::from(moved.origin.x) + f32::from(moved.size.width);
+        assert!(
+            right <= 1440.0,
+            "the window stays on screen, right edge {right}"
+        );
+        assert!(f32::from(moved.origin.y) >= 28.0);
+    }
 }

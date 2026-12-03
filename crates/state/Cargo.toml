@@ -1,0 +1,18 @@
+[package]
+name = "panban-state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "PanBan's application state: watchlist, quotes, feed health, settings and persistence."
+
+[dependencies]
+gpui-kit.workspace = true
+panban-platform.workspace = true
+panban-core.workspace = true
+panban-chart.workspace = true
+panban-watchlist.workspace = true
+panban-storage.workspace = true
+panban-updater.workspace = true
+tracing.workspace = true

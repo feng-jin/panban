@@ -1,4 +1,3 @@
-pub mod app;
 pub mod charts;
 pub mod detail_window;
 pub mod drag;

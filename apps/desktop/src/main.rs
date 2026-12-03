@@ -45,7 +45,7 @@ fn main() {
         // active one at runtime. `PANBAN_MOCK=1` forces the deterministic mock
         // for UI work (the factory then returns None for every source).
         let force_mock = std::env::var("PANBAN_MOCK").is_ok_and(|value| value != "0");
-        let factory: panban_ui::app::ProviderFactory = Arc::new(move |source: DataSource| {
+        let factory: panban_state::ProviderFactory = Arc::new(move |source: DataSource| {
             if force_mock {
                 return None;
             }
@@ -74,7 +74,7 @@ fn main() {
             }
         };
         info!("building application state");
-        let app = cx.new(|cx| panban_ui::app::PanBanApp::new(factory, store, cx));
+        let app = cx.new(|cx| panban_state::PanBanApp::new(factory, store, cx));
         info!("opening the main window");
         match panban_ui::main_window::open(app, None, true, cx) {
             Ok(()) => info!("main window opened"),

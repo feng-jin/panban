@@ -1,10 +1,15 @@
-//! Shared application state for every window.
+//! PanBan's application state, independent of the view modules.
 //!
-//! One entity owns the watchlist, quotes, feed health and the detail-window
-//! selection. Views observe it; only this module talks to a `MarketData`
-//! provider. All provider calls are awaited on GPUI's foreground executor, so
-//! the UI never blocks on I/O.
+//! One entity owns the watchlist, quotes, feed health, settings, persistence and
+//! the update flow. `panban-ui` renders it; only this crate talks to a
+//! `MarketData` provider or to SQLite, so a view cannot grow its own I/O.
+//!
+//! GPUI appears here only as the entity/executor mechanism (`Context`,
+//! `cx.spawn`); nothing in this crate paints or opens a window. Requests that
+//! need a window (recreating the floating window after a density change,
+//! opening settings) are queued as [`UiRequest`] and drained by the view.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,15 +26,23 @@ use panban_storage::{MAX_OPACITY, MIN_OPACITY, Store, StoredSettings, StoredWind
 use panban_watchlist::{Symbol, WatchItem, Watchlist};
 use tracing::{debug, error, warn};
 
-use crate::metrics::MainLayout;
-use crate::theme;
-
 /// Default quote polling cadence while the window is visible.
 const DEFAULT_REFRESH_SECS: u64 = 3;
 /// Cadence the user can pick in settings.
 pub const REFRESH_CHOICES: [u64; 4] = [3, 5, 10, 30];
 /// A hidden widget polls at most this slowly, whatever the chosen cadence.
 const HIDDEN_REFRESH_SECS: u64 = 15;
+
+/// A window-level action the state cannot perform itself.
+///
+/// The view drains these after a notification; the state never opens windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiRequest {
+    /// The floating window's density profile changed; rebuild it.
+    RecreateMainWindow,
+    /// The tray asked for the settings panel.
+    OpenSettings,
+}
 
 /// Builds the transport for a data source. Kept as a closure so `app-core` never
 /// depends on a provider and the UI can swap sources at runtime.
@@ -75,6 +88,9 @@ pub struct AppSettings {
     pub locked: bool,
     /// Quote refresh cadence, in seconds.
     pub refresh_secs: u64,
+    /// Width the user last used in the compact and the standard profile.
+    pub compact_width: f32,
+    pub standard_width: f32,
     /// Start PanBan when the user logs in.
     pub launch_at_login: bool,
 }
@@ -88,6 +104,8 @@ impl Default for AppSettings {
             compact: true,
             locked: false,
             refresh_secs: DEFAULT_REFRESH_SECS,
+            compact_width: 150.0,
+            standard_width: 248.0,
             launch_at_login: false,
         }
     }
@@ -235,6 +253,9 @@ pub struct PanBanApp {
     pub stored_detail_window: Option<StoredWindow>,
     /// Whether the floating window is currently ordered out.
     hidden: bool,
+    /// Window-level actions for the view to perform. The state cannot open a
+    /// window itself, and the view is the only place GPUI allows it.
+    ui_requests: VecDeque<UiRequest>,
     store: Option<Store>,
     last_saved_frame: Option<Frame>,
     _hotkey: Option<HotkeyHandle>,
@@ -286,6 +307,8 @@ impl PanBanApp {
                 compact: stored.compact,
                 locked: stored.locked,
                 refresh_secs: stored.refresh_secs,
+                compact_width: stored.compact_width,
+                standard_width: stored.standard_width,
                 launch_at_login: stored.launch_at_login,
             })
             .unwrap_or_default();
@@ -397,6 +420,7 @@ impl PanBanApp {
             stored_main_window: None,
             stored_detail_window: None,
             hidden: false,
+            ui_requests: VecDeque::new(),
             store,
             last_saved_frame: None,
             _hotkey: hotkey,
@@ -499,6 +523,8 @@ impl PanBanApp {
             compact: self.settings.compact,
             locked: self.settings.locked,
             refresh_secs: self.settings.refresh_secs,
+            compact_width: self.settings.compact_width,
+            standard_width: self.settings.standard_width,
             launch_at_login: self.settings.launch_at_login,
             data_source: self.data_source.id().to_string(),
         };
@@ -578,16 +604,36 @@ impl PanBanApp {
         }
     }
 
+    /// Width the user last used in the active density profile. The view clamps
+    /// it to that profile's own range.
+    pub fn remembered_width(&self) -> f32 {
+        if self.settings.compact {
+            self.settings.compact_width
+        } else {
+            self.settings.standard_width
+        }
+    }
+
+    /// Drains one queued window action. The view calls this after a
+    /// notification and performs the request; the state never opens a window.
+    pub fn take_ui_request(&mut self) -> Option<UiRequest> {
+        self.ui_requests.pop_front()
+    }
+
+    /// Whether the floating window is currently ordered out.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// The floating window's GPUI handle, for the view that owns it.
+    pub fn main_window_handle(&self) -> Option<AnyWindowHandle> {
+        self.main_window_handle
+    }
+
     /// Records the latest GPUI window bounds. Persisted later by the quote tick
     /// so dragging does not write SQLite on every pointer move.
     pub fn record_frame(&mut self, bounds: Bounds<Pixels>) {
         self.last_frame = Some(Frame::from_bounds(bounds));
-    }
-
-    /// Height that hugs the current content for the active density profile.
-    /// The window is always two rows tall; more stocks scroll inside the list.
-    pub fn desired_height(&self) -> u32 {
-        MainLayout::for_compact(self.settings.compact).window_height()
     }
 
     /// Keeps exactly one valid selection: the current one, otherwise the first
@@ -796,48 +842,27 @@ impl PanBanApp {
         self.persist_settings();
     }
 
-    /// Switches between the compact and standard floating-window profiles and
-    /// resizes the live window to the matching logical size.
+    /// Switches between the compact and standard floating-window profiles.
+    ///
+    /// GPUI cannot resize a window's layout profile in place, so the view
+    /// rebuilds the window; the state only records the request.
     pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
         if self.settings.compact == compact {
             return;
         }
+        // Remember the width the user had in the profile being left before the
+        // flag flips, so switching back restores it instead of the preset.
+        if let Some(frame) = self.last_frame {
+            let width = frame.width as f32;
+            if self.settings.compact {
+                self.settings.compact_width = width;
+            } else {
+                self.settings.standard_width = width;
+            }
+        }
         self.settings.compact = compact;
         self.persist_settings();
-
-        let layout = MainLayout::for_compact(compact);
-        let new_size = size(px(layout.width), px(layout.window_height() as f32));
-        let Some(handle) = self.main_window_handle else {
-            cx.notify();
-            return;
-        };
-        let Ok(current) = handle.update(cx, |_, window, _| window.bounds()) else {
-            cx.notify();
-            return;
-        };
-        let displays: Vec<Bounds<Pixels>> = cx
-            .displays()
-            .iter()
-            .map(|display| display.visible_bounds())
-            .collect();
-        let target = clamp_reopened_bounds(current, new_size, &displays);
-        let was_hidden = self.hidden;
-        // GPUI has no programmatic window move. Recreate the window at the
-        // right-edge-anchored bounds so switching density at the screen edge
-        // cannot leave the wider profile half off-screen. Defer it: creating a
-        // window updates PanBanApp, which is not allowed inside this update.
-        let app = cx.entity();
-        cx.defer(move |cx| {
-            if let Err(error) = handle.update(cx, |_, window, _| window.remove_window()) {
-                warn!(%error, "failed to close the floating window for a density change");
-                return;
-            }
-            if let Err(error) = crate::main_window::open(app.clone(), Some(target), false, cx) {
-                warn!(%error, "failed to reopen the floating window after a density change");
-            } else if was_hidden {
-                app.update(cx, |app, _| app.hide_main_window());
-            }
-        });
+        self.ui_requests.push_back(UiRequest::RecreateMainWindow);
         cx.notify();
     }
 
@@ -1358,14 +1383,8 @@ impl PanBanApp {
             }
             PlatformEvent::CheckForUpdates => self.check_updates(cx),
             PlatformEvent::OpenSettings => {
-                // `settings_window::show` re-enters this entity through
-                // `Entity::update`, so let the current update unwind first.
-                let app = cx.entity();
-                cx.defer(move |cx| {
-                    if let Err(error) = crate::settings_window::show(app, cx) {
-                        warn!(%error, "failed to open settings window");
-                    }
-                });
+                self.ui_requests.push_back(UiRequest::OpenSettings);
+                cx.notify();
             }
             PlatformEvent::Quit => cx.quit(),
         }
@@ -1454,14 +1473,6 @@ impl PanBanApp {
         self.request_quotes_now(cx);
         cx.notify();
     }
-
-    pub fn change_color(direction: panban_core::Direction) -> u32 {
-        match direction {
-            panban_core::Direction::Up => theme::UP,
-            panban_core::Direction::Down => theme::DOWN,
-            panban_core::Direction::Flat => theme::TEXT_MUTED,
-        }
-    }
 }
 
 /// Whether a persisted window frame still lands on a connected display.
@@ -1489,63 +1500,10 @@ pub fn frame_is_reachable(
     })
 }
 
-/// Keeps the right edge anchored when the density profile changes, then
-/// clamps the proposed frame to the display containing the window. Reopening at
-/// these bounds is how the app avoids a second native geometry API.
-fn clamp_reopened_bounds(
-    current: Bounds<Pixels>,
-    new_size: Size<Pixels>,
-    displays: &[Bounds<Pixels>],
-) -> Bounds<Pixels> {
-    let center_x = f32::from(current.origin.x) + f32::from(current.size.width) * 0.5;
-    let center_y = f32::from(current.origin.y) + f32::from(current.size.height) * 0.5;
-    let display = displays
-        .iter()
-        .find(|display| {
-            center_x >= f32::from(display.origin.x)
-                && center_x <= f32::from(display.origin.x + display.size.width)
-                && center_y >= f32::from(display.origin.y)
-                && center_y <= f32::from(display.origin.y + display.size.height)
-        })
-        .or_else(|| displays.first());
-
-    let proposed_x = f32::from(current.origin.x + current.size.width) - f32::from(new_size.width);
-    let proposed_y = f32::from(current.origin.y);
-    let Some(display) = display else {
-        return Bounds::new(point(px(proposed_x), px(proposed_y)), new_size);
-    };
-
-    let margin = 28.0;
-    let min_x = f32::from(display.origin.x) + margin;
-    let max_x =
-        f32::from(display.origin.x + display.size.width) - f32::from(new_size.width) - margin;
-    let min_y = f32::from(display.origin.y) + margin;
-    let max_y =
-        f32::from(display.origin.y + display.size.height) - f32::from(new_size.height) - margin;
-    Bounds::new(
-        point(
-            px(proposed_x.clamp(min_x, max_x.max(min_x))),
-            px(proposed_y.clamp(min_y, max_y.max(min_y))),
-        ),
-        new_size,
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Frame, clamp_reopened_bounds};
+    use super::Frame;
     use gpui_kit::{Bounds, point, px, size};
-
-    #[test]
-    fn density_toggle_keeps_the_right_edge_inside_the_display() {
-        let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
-        let compact = Bounds::new(point(px(1742.0), px(58.0)), size(px(150.0), px(126.0)));
-        let standard = clamp_reopened_bounds(compact, size(px(248.0), px(162.0)), &[display]);
-        assert_eq!(f32::from(standard.origin.x), 1644.0);
-        assert_eq!(f32::from(standard.origin.y), 58.0);
-        let back = clamp_reopened_bounds(standard, size(px(150.0), px(126.0)), &[display]);
-        assert_eq!(f32::from(back.origin.x), 1742.0);
-    }
 
     #[test]
     fn frame_rounds_gpui_bounds_to_logical_points() {

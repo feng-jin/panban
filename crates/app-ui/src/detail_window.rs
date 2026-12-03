@@ -12,10 +12,10 @@ use panban_chart::{PriceRange, Viewport};
 use panban_platform::{NativeWindow, WindowController};
 use panban_watchlist::Board;
 
-use crate::app::{DetailTab, Frame, PanBanApp};
 use crate::charts;
 use crate::format;
 use crate::theme;
+use panban_state::{DetailTab, Frame, PanBanApp};
 
 const WIDTH: f32 = 320.0;
 const HEIGHT: f32 = 282.0;
@@ -145,7 +145,7 @@ impl DetailWindow {
                 panban_core::Direction::Flat,
             ),
         };
-        let color = PanBanApp::change_color(direction);
+        let color = theme::change_color(direction);
 
         div()
             .h(px(50.0))
@@ -689,7 +689,7 @@ impl DetailWindow {
                 "--".to_string()
             }
         };
-        let pct_color = |change: f64| PanBanApp::change_color(panban_core::direction_for(change));
+        let pct_color = |change: f64| theme::change_color(panban_core::direction_for(change));
 
         let (first, second) = match tab {
             DetailTab::Intraday => {
@@ -876,7 +876,7 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
         .map(|display| display.visible_bounds())
         .collect();
     let stored = app.read(cx).stored_detail_window.filter(|window| {
-        crate::app::frame_is_reachable(window, &displays, MIN_WIDTH as u32, MIN_HEIGHT as u32)
+        panban_state::frame_is_reachable(window, &displays, MIN_WIDTH as u32, MIN_HEIGHT as u32)
     });
     let bounds = match stored {
         Some(window) => Bounds::new(

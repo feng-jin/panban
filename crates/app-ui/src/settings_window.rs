@@ -13,8 +13,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::DataSource;
 
-use crate::app::{PanBanApp, REFRESH_CHOICES};
 use crate::theme;
+use panban_state::{PanBanApp, REFRESH_CHOICES};
 
 const WIDTH: f32 = 340.0;
 const HEIGHT: f32 = 764.0;
@@ -193,16 +193,16 @@ impl Render for SettingsWindow {
 
         let install_supported = PanBanApp::can_self_update();
         let update_action = match &app.update {
-            crate::app::UpdateStatus::Available { .. } if install_supported => "下载并更新",
-            crate::app::UpdateStatus::Installed { .. } if install_supported => "重启以更新",
-            crate::app::UpdateStatus::Downloading { .. } => "下载中…",
+            panban_state::UpdateStatus::Available { .. } if install_supported => "下载并更新",
+            panban_state::UpdateStatus::Installed { .. } if install_supported => "重启以更新",
+            panban_state::UpdateStatus::Downloading { .. } => "下载中…",
             _ => "检查更新",
         };
         let (update_text, update_color) = match &app.update {
-            crate::app::UpdateStatus::Idle => (String::new(), theme::TEXT_FAINT),
-            crate::app::UpdateStatus::Checking => ("检查中…".to_string(), theme::TEXT_MUTED),
-            crate::app::UpdateStatus::UpToDate => ("已是最新".to_string(), theme::TEXT_MUTED),
-            crate::app::UpdateStatus::Available { version, .. } => {
+            panban_state::UpdateStatus::Idle => (String::new(), theme::TEXT_FAINT),
+            panban_state::UpdateStatus::Checking => ("检查中…".to_string(), theme::TEXT_MUTED),
+            panban_state::UpdateStatus::UpToDate => ("已是最新".to_string(), theme::TEXT_MUTED),
+            panban_state::UpdateStatus::Available { version, .. } => {
                 let text = if install_supported {
                     format!("{version} 可用")
                 } else {
@@ -210,13 +210,13 @@ impl Render for SettingsWindow {
                 };
                 (text, theme::ACCENT)
             }
-            crate::app::UpdateStatus::Downloading { version } => {
+            panban_state::UpdateStatus::Downloading { version } => {
                 (format!("正在下载 {version}…"), theme::TEXT_MUTED)
             }
-            crate::app::UpdateStatus::Installed { version } => {
+            panban_state::UpdateStatus::Installed { version } => {
                 (format!("{version} 已安装，重启生效"), theme::ACCENT)
             }
-            crate::app::UpdateStatus::Failed(error) => (error.clone(), theme::WARN),
+            panban_state::UpdateStatus::Failed(error) => (error.clone(), theme::WARN),
         };
 
         let source_chips: Vec<AnyElement> = DataSource::ALL
@@ -490,12 +490,12 @@ impl Render for SettingsWindow {
                                     .small()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.app.update(cx, |app, cx| match &app.update {
-                                            crate::app::UpdateStatus::Available { .. }
+                                            panban_state::UpdateStatus::Available { .. }
                                                 if PanBanApp::can_self_update() =>
                                             {
                                                 app.download_and_apply(cx)
                                             }
-                                            crate::app::UpdateStatus::Installed { .. } => {
+                                            panban_state::UpdateStatus::Installed { .. } => {
                                                 app.relaunch_after_update(cx)
                                             }
                                             _ => app.check_updates(cx),

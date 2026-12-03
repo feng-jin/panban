@@ -6,6 +6,7 @@ members = [
     "crates/app-ui",
     "crates/chart-data",
     "crates/http",
+    "crates/state",
     "crates/eastmoney",
     "crates/sina",
     "crates/updater",
@@ -37,6 +38,7 @@ panban-chart = { path = "crates/chart-data" }
 panban-storage = { path = "crates/storage" }
 panban-eastmoney = { path = "crates/eastmoney" }
 panban-http = { path = "crates/http" }
+panban-state = { path = "crates/state" }
 panban-sina = { path = "crates/sina" }
 panban-updater = { path = "crates/updater" }
 serde_json = "1.0"
