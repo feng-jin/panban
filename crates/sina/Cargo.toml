@@ -11,11 +11,7 @@ description = "Sina Finance public quote provider for PanBan."
 panban-core.workspace = true
 panban-chart.workspace = true
 panban-watchlist.workspace = true
-# reqwest 0.13's `default-tls` is rustls+aws-lc, which needs a C toolchain and
-# cannot be cross-checked for Windows from macOS. native-tls maps to
-# Security.framework / Schannel and links no bundled TLS.
-reqwest = { version = "0.13", default-features = false, features = ["json", "query", "charset", "http2", "system-proxy", "native-tls"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+panban-http.workspace = true
 encoding_rs = "0.8"
 serde_json.workspace = true
 thiserror.workspace = true

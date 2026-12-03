@@ -1,0 +1,22 @@
+[package]
+name = "panban-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shared throttled HTTP client for PanBan's market-data providers."
+
+[dependencies]
+reqwest = { version = "0.13", default-features = false, features = [
+    "json",
+    "query",
+    "charset",
+    "http2",
+    "system-proxy",
+    "native-tls",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
