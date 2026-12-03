@@ -662,6 +662,27 @@ impl PanBanApp {
         cx.notify();
     }
 
+    /// Moves a stock one slot up or down and persists the new order.
+    pub fn move_symbol(&mut self, symbol: &Symbol, delta: isize, cx: &mut Context<Self>) {
+        let Some(from) = self
+            .watchlist
+            .items()
+            .iter()
+            .position(|item| &item.symbol == symbol)
+        else {
+            return;
+        };
+        let to = from as isize + delta;
+        if to < 0 || to >= self.watchlist.len() as isize {
+            return;
+        }
+        if self.watchlist.reorder(from, to as usize) {
+            self.persist_watchlist();
+            self.row_menu = None;
+            cx.notify();
+        }
+    }
+
     pub fn remove_symbol(&mut self, symbol: &Symbol, cx: &mut Context<Self>) {
         if let Err(error) = self.watchlist.remove(symbol) {
             warn!(%error, "failed to remove from watchlist");

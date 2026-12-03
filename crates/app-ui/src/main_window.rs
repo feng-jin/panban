@@ -493,7 +493,7 @@ impl MainWindow {
     }
 
     fn row_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        const MENU_HEIGHT: f32 = 76.0;
+        const MENU_HEIGHT: f32 = 132.0;
         let menu = self.app.read(cx).row_menu.clone()?;
         let symbol = menu.symbol.clone();
         let name = self
@@ -517,6 +517,8 @@ impl MainWindow {
             menu.y
         };
         let remove_symbol = symbol.clone();
+        let move_up_symbol = symbol.clone();
+        let move_down_symbol = symbol.clone();
         let open_symbol = symbol.clone();
 
         Some(
@@ -577,6 +579,54 @@ impl MainWindow {
                                             crate::detail_window::show(this.app.clone(), cx)
                                         {
                                             tracing::warn!(%error, "failed to open detail window");
+                                        }
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("menu-up")
+                                .px(px(6.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .text_size(px(11.0))
+                                .text_color(rgba(theme::TEXT))
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
+                                .child("上移")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener({
+                                        let symbol = move_up_symbol.clone();
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.app.update(cx, |app, cx| {
+                                                app.move_symbol(&symbol, -1, cx)
+                                            });
+                                        }
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("menu-down")
+                                .px(px(6.0))
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .text_size(px(11.0))
+                                .text_color(rgba(theme::TEXT))
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
+                                .child("下移")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener({
+                                        let symbol = move_down_symbol.clone();
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.app.update(cx, |app, cx| {
+                                                app.move_symbol(&symbol, 1, cx)
+                                            });
                                         }
                                     }),
                                 ),
