@@ -9,6 +9,8 @@
 //! Native callbacks only enqueue [`PlatformEvent`] and wake the waiting UI
 //! task. They never run application code.
 
+pub mod app_icon;
+pub mod autostart;
 pub mod events;
 pub mod hotkey;
 pub mod tray;
@@ -22,6 +24,7 @@ mod windows;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 compile_error!("PanBan V1 supports macOS and Windows only");
 
+pub use autostart as login_item;
 pub use events::PlatformEvent;
 pub use hotkey::{Hotkey, HotkeyError, HotkeyHandle, Key, Modifiers};
 pub use tray::{TrayError, TrayHandle};
@@ -36,8 +39,8 @@ mod tests {
         let hotkey = Hotkey::new(Modifiers::OptionShift, Key::Space);
         let rendered = hotkey.to_string();
         #[cfg(target_os = "macos")]
-        assert_eq!(rendered, "⌥ + ⇧ + Space");
+        assert_eq!(rendered, "⌥⇧Space");
         #[cfg(target_os = "windows")]
-        assert_eq!(rendered, "Ctrl + Shift + Space");
+        assert_eq!(rendered, "Ctrl+Shift+Space");
     }
 }

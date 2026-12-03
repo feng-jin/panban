@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- PanBan app icon master. Edit this file, re-export icon.png at 1024,
+       then run scripts/make-icons.sh to rebuild icns/ico. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1D2027"/>
+      <stop offset="1" stop-color="#0C0E12"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS icon grid: 824x824 rounded square centred in the 1024 canvas. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <!-- Hairline rim so the tile keeps its edge on dark desktops. -->
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="none"
+        stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="4"/>
+
+  <!-- Mark: two bars standing on a tray (盘). Bars first, tray on top. -->
+  <rect x="352" y="434" width="118" height="256" rx="30" fill="#F3F4F6"/>
+  <rect x="566" y="300" width="118" height="390" rx="30" fill="#FF4D4F"/>
+  <rect x="272" y="684" width="480" height="52" rx="26" fill="#F3F4F6"/>
+</svg>

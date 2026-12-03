@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Small-size variant of icon.svg, used for the Windows 16px and 20px
+       frames only. Same mark, bigger strokes and a lighter tile so it stays
+       legible on a dark taskbar at 100-125% scaling. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#252A32"/>
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="none"
+        stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="4"/>
+
+  <rect x="300" y="434" width="156" height="250" rx="40" fill="#F3F4F6"/>
+  <rect x="566" y="294" width="156" height="390" rx="40" fill="#FF4D4F"/>
+  <rect x="232" y="684" width="560" height="64" rx="32" fill="#F3F4F6"/>
+</svg>

@@ -27,6 +27,7 @@ jobs:
           cp target/aarch64-apple-darwin/release/panban "$APP/Contents/MacOS/panban"
           cp packaging/Info.plist "$APP/Contents/Info.plist"
           cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
+          cp assets/menubar.pdf "$APP/Contents/Resources/menubar.pdf"
           codesign --force --deep --sign - "$APP"
       - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos-arm64.zip
       - uses: actions/upload-artifact@v4

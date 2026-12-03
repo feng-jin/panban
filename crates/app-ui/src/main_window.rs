@@ -256,7 +256,14 @@ impl MainWindow {
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_, _, window, _| window.start_window_move()),
+                cx.listener(|this, _, window, cx| {
+                    // Drag lock: the whole point is that a stray drag cannot
+                    // move the widget.
+                    if this.app.read(cx).settings.locked {
+                        return;
+                    }
+                    window.start_window_move();
+                }),
             )
             .child(
                 div()

@@ -57,6 +57,9 @@ fn main() {
             Ok(()) => info!("main window opened"),
             Err(error) => error!(%error, "failed to open the main window"),
         }
+        // After the window exists: GPUI sets the activation policy during
+        // start-up, which resets the Dock tile.
+        panban_platform::app_icon::install();
         cx.activate(true);
     });
 }

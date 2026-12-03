@@ -11,10 +11,12 @@ V1 features implemented and verified on macOS (Apple Silicon):
   height hugs the content (header + rows + footer) while the width stays
   resizable
 - always-on-top, window opacity and click-through; the title bar is dragged
-  with GPUI's own window move (the OS move on Windows), not a native drag loop
+  with GPUI's own window move (the OS move on Windows), not a native drag loop;
+  a drag lock in settings freezes the window in place
 - global shortcut `⌥⇧Space` (macOS) / `Ctrl+Shift+Space` (Windows) restores
-  interaction; the menu bar (macOS) / notification area (Windows) entry offers
-  show, hide, restore and quit; Escape closes the search/menu/cancels a drag,
+  interaction; the menu bar (macOS) / notification area (Windows) entry shows the
+  watchlist status, a show/hide toggle, checkable 始终置顶 / 点击穿透 / 锁定位置
+  switches, settings, check-for-updates and quit; Escape closes the search/menu/cancels a drag,
   then hides the floating window; Cmd+W (Ctrl+W on Windows) hides it
 - watchlist with A-share colour rules, search by name or code (live Eastmoney
   search), add, drag-to-reorder with a lifted preview, insertion line and a
@@ -24,9 +26,10 @@ V1 features implemented and verified on macOS (Apple Silicon):
   focuses) the separate detail window with intraday and daily-K tabs, a
   crosshair, pan and zoom. The right-click menu also opens the detail window
   for a specific stock
-- settings window (topmost, click-through, window/detail opacity, compact
-  floating-window switch, shortcut state, feed status, and the 东方财富 /
-  新浪财经 data-source selector)
+- settings panel grouped into 窗口 (topmost, click-through, compact, drag lock,
+  window/detail opacity), 启动与刷新 (launch at login, 3/5/10/30 s cadence),
+  行情 (东方财富 / 新浪财经) and 快捷键, with an About line for version and
+  updates; Escape closes it
 - SQLite persistence for watchlist, settings, window position/size and quote
   caches, restored on restart
 - feed health states: 正常 / 延迟 / 陈旧 / 已断开 / 休市, with a 15s poll while
@@ -110,7 +113,7 @@ State is persisted in SQLite at `~/Library/Application Support/PanBan/panban.sql
 | table | contents |
 |---|---|
 | `watchlist` | code, market, name, order, added time |
-| `settings` | always-on-top, opacity 50–100%, click-through, detail opacity 50–100%, compact mode, data source |
+| `settings` | always-on-top, opacity 50–100%, click-through, detail opacity 50–100%, compact mode, drag lock, refresh cadence, launch-at-login, data source |
 | `window_state` | main/detail window position and size |
 | `intraday_cache` / `kline_cache` | last successful series with TTL and payload version |
 
@@ -133,6 +136,33 @@ Windows-specific compile check (needs the Windows target installed):
 `cargo check --target x86_64-pc-windows-msvc -p panban-platform`.
 GPUI itself needs a Windows resource compiler for the `panban-ui` check; with
 `cargo-xwin` installed, `cargo xwin check --target x86_64-pc-windows-msvc -p panban-ui` works from macOS.
+
+## Icons
+
+Sources live in `assets/`. `icon.svg` is the 1024px app icon (824px rounded
+square on Apple's grid), `icon-small.svg` is the bolder variant used by the
+16px and 20px Windows frames, and `menubar.svg` is the macOS status item
+template — black shapes only, so AppKit recolours it for light and dark menu
+bars.
+
+After editing an SVG, re-export `icon.png` / `icon-small.png` at 1024px with a
+transparent background and run:
+
+```bash
+./scripts/make-icons.sh
+```
+
+which writes `icon.icns` (10 slots), `icon.ico` (9 frames: 16, 20, 24, 32, 40,
+48, 64, 128, 256) and `menubar.pdf` (vector, transparent). The Windows
+executable gets its icon from `icon.ico` through `apps/desktop/build.rs`; the
+status item reads `Contents/Resources/menubar.pdf` and falls back to the text
+title `盘` when the bundle does not contain it.
+
+`cargo run` produces a bare executable with no bundle, so `platform::app_icon`
+and the status item fall back to the artwork compiled into the binary
+(`include_bytes!` of `assets/icon.png` and `assets/menubar.pdf`), which keeps a
+development run looking like the shipped app. A bundle copy still wins when it
+exists.
 
 ## Layout
 

@@ -40,16 +40,16 @@ impl std::fmt::Display for Hotkey {
         let modifiers = match self.modifiers {
             Modifiers::OptionShift => {
                 if cfg!(target_os = "macos") {
-                    "⌥ + ⇧"
+                    "⌥⇧"
                 } else {
-                    "Ctrl + Shift"
+                    "Ctrl+Shift+"
                 }
             }
             Modifiers::ControlAlt => {
                 if cfg!(target_os = "macos") {
-                    "⌃ + ⌥"
+                    "⌃⌥"
                 } else {
-                    "Ctrl + Alt"
+                    "Ctrl+Alt+"
                 }
             }
         };
@@ -59,7 +59,7 @@ impl std::fmt::Display for Hotkey {
             Key::K => "K",
             Key::Slash => "/",
         };
-        write!(f, "{modifiers} + {key}")
+        write!(f, "{modifiers}{key}")
     }
 }
 

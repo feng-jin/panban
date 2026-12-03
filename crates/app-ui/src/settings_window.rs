@@ -1,4 +1,9 @@
-//! Settings window: the few global switches PanBan exposes.
+//! Settings window: everything the user can actually change, grouped into
+//! window behaviour, startup/refresh, market data and the shortcut.
+//!
+//! Status (feed health, watchlist size, last update) lives in the floating
+//! window's footer, and the version/update row lives here as a single About
+//! line, so this panel stays a list of controls and nothing else.
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::Button;
@@ -6,20 +11,21 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use panban_core::{DataSource, FeedStatus};
+use panban_core::DataSource;
 use panban_platform::NativeWindow;
 
-use crate::app::PanBanApp;
+use crate::app::{PanBanApp, REFRESH_CHOICES};
 use crate::theme;
 use panban_storage::{MAX_OPACITY, MIN_OPACITY};
 
 const WIDTH: f32 = 340.0;
-const HEIGHT: f32 = 604.0;
+const HEIGHT: f32 = 764.0;
 
 pub struct SettingsWindow {
     app: Entity<PanBanApp>,
     opacity: Entity<SliderState>,
     detail_opacity: Entity<SliderState>,
+    scroll: ScrollHandle,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -60,6 +66,19 @@ impl SettingsWindow {
                     .update(cx, |app, cx| app.set_detail_opacity(value, cx));
             });
 
+        // Escape closes the panel, matching the floating window's habit. The
+        // interceptor is app-wide, so it is scoped to this window's id.
+        let settings_id = window.window_handle().window_id();
+        let escape = cx.intercept_keystrokes(move |event, window, _cx| {
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            if window.window_handle().window_id() != settings_id {
+                return;
+            }
+            window.remove_window();
+        });
+
         match NativeWindow::new(&*window) {
             Ok(native) => {
                 if let Err(error) = native.make_frameless() {
@@ -77,8 +96,9 @@ impl SettingsWindow {
             app,
             opacity,
             detail_opacity,
+            scroll: ScrollHandle::new(),
             _observe: observe,
-            _subscriptions: vec![subscription, detail_subscription],
+            _subscriptions: vec![subscription, detail_subscription, escape],
         }
     }
 
@@ -114,34 +134,59 @@ impl SettingsWindow {
                     .on_click(|_, window, _| window.remove_window()),
             )
     }
+
+    /// A small section heading. Kept a free function so the spacing rules live
+    /// in one place.
+    fn section(title: &'static str) -> impl IntoElement {
+        div()
+            .mt(px(12.0))
+            .mb(px(2.0))
+            .child(theme::caption(10.0).child(title))
+    }
+
+    fn slider_row(
+        &self,
+        label: &'static str,
+        percent: String,
+        state: &Entity<SliderState>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .py(px(7.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(theme::text(12.5).child(label))
+                    .child(theme::mono(percent, 11.0, theme::TEXT_MUTED)),
+            )
+            .child(Slider::new(state).w_full())
+    }
 }
 
 impl Render for SettingsWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.read(cx);
         let settings = app.settings.clone();
-        let status = app.feed_status();
-        let last_update = app.last_update_label.clone();
         let hotkey = app.hotkey_label.clone();
         let hotkey_error = app.hotkey_error.clone();
-        let frame = app.frame_summary();
-        let count = app.watchlist.len();
-        let provider = app.provider_label();
+        let autostart_error = app.autostart_error.clone();
         let data_source = app.data_source;
         let source_error = app.source_error.clone();
         let mock_mode = app.is_mock();
-
-        let status_color = match status {
-            FeedStatus::Live => theme::DOWN,
-            FeedStatus::Closed => theme::TEXT_FAINT,
-            FeedStatus::Delayed => theme::WARN,
-            FeedStatus::Stale | FeedStatus::Offline => theme::UP,
-        };
+        let refresh_secs = settings.refresh_secs;
 
         let always_on_top = settings.always_on_top;
         let passthrough = settings.passthrough;
+        let compact = settings.compact;
+        let locked = settings.locked;
+        let launch_at_login = settings.launch_at_login;
         let opacity_percent = format!("{:.0}%", settings.opacity * 100.0);
-        let detail_opacity = app.detail_opacity;
+        let detail_opacity_percent = format!("{:.0}%", app.detail_opacity * 100.0);
+
         let update_action = match &app.update {
             crate::app::UpdateStatus::Available { .. } => "下载并更新",
             crate::app::UpdateStatus::Installed { .. } => "重启以更新",
@@ -166,8 +211,77 @@ impl Render for SettingsWindow {
             }
             crate::app::UpdateStatus::Failed(error) => (error.clone(), theme::WARN),
         };
-        let detail_opacity_percent = format!("{:.0}%", detail_opacity * 100.0);
-        let compact = app.settings.compact;
+
+        let source_chips: Vec<AnyElement> = DataSource::ALL
+            .into_iter()
+            .map(|source| {
+                let selected = source == data_source && !mock_mode;
+                let id: &'static str = match source {
+                    DataSource::Eastmoney => "source-eastmoney",
+                    DataSource::Sina => "source-sina",
+                };
+                div()
+                    .id(id)
+                    .px(px(9.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .text_size(px(10.5))
+                    .cursor(CursorStyle::PointingHand)
+                    .bg(rgba(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::SURFACE_HOVER
+                    }))
+                    .text_color(rgba(if selected {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_MUTED
+                    }))
+                    .child(source.label())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.app
+                            .update(cx, |app, cx| app.set_data_source(source, cx));
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        let refresh_chips: Vec<AnyElement> = REFRESH_CHOICES
+            .into_iter()
+            .map(|secs| {
+                let selected = secs == refresh_secs;
+                // Element ids must be static; these are the only choices.
+                let id: &'static str = match secs {
+                    3 => "refresh-3",
+                    5 => "refresh-5",
+                    10 => "refresh-10",
+                    _ => "refresh-30",
+                };
+                div()
+                    .id(id)
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(6.0))
+                    .text_size(px(10.5))
+                    .cursor(CursorStyle::PointingHand)
+                    .bg(rgba(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::SURFACE_HOVER
+                    }))
+                    .text_color(rgba(if selected {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_MUTED
+                    }))
+                    .child(format!("{secs} 秒"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.app
+                            .update(cx, |app, cx| app.set_refresh_secs(secs, cx));
+                    }))
+                    .into_any_element()
+            })
+            .collect();
 
         div()
             .size_full()
@@ -178,13 +292,14 @@ impl Render for SettingsWindow {
             .child(self.header(cx))
             .child(
                 div()
+                    .id("settings-body")
                     .flex_1()
-                    .flex()
-                    .flex_col()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .px(px(16.0))
-                    .pb(px(14.0))
-                    .child(theme::caption(10.0).child("窗口"))
-                    .child(div().h(px(4.0)))
+                    .pb(px(10.0))
+                    .child(Self::section("窗口"))
                     .child(theme::setting_row(
                         "始终置顶",
                         "浮在其他窗口之上",
@@ -197,8 +312,8 @@ impl Render for SettingsWindow {
                             })),
                     ))
                     .child(theme::setting_row(
-                        "鼠标穿透",
-                        "点击穿透到下层应用",
+                        "点击穿透",
+                        "鼠标点击落到下层应用",
                         Switch::new("settings-passthrough")
                             .checked(passthrough)
                             .small()
@@ -217,90 +332,87 @@ impl Render for SettingsWindow {
                                 this.app.update(cx, |app, cx| app.set_compact(*checked, cx));
                             })),
                     ))
+                    .child(theme::setting_row(
+                        "锁定位置",
+                        "拖动标题栏不再移动窗口",
+                        Switch::new("settings-locked")
+                            .checked(locked)
+                            .small()
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.app.update(cx, |app, cx| app.set_locked(*checked, cx));
+                            })),
+                    ))
+                    .child(self.slider_row("悬浮窗不透明度", opacity_percent, &self.opacity))
+                    .child(self.slider_row(
+                        "详情窗不透明度",
+                        detail_opacity_percent,
+                        &self.detail_opacity,
+                    ))
+                    .child(Self::section("启动与刷新"))
+                    .child(theme::setting_row(
+                        "开机自动启动",
+                        "登录后自动打开盘伴",
+                        Switch::new("settings-autostart")
+                            .checked(launch_at_login)
+                            .small()
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.app
+                                    .update(cx, |app, cx| app.set_launch_at_login(*checked, cx));
+                            })),
+                    ))
+                    .when_some(autostart_error, |this, error| {
+                        this.child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(rgba(theme::WARN))
+                                .child(error),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(6.0))
+                            .items_center()
+                            .justify_between()
                             .py(px(7.0))
                             .child(
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(theme::text(12.5).child("窗口不透明度"))
-                                    .child(theme::mono(opacity_percent, 11.0, theme::TEXT_MUTED)),
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(theme::text(12.5).child("刷新频率"))
+                                    .child(theme::caption(10.5).child("隐藏时自动降到 15 秒")),
                             )
-                            .child(Slider::new(&self.opacity).w_full()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .py(px(7.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .justify_between()
-                                    .child(theme::text(12.5).child("弹窗不透明度"))
-                                    .child(theme::mono(
-                                        detail_opacity_percent,
-                                        11.0,
-                                        theme::TEXT_MUTED,
-                                    )),
-                            )
-                            .child(Slider::new(&self.detail_opacity).w_full()),
+                                    .gap(px(4.0))
+                                    .children(refresh_chips),
+                            ),
                     )
-                    .child(div().h(px(10.0)))
-                    .child(theme::caption(10.0).child("行情"))
+                    .child(Self::section("行情"))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(4.0))
-                            .py(px(8.0))
+                            .py(px(7.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(theme::text(12.5).child("行情数据源"))
-                                    .child(div().flex().items_center().gap(px(4.0)).children(
-                                        DataSource::ALL.into_iter().map(|source| {
-                                            let selected = source == data_source && !mock_mode;
-                                            div()
-                                                .id(match source {
-                                                    DataSource::Eastmoney => "source-eastmoney",
-                                                    DataSource::Sina => "source-sina",
-                                                })
-                                                .px(px(9.0))
-                                                .py(px(3.0))
-                                                .rounded(px(6.0))
-                                                .text_size(px(10.5))
-                                                .cursor(CursorStyle::PointingHand)
-                                                .bg(rgba(if selected {
-                                                    theme::ACCENT
-                                                } else {
-                                                    theme::SURFACE_HOVER
-                                                }))
-                                                .text_color(rgba(if selected {
-                                                    theme::TEXT
-                                                } else {
-                                                    theme::TEXT_MUTED
-                                                }))
-                                                .child(source.label())
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.app.update(cx, |app, cx| {
-                                                        app.set_data_source(source, cx)
-                                                    });
-                                                }))
-                                        }),
-                                    )),
+                                    .child(theme::text(12.5).child("数据源"))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .children(source_chips),
+                                    ),
                             )
                             .child(theme::caption(10.0).child(data_source.note()))
-                            .when_some(source_error.clone(), |this, error| {
+                            .when_some(source_error, |this, error| {
                                 this.child(
                                     div()
                                         .text_size(px(9.5))
@@ -309,123 +421,77 @@ impl Render for SettingsWindow {
                                 )
                             }),
                     )
+                    .child(Self::section("快捷键"))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .py(px(8.0))
-                            .child(theme::caption(10.0).child("恢复鼠标交互快捷键"))
+                            .py(px(7.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(theme::text(12.5).child("唤回窗口"))
+                                    .child(theme::caption(10.5).child(match &hotkey_error {
+                                        Some(error) => error.clone(),
+                                        None => "点击穿透后按它恢复交互".to_string(),
+                                    })),
+                            )
                             .child(theme::mono(
                                 hotkey,
-                                10.5,
+                                11.0,
                                 if hotkey_error.is_some() {
                                     theme::WARN
                                 } else {
                                     theme::TEXT
                                 },
                             )),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(16.0))
+                    .pb(px(12.0))
+                    .pt(px(5.0))
+                    .border_t(px(1.0))
+                    .border_color(rgba(theme::SURFACE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(rgba(theme::TEXT_FAINT))
+                            .child(format!("盘伴 v{}", env!("CARGO_PKG_VERSION"))),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .py(px(4.0))
-                            .child(theme::caption(10.0).child("窗口位置"))
-                            .child(theme::mono(frame, 10.0, theme::TEXT_FAINT)),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
                             .gap(px(6.0))
-                            .p(px(10.0))
-                            .rounded(px(10.0))
-                            .bg(rgba(theme::SURFACE))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(
-                                                div()
-                                                    .size(px(5.0))
-                                                    .rounded_full()
-                                                    .bg(rgba(status_color)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(10.5))
-                                                    .text_color(rgba(theme::TEXT_MUTED))
-                                                    .child(format!(
-                                                        "行情 · {} · 自选 {count} 只",
-                                                        status.label()
-                                                    )),
-                                            ),
-                                    )
-                                    .child(theme::mono(last_update, 10.0, theme::TEXT_FAINT)),
+                                    .text_size(px(9.0))
+                                    .text_color(rgba(update_color))
+                                    .child(update_text),
                             )
                             .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(rgba(theme::TEXT_FAINT))
-                                    .child(format!(
-                                        "数据来源 {provider} · 仅供个人参考，不构成投资建议"
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .mt(px(10.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        Button::new("check-updates")
-                                            .label(update_action)
-                                            .small()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.app.update(cx, |app, cx| match &app.update {
-                                                    crate::app::UpdateStatus::Available {
-                                                        ..
-                                                    } => app.download_and_apply(cx),
-                                                    crate::app::UpdateStatus::Installed {
-                                                        ..
-                                                    } => app.relaunch_after_update(cx),
-                                                    _ => app.check_updates(cx),
-                                                });
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(9.0))
-                                            .text_color(rgba(update_color))
-                                            .child(update_text),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(9.5))
-                                    .text_color(rgba(theme::TEXT_FAINT))
-                                    .child(format!("盘伴 v{}", env!("CARGO_PKG_VERSION"))),
-                            )
-                            .child(
-                                Button::new("settings-ok")
-                                    .label("完成")
+                                Button::new("check-updates")
+                                    .label(update_action)
                                     .small()
-                                    .on_click(|_, window, _| window.remove_window()),
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.app.update(cx, |app, cx| match &app.update {
+                                            crate::app::UpdateStatus::Available { .. } => {
+                                                app.download_and_apply(cx)
+                                            }
+                                            crate::app::UpdateStatus::Installed { .. } => {
+                                                app.relaunch_after_update(cx)
+                                            }
+                                            _ => app.check_updates(cx),
+                                        });
+                                    })),
                             ),
                     ),
             )

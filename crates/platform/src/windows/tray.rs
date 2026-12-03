@@ -7,18 +7,21 @@ use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_SEPARATOR,
-    MF_STRING, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu,
-    TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WNDCLASSW,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DestroyWindow, DispatchMessageW, EnableMenuItem, GetCursorPos, GetMessageW, GetSystemMetrics,
+    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_BYCOMMAND, MF_CHECKED,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
+    PostQuitMessage, RegisterClassW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU,
+    WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
 
 use crate::events::{PlatformEvent, push};
-use crate::tray::TrayError;
+use crate::tray::{self, TrayError};
 
 const WM_TRAYICON: u32 = WM_APP + 1;
+/// Resource id build.rs gives `assets/icon.ico` (winresource's default).
+const APP_ICON_RESOURCE: usize = 1;
 const CLASS_NAME: &[u16] = &[
     b'P' as u16,
     b'a' as u16,
@@ -33,10 +36,17 @@ const CLASS_NAME: &[u16] = &[
     0,
 ];
 
-const CMD_SHOW: usize = 1;
-const CMD_HIDE: usize = 2;
-const CMD_RESTORE: usize = 3;
-const CMD_QUIT: usize = 4;
+const CMD_TOGGLE_WINDOW: usize = 1;
+const CMD_ALWAYS_ON_TOP: usize = 2;
+const CMD_PASSTHROUGH: usize = 3;
+const CMD_LOCKED: usize = 4;
+const CMD_SETTINGS: usize = 5;
+const CMD_UPDATE: usize = 6;
+const CMD_QUIT: usize = 7;
+/// Not a command: marks a separator in the builder below.
+const CMD_SEPARATOR: usize = 0;
+/// Disabled status row; never dispatched.
+const CMD_SUMMARY: usize = 99;
 
 fn wide(text: &str, buffer: &mut [u16]) {
     let mut count = 0;
@@ -56,20 +66,43 @@ unsafe fn show_menu(hwnd: HWND) {
         return;
     }
 
+    // The menu is rebuilt on every right click, so checkmarks and labels come
+    // straight from the state the UI published.
+    let state = tray::menu_state();
     let mut buffer = [0u16; 64];
-    let entries: [(&str, usize); 4] = [
-        ("显示盘伴", CMD_SHOW),
-        ("隐藏盘伴", CMD_HIDE),
-        ("恢复鼠标交互", CMD_RESTORE),
-        ("退出盘伴", CMD_QUIT),
-    ];
-    for (index, (label, command)) in entries.iter().enumerate() {
-        if index == 2 {
+    let mut add = |label: &str, command: usize, checked: bool| {
+        if command == CMD_SEPARATOR {
             unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null()) };
+            return;
         }
+        let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
         wide(label, &mut buffer);
-        unsafe { AppendMenuW(menu, MF_STRING, *command, buffer.as_ptr()) };
+        unsafe { AppendMenuW(menu, flags, command, buffer.as_ptr()) };
+    };
+
+    if !state.summary.is_empty() {
+        add(&state.summary, CMD_SUMMARY, false);
+        unsafe { EnableMenuItem(menu, CMD_SUMMARY as u32, MF_BYCOMMAND | MF_GRAYED) };
     }
+    add("", CMD_SEPARATOR, false);
+    add(
+        if state.visible {
+            "隐藏悬浮窗"
+        } else {
+            "显示悬浮窗"
+        },
+        CMD_TOGGLE_WINDOW,
+        false,
+    );
+    add("", CMD_SEPARATOR, false);
+    add("始终置顶", CMD_ALWAYS_ON_TOP, state.always_on_top);
+    add("点击穿透", CMD_PASSTHROUGH, state.passthrough);
+    add("锁定位置", CMD_LOCKED, state.locked);
+    add("", CMD_SEPARATOR, false);
+    add("设置…", CMD_SETTINGS, false);
+    add("检查更新…", CMD_UPDATE, false);
+    add("", CMD_SEPARATOR, false);
+    add("退出盘伴", CMD_QUIT, false);
 
     let mut point = unsafe { std::mem::zeroed() };
     unsafe {
@@ -94,9 +127,12 @@ unsafe fn show_menu(hwnd: HWND) {
     }
 
     match command {
-        CMD_SHOW => push(PlatformEvent::ShowMainWindow),
-        CMD_HIDE => push(PlatformEvent::HideMainWindow),
-        CMD_RESTORE => push(PlatformEvent::RestoreInteraction),
+        CMD_TOGGLE_WINDOW => push(PlatformEvent::ToggleMainWindow),
+        CMD_ALWAYS_ON_TOP => push(PlatformEvent::ToggleAlwaysOnTop),
+        CMD_PASSTHROUGH => push(PlatformEvent::TogglePassthrough),
+        CMD_LOCKED => push(PlatformEvent::ToggleLocked),
+        CMD_SETTINGS => push(PlatformEvent::OpenSettings),
+        CMD_UPDATE => push(PlatformEvent::CheckForUpdates),
         CMD_QUIT => push(PlatformEvent::Quit),
         _ => {}
     }
@@ -184,18 +220,41 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
                 return;
             }
 
+            // build.rs embeds the multi-resolution icon group as resource 1.
+            // Asking for the notification-area size lets Windows pick the
+            // 16px/20px artwork, which is drawn bolder on purpose.
+            let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+            let glyph = unsafe { GetSystemMetrics(SM_CXSMICON) };
+            let tray_icon = unsafe {
+                LoadImageW(
+                    module,
+                    APP_ICON_RESOURCE as *const u16,
+                    IMAGE_ICON,
+                    glyph,
+                    glyph,
+                    LR_DEFAULTCOLOR,
+                )
+            };
+
             let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
             data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
             data.hWnd = hwnd;
             data.uID = 1;
             data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             data.uCallbackMessage = WM_TRAYICON;
-            data.hIcon = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) };
+            data.hIcon = if tray_icon.is_null() {
+                unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }
+            } else {
+                tray_icon
+            };
             wide("盘伴 PanBan", &mut data.szTip);
 
             let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data) } != 0;
             let _ = ready_tx.send((hwnd as isize, added));
             if !added {
+                if !tray_icon.is_null() {
+                    unsafe { DestroyIcon(tray_icon) };
+                }
                 return;
             }
             debug!("installed notification-area icon");
@@ -215,6 +274,9 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
             unsafe {
                 Shell_NotifyIconW(NIM_DELETE, &data);
                 DestroyWindow(hwnd);
+                if !tray_icon.is_null() {
+                    DestroyIcon(tray_icon);
+                }
             }
         })
         .map_err(|error| TrayError::Unavailable(error.to_string()))?;

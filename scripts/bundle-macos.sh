@@ -26,6 +26,11 @@ cp packaging/Info.plist "$APP/Contents/Info.plist"
 if [ -f assets/icon.icns ]; then
     cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
 fi
+if [ -f assets/menubar.pdf ]; then
+    # Template image for the status item; the app falls back to a text title
+    # when it is missing.
+    cp assets/menubar.pdf "$APP/Contents/Resources/menubar.pdf"
+fi
 
 # Ad-hoc signature: enough for local use and for Gatekeeper to treat the bundle
 # as a single identity. Distribution still needs a Developer ID.

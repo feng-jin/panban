@@ -42,6 +42,12 @@ pub struct StoredSettings {
     pub detail_opacity: f32,
     /// Compact floating-window profile: smaller window, rows and type.
     pub compact: bool,
+    /// Drag lock for the floating window.
+    pub locked: bool,
+    /// Quote refresh cadence in seconds.
+    pub refresh_secs: u64,
+    /// Registered to start when the user logs in.
+    pub launch_at_login: bool,
     /// `eastmoney` or `sina`; unknown values fall back to the default.
     pub data_source: String,
 }
@@ -54,6 +60,9 @@ impl Default for StoredSettings {
             passthrough: false,
             detail_opacity: 1.0,
             compact: true,
+            locked: false,
+            refresh_secs: 3,
+            launch_at_login: false,
             data_source: "sina".to_string(),
         }
     }
@@ -252,6 +261,13 @@ impl Store {
                     }
                 }
                 "compact" => settings.compact = value == "true",
+                "locked" => settings.locked = value == "true",
+                "refresh_secs" => {
+                    if let Ok(secs) = value.parse::<u64>() {
+                        settings.refresh_secs = secs.clamp(1, 60);
+                    }
+                }
+                "launch_at_login" => settings.launch_at_login = value == "true",
                 "data_source" if !value.trim().is_empty() => settings.data_source = value,
                 other => tracing::debug!(key = other, "ignoring unknown setting"),
             }
@@ -277,6 +293,9 @@ impl Store {
                 ),
             ),
             ("compact", settings.compact.to_string()),
+            ("locked", settings.locked.to_string()),
+            ("refresh_secs", settings.refresh_secs.to_string()),
+            ("launch_at_login", settings.launch_at_login.to_string()),
             ("data_source", settings.data_source.clone()),
         ] {
             tx.execute(
@@ -524,6 +543,9 @@ mod tests {
                 passthrough: true,
                 detail_opacity: 0.85,
                 compact: false,
+                locked: true,
+                refresh_secs: 10,
+                launch_at_login: true,
                 data_source: "sina".into(),
             })
             .unwrap();
@@ -534,6 +556,9 @@ mod tests {
         assert_eq!(loaded.data_source, "sina");
         assert!((loaded.detail_opacity - 0.85).abs() < 0.01);
         assert!(!loaded.compact);
+        assert!(loaded.locked);
+        assert_eq!(loaded.refresh_secs, 10);
+        assert!(loaded.launch_at_login);
 
         // Out-of-range values in the file must not reach the window.
         store

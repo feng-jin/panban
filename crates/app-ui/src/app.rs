@@ -15,7 +15,7 @@ use panban_core::clock::{self, SessionState};
 use panban_core::{DataSource, FeedHealth, FeedStatus, MarketData, QuoteBook, SearchHit};
 use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
-use panban_platform::tray::TrayHandle;
+use panban_platform::tray::{MenuState, TrayHandle, set_menu_state};
 use panban_platform::{NativeWindow, WindowController};
 use panban_storage::{MAX_OPACITY, MIN_OPACITY, Store, StoredSettings, StoredWindow};
 use panban_watchlist::{Symbol, WatchItem, Watchlist};
@@ -24,8 +24,12 @@ use tracing::{debug, error, warn};
 use crate::metrics::MainLayout;
 use crate::theme;
 
-/// Quote polling cadence while the window is visible.
-const QUOTE_INTERVAL: Duration = Duration::from_secs(3);
+/// Default quote polling cadence while the window is visible.
+const DEFAULT_REFRESH_SECS: u64 = 3;
+/// Cadence the user can pick in settings.
+pub const REFRESH_CHOICES: [u64; 4] = [3, 5, 10, 30];
+/// A hidden widget polls at most this slowly, whatever the chosen cadence.
+const HIDDEN_REFRESH_SECS: u64 = 15;
 
 /// Builds the transport for a data source. Kept as a closure so `app-core` never
 /// depends on a provider and the UI can swap sources at runtime.
@@ -67,6 +71,12 @@ pub struct AppSettings {
     pub passthrough: bool,
     /// Compact floating-window profile: smaller window, rows and type.
     pub compact: bool,
+    /// Drag lock: the floating window ignores title-bar drags.
+    pub locked: bool,
+    /// Quote refresh cadence, in seconds.
+    pub refresh_secs: u64,
+    /// Start PanBan when the user logs in.
+    pub launch_at_login: bool,
 }
 
 impl Default for AppSettings {
@@ -76,6 +86,9 @@ impl Default for AppSettings {
             opacity: 1.0,
             passthrough: false,
             compact: true,
+            locked: false,
+            refresh_secs: DEFAULT_REFRESH_SECS,
+            launch_at_login: false,
         }
     }
 }
@@ -214,6 +227,8 @@ pub struct PanBanApp {
     main_window_handle: Option<AnyWindowHandle>,
     pub hotkey_label: String,
     pub hotkey_error: Option<String>,
+    /// Last launch-at-login failure, surfaced in settings.
+    pub autostart_error: Option<String>,
     pub last_frame: Option<Frame>,
     pub last_update_label: String,
     pub session: SessionState,
@@ -272,6 +287,9 @@ impl PanBanApp {
                 // Click-through is never restored silently.
                 passthrough: false,
                 compact: stored.compact,
+                locked: stored.locked,
+                refresh_secs: stored.refresh_secs,
+                launch_at_login: stored.launch_at_login,
             })
             .unwrap_or_default();
 
@@ -373,6 +391,7 @@ impl PanBanApp {
             main_window_handle: None,
             hotkey_label,
             hotkey_error,
+            autostart_error: None,
             last_frame: None,
             last_update_label: "--:--:--".to_string(),
             session: clock::session_state(now),
@@ -389,6 +408,14 @@ impl PanBanApp {
             _escape: escape,
         };
         app.restore_persisted_state();
+        // The login item on disk is the truth, so a registration removed by
+        // hand cannot leave the switch lying.
+        let registered = panban_platform::autostart::is_enabled();
+        if app.settings.launch_at_login != registered {
+            app.settings.launch_at_login = registered;
+            app.persist_settings();
+        }
+        app.sync_menu();
         // Click-through is deliberately not restored; make the file say so
         // instead of leaving a stale `true` that never takes effect.
         if stored_settings
@@ -473,6 +500,9 @@ impl PanBanApp {
             passthrough: self.settings.passthrough,
             detail_opacity: self.detail_opacity,
             compact: self.settings.compact,
+            locked: self.settings.locked,
+            refresh_secs: self.settings.refresh_secs,
+            launch_at_login: self.settings.launch_at_login,
             data_source: self.data_source.id().to_string(),
         };
         if let Err(error) = store.save_settings(&settings) {
@@ -604,7 +634,30 @@ impl PanBanApp {
 
     pub fn feed_status(&self) -> FeedStatus {
         self.health
-            .status(now_ms(), QUOTE_INTERVAL.as_millis() as i64)
+            .status(now_ms(), self.refresh_interval().as_millis() as i64)
+    }
+
+    /// Quote cadence chosen in settings, clamped so a bad config cannot make
+    /// the app hammer a public endpoint.
+    pub fn refresh_interval(&self) -> Duration {
+        Duration::from_secs(self.settings.refresh_secs.clamp(1, 60))
+    }
+
+    /// Everything the tray menu shows, pushed to the platform layer whenever it
+    /// changes. Native menus read it when they open.
+    pub fn sync_menu(&self) {
+        set_menu_state(MenuState {
+            visible: !self.hidden,
+            always_on_top: self.settings.always_on_top,
+            passthrough: self.settings.passthrough,
+            locked: self.settings.locked,
+            summary: format!(
+                "{} 只 · {}",
+                self.watchlist.len(),
+                self.feed_status().label()
+            ),
+            hotkey: self.hotkey_label.clone(),
+        });
     }
 
     /// Applies always-on-top and opacity to the floating window. Called after
@@ -628,6 +681,7 @@ impl PanBanApp {
         self.settings.always_on_top = enabled;
         self.apply_settings();
         self.persist_settings();
+        self.sync_menu();
         cx.notify();
     }
 
@@ -767,6 +821,41 @@ impl PanBanApp {
         self.settings.passthrough = enabled;
         self.apply_settings();
         self.persist_settings();
+        self.sync_menu();
+        cx.notify();
+    }
+
+    /// Drag lock. Kept in settings rather than the window layer: GPUI owns
+    /// dragging, the lock is just a guard in the drag handler.
+    pub fn set_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
+        self.settings.locked = locked;
+        self.persist_settings();
+        self.sync_menu();
+        cx.notify();
+    }
+
+    pub fn set_refresh_secs(&mut self, secs: u64, cx: &mut Context<Self>) {
+        if self.settings.refresh_secs == secs {
+            return;
+        }
+        self.settings.refresh_secs = secs.clamp(1, 60);
+        self.persist_settings();
+        self.sync_menu();
+        cx.notify();
+    }
+
+    pub fn set_launch_at_login(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        match panban_platform::autostart::set_enabled(enabled) {
+            Ok(()) => {
+                self.settings.launch_at_login = enabled;
+                self.autostart_error = None;
+                self.persist_settings();
+            }
+            Err(error) => {
+                warn!(%error, "failed to change launch-at-login");
+                self.autostart_error = Some(error);
+            }
+        }
         cx.notify();
     }
 
@@ -788,6 +877,7 @@ impl PanBanApp {
             error!(%error, "failed to hide the window");
         }
         self.hidden = true;
+        self.sync_menu();
     }
 
     /// Raises the settings window when it is open, otherwise the floating
@@ -807,6 +897,7 @@ impl PanBanApp {
             error!(%error, "failed to show the window");
         }
         self.hidden = false;
+        self.sync_menu();
     }
 
     pub fn add_symbol(&mut self, hit: &SearchHit, cx: &mut Context<Self>) {
@@ -1226,6 +1317,37 @@ impl PanBanApp {
                 self.activate_open_window(cx);
             }
             PlatformEvent::HideMainWindow => self.hide_main_window(),
+            PlatformEvent::ToggleMainWindow => {
+                if self.hidden {
+                    self.show_main_window();
+                    self.activate_open_window(cx);
+                } else {
+                    self.hide_main_window();
+                }
+            }
+            PlatformEvent::ToggleAlwaysOnTop => {
+                let enabled = !self.settings.always_on_top;
+                self.set_always_on_top(enabled, cx);
+            }
+            PlatformEvent::TogglePassthrough => {
+                let enabled = !self.settings.passthrough;
+                self.set_passthrough(enabled, cx);
+            }
+            PlatformEvent::ToggleLocked => {
+                let locked = !self.settings.locked;
+                self.set_locked(locked, cx);
+            }
+            PlatformEvent::CheckForUpdates => self.check_updates(cx),
+            PlatformEvent::OpenSettings => {
+                // `settings_window::show` re-enters this entity through
+                // `Entity::update`, so let the current update unwind first.
+                let app = cx.entity();
+                cx.defer(move |cx| {
+                    if let Err(error) = crate::settings_window::show(app, cx) {
+                        warn!(%error, "failed to open settings window");
+                    }
+                });
+            }
             PlatformEvent::Quit => cx.quit(),
         }
     }
@@ -1234,19 +1356,25 @@ impl PanBanApp {
         cx.spawn(async move |this, cx| {
             let mut detail_tick = 0u32;
             loop {
-                cx.background_executor().timer(QUOTE_INTERVAL).await;
-                detail_tick += 1;
-                let Some((provider, symbols, hidden)) = this
+                let Some((provider, symbols, hidden, interval)) = this
                     .update(cx, |this, _| {
-                        (this.provider.clone(), this.symbols(), this.hidden)
+                        (
+                            this.provider.clone(),
+                            this.symbols(),
+                            this.hidden,
+                            this.refresh_interval(),
+                        )
                     })
                     .ok()
                 else {
                     break;
                 };
-                // A hidden widget has nothing to repaint: poll once every 15s
-                // instead of every 3s to stay a good citizen of a public API.
-                if hidden && !detail_tick.is_multiple_of(5) {
+                cx.background_executor().timer(interval).await;
+                detail_tick += 1;
+                // A hidden widget has nothing to repaint: poll at most every
+                // HIDDEN_REFRESH_SECS to stay a good citizen of a public API.
+                let hidden_every = (HIDDEN_REFRESH_SECS / interval.as_secs().max(1)).max(1);
+                if hidden && !detail_tick.is_multiple_of(hidden_every as u32) {
                     continue;
                 }
                 if !symbols.is_empty() {
@@ -1261,6 +1389,7 @@ impl PanBanApp {
                 let refreshed = this
                     .update(cx, |this, cx| {
                         this.persist_window_if_changed();
+                        this.sync_menu();
                         if detail_tick.is_multiple_of(2) {
                             this.refresh_intraday_if_open(cx);
                         }

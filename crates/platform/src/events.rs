@@ -24,6 +24,18 @@ pub enum PlatformEvent {
     ShowMainWindow,
     /// Tray asked to hide the main window.
     HideMainWindow,
+    /// Tray asked to flip the floating window between shown and hidden.
+    ToggleMainWindow,
+    /// Tray asked to flip always-on-top.
+    ToggleAlwaysOnTop,
+    /// Tray asked to flip click-through.
+    TogglePassthrough,
+    /// Tray asked to flip the drag lock.
+    ToggleLocked,
+    /// Tray asked to check for updates.
+    CheckForUpdates,
+    /// Tray asked for the settings window.
+    OpenSettings,
     /// Tray asked to quit the application.
     Quit,
 }
