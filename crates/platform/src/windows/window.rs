@@ -23,7 +23,14 @@ struct ResizeState {
 pub struct NativeWindow {
     hwnd: HWND,
     resize: Cell<Option<ResizeState>>,
+    drag: Cell<Option<DragState>>,
     opacity: Cell<f32>,
+}
+
+#[derive(Clone, Copy)]
+struct DragState {
+    frame: Frame,
+    cursor: POINT,
 }
 
 fn native(message: impl Into<String>) -> WindowError {
@@ -42,6 +49,7 @@ impl NativeWindow {
         Ok(Self {
             hwnd,
             resize: Cell::new(None),
+            drag: Cell::new(None),
             opacity: Cell::new(1.0),
         })
     }
@@ -111,6 +119,37 @@ impl NativeWindow {
         Ok(())
     }
 
+    pub fn begin_drag(&self) -> Result<(), WindowError> {
+        let mut cursor: POINT = unsafe { std::mem::zeroed() };
+        if unsafe { GetCursorPos(&mut cursor) } == 0 {
+            return Err(native("GetCursorPos failed"));
+        }
+        self.drag.set(Some(DragState {
+            frame: self.frame()?,
+            cursor,
+        }));
+        Ok(())
+    }
+
+    pub fn drag_to_cursor(&self) -> Result<(), WindowError> {
+        let Some(state) = self.drag.get() else {
+            return Ok(());
+        };
+        let mut cursor: POINT = unsafe { std::mem::zeroed() };
+        if unsafe { GetCursorPos(&mut cursor) } == 0 {
+            return Err(native("GetCursorPos failed"));
+        }
+        self.set_frame(Frame {
+            x: state.frame.x + (cursor.x - state.cursor.x),
+            y: state.frame.y + (cursor.y - state.cursor.y),
+            ..state.frame
+        })
+    }
+
+    pub fn end_drag(&self) {
+        self.drag.set(None);
+    }
+
     pub fn begin_corner_resize(&self, min_width: u32, min_height: u32) -> Result<(), WindowError> {
         let mut cursor: POINT = unsafe { std::mem::zeroed() };
         if unsafe { GetCursorPos(&mut cursor) } == 0 {
@@ -152,6 +191,18 @@ impl NativeWindow {
 }
 
 impl WindowController for NativeWindow {
+    fn begin_drag(&self) -> Result<(), WindowError> {
+        self.begin_drag()
+    }
+
+    fn drag_to_cursor(&self) -> Result<(), WindowError> {
+        self.drag_to_cursor()
+    }
+
+    fn end_drag(&self) {
+        self.end_drag()
+    }
+
     fn set_always_on_top(&self, enabled: bool) -> Result<(), WindowError> {
         let insert_after = if enabled {
             HWND_TOPMOST

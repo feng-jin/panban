@@ -144,6 +144,9 @@ impl MarketData for MockMarketData {
                     .timestamp_millis()
             };
 
+            // Before the open (or after a full day) keep the series non-empty so
+            // previews and tests still render something.
+            let cutoff = now.max(day_start);
             let mut points = Vec::with_capacity(241);
             let mut cumulative_amount = 0.0;
             let mut cumulative_volume = 0.0;
@@ -152,7 +155,7 @@ impl MarketData for MockMarketData {
                 // 09:30..11:30 then 13:00..15:00.
                 let offset_minutes = if minute <= 120 { minute } else { minute + 90 };
                 let timestamp = day_start + offset_minutes * 60_000;
-                if timestamp > now {
+                if timestamp > cutoff.max(day_start + 5 * 60_000) {
                     break;
                 }
                 let seed = symbol.code.bytes().fold(index as u64, |acc, byte| {

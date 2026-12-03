@@ -41,6 +41,12 @@ pub trait WindowController {
     fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError>;
     fn set_position(&self, x: i32, y: i32) -> Result<(), WindowError>;
 
+    /// Starts a manual window drag (Windows has no native title bar here).
+    fn begin_drag(&self) -> Result<(), WindowError>;
+    /// Moves the window so the grab point follows the cursor.
+    fn drag_to_cursor(&self) -> Result<(), WindowError>;
+    fn end_drag(&self);
+
     /// Resizes while keeping the window's top-left corner where it is.
     fn resize_keeping_top_left(&self, width: u32, height: u32) -> Result<(), WindowError>;
     fn set_size(&self, width: u32, height: u32) -> Result<(), WindowError>;
@@ -116,6 +122,18 @@ impl WindowController for NativeWindow {
 
     fn resize_keeping_top_left(&self, width: u32, height: u32) -> Result<(), WindowError> {
         self.inner.resize_keeping_top_left(width, height)
+    }
+
+    fn begin_drag(&self) -> Result<(), WindowError> {
+        self.inner.begin_drag()
+    }
+
+    fn drag_to_cursor(&self) -> Result<(), WindowError> {
+        self.inner.drag_to_cursor()
+    }
+
+    fn end_drag(&self) {
+        self.inner.end_drag()
     }
 
     fn frame(&self) -> Result<Frame, WindowError> {

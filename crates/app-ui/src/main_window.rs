@@ -6,7 +6,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::{Direction, FeedStatus};
-use panban_platform::NativeWindow;
+use panban_platform::{NativeWindow, WindowController};
 use panban_watchlist::{Board, Symbol};
 
 use crate::app::PanBanApp;
@@ -31,6 +31,8 @@ struct Row {
 
 pub struct MainWindow {
     app: Entity<PanBanApp>,
+    /// True while the header is being dragged to move the window.
+    title_drag: bool,
     input: Entity<InputState>,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
@@ -74,6 +76,7 @@ impl MainWindow {
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
+            title_drag: false,
             input,
             _observe: observe,
             _subscriptions: vec![subscription],
@@ -122,9 +125,18 @@ impl MainWindow {
             .flex()
             .items_center()
             .gap_2()
-            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                window.start_window_move();
-            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.title_drag = true;
+                    if let Ok(native) = NativeWindow::new(&*window)
+                        && let Err(error) = native.begin_drag()
+                    {
+                        tracing::warn!(%error, "failed to start window drag");
+                    }
+                    cx.notify();
+                }),
+            )
             .child(div().size(px(6.0)).rounded_full().bg(rgba(if passthrough {
                 theme::WARN
             } else {
@@ -645,6 +657,25 @@ impl Render for MainWindow {
         let panel = div()
             .relative()
             .size_full()
+            .on_mouse_move(cx.listener(|this, _, window, cx| {
+                if this.title_drag {
+                    if let Ok(native) = NativeWindow::new(&*window) {
+                        let _ = native.drag_to_cursor();
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| {
+                    if this.title_drag {
+                        this.title_drag = false;
+                        if let Ok(native) = NativeWindow::new(&*window) {
+                            native.end_drag();
+                        }
+                    }
+                }),
+            )
             .flex()
             .flex_col()
             .rounded(px(theme::RADIUS_PANEL))

@@ -34,6 +34,13 @@ pub struct NativeWindow {
     window: Retained<NSWindow>,
     mtm: MainThreadMarker,
     resize: Cell<Option<ResizeState>>,
+    drag: Cell<Option<DragState>>,
+}
+
+#[derive(Clone, Copy)]
+struct DragState {
+    frame: Frame,
+    mouse: NSPoint,
 }
 
 impl NativeWindow {
@@ -49,6 +56,7 @@ impl NativeWindow {
         Ok(Self {
             window,
             mtm,
+            drag: Cell::new(None),
             resize: Cell::new(None),
         })
     }
@@ -181,6 +189,33 @@ impl WindowController for NativeWindow {
         self.window.setIgnoresMouseEvents(enabled);
         debug!(enabled, "applied mouse passthrough");
         Ok(())
+    }
+
+    fn begin_drag(&self) -> Result<(), WindowError> {
+        let frame = self.frame()?;
+        self.drag.set(Some(DragState {
+            frame,
+            mouse: NSEvent::mouseLocation(),
+        }));
+        Ok(())
+    }
+
+    fn drag_to_cursor(&self) -> Result<(), WindowError> {
+        let Some(state) = self.drag.get() else {
+            return Ok(());
+        };
+        let mouse = NSEvent::mouseLocation();
+        // Cocoa y grows upwards; our Frame y grows downwards.
+        let frame = Frame {
+            x: state.frame.x + (mouse.x - state.mouse.x).round() as i32,
+            y: state.frame.y - (mouse.y - state.mouse.y).round() as i32,
+            ..state.frame
+        };
+        self.apply_frame(frame)
+    }
+
+    fn end_drag(&self) {
+        self.drag.set(None);
     }
 
     fn set_position(&self, x: i32, y: i32) -> Result<(), WindowError> {

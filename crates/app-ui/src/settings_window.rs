@@ -7,7 +7,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::{DataSource, FeedStatus};
-use panban_platform::NativeWindow;
+use panban_platform::{NativeWindow, WindowController};
 
 use crate::app::PanBanApp;
 use crate::theme;
@@ -16,6 +16,8 @@ const WIDTH: f32 = 340.0;
 const HEIGHT: f32 = 506.0;
 
 pub struct SettingsWindow {
+    /// True while the header is being dragged.
+    title_drag: bool,
     app: Entity<PanBanApp>,
     opacity: Entity<SliderState>,
     detail_opacity: Entity<SliderState>,
@@ -67,6 +69,7 @@ impl SettingsWindow {
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
+            title_drag: false,
             opacity,
             detail_opacity,
             _observe: observe,
@@ -91,7 +94,9 @@ impl SettingsWindow {
                     .flex()
                     .items_center()
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
+                        if let Ok(native) = NativeWindow::new(&*window) {
+                            let _ = native.begin_drag();
+                        }
                     })
                     .child(
                         theme::text(13.0)
@@ -160,6 +165,25 @@ impl Render for SettingsWindow {
 
         div()
             .size_full()
+            .on_mouse_move(cx.listener(|this, _, window, cx| {
+                if this.title_drag {
+                    if let Ok(native) = NativeWindow::new(&*window) {
+                        let _ = native.drag_to_cursor();
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| {
+                    if this.title_drag {
+                        this.title_drag = false;
+                        if let Ok(native) = NativeWindow::new(&*window) {
+                            native.end_drag();
+                        }
+                    }
+                }),
+            )
             .flex()
             .flex_col()
             .rounded(px(theme::RADIUS_PANEL))

@@ -24,6 +24,8 @@ const MIN_HEIGHT: f32 = 220.0;
 const DEFAULT_KLINE_BARS: usize = 120;
 
 pub struct DetailWindow {
+    /// True while the header is being dragged.
+    title_drag: bool,
     app: Entity<PanBanApp>,
     hover: Option<Point<Pixels>>,
     chart_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -48,6 +50,7 @@ impl DetailWindow {
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
+            title_drag: false,
             applied_opacity: opacity_at_open,
             hover: None,
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -126,7 +129,9 @@ impl DetailWindow {
                     .justify_center()
                     .gap(px(1.0))
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.start_window_move();
+                        if let Ok(native) = NativeWindow::new(&*window) {
+                            let _ = native.begin_drag();
+                        }
                     })
                     .child(
                         div()
@@ -761,6 +766,25 @@ impl Render for DetailWindow {
 
         div()
             .size_full()
+            .on_mouse_move(cx.listener(|this, _, window, cx| {
+                if this.title_drag {
+                    if let Ok(native) = NativeWindow::new(&*window) {
+                        let _ = native.drag_to_cursor();
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| {
+                    if this.title_drag {
+                        this.title_drag = false;
+                        if let Ok(native) = NativeWindow::new(&*window) {
+                            native.end_drag();
+                        }
+                    }
+                }),
+            )
             .flex()
             .flex_col()
             .rounded(px(theme::RADIUS_PANEL))
