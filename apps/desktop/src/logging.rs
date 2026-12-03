@@ -128,14 +128,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn log_directory_ends_with_the_product_name() {
+    fn logs_live_under_a_panban_directory() {
+        // macOS: ~/Library/Logs/PanBan, Windows: %LOCALAPPDATA%\PanBan\logs —
+        // the leaf differs, the product directory does not.
         if let Some(dir) = log_dir() {
-            assert_eq!(
-                dir.file_name().and_then(|name| name.to_str()),
-                Some("PanBan"),
-                "logs live in a PanBan directory: {}",
-                dir.display()
-            );
+            let path = dir.to_string_lossy();
+            assert!(path.contains("PanBan"), "unexpected log directory: {path}");
         }
     }
 
