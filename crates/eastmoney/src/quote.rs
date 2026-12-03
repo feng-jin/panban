@@ -58,19 +58,62 @@ async fn fetch_many(
     symbols: &[Symbol],
 ) -> Result<Vec<Quote>, EastmoneyError> {
     let mut collected = Vec::with_capacity(symbols.len());
+    let mut failures: Vec<EastmoneyError> = Vec::new();
+
     for chunk in symbols.chunks(BATCH_SIZE) {
-        match fetch_batch(client, chunk).await {
-            Ok(quotes) if quotes.len() == chunk.len() => collected.extend(quotes),
-            Ok(_) | Err(_) => {
-                // Any mismatch falls back to the verified per-symbol endpoint;
-                // correctness beats request count.
-                for symbol in chunk {
-                    collected.push(fetch_single(client, symbol).await?);
+        // Keep whatever the batch returned and retry only the symbols it did
+        // not cover. A single delisted or suspended code must never throw away
+        // the quotes that did arrive: one bad row used to fail the whole
+        // refresh once the per-symbol fallback hit it.
+        let (mut quotes, missing) = match fetch_batch(client, chunk).await {
+            Ok(quotes) => split_missing(chunk, quotes),
+            // A shape/transport mismatch still falls back to the verified
+            // single-quote endpoint for the whole chunk.
+            Err(_) => (Vec::new(), chunk.to_vec()),
+        };
+        collected.append(&mut quotes);
+
+        for symbol in missing {
+            match fetch_single(client, &symbol).await {
+                Ok(quote) => collected.push(quote),
+                Err(error) => {
+                    tracing::debug!(%symbol, %error, "single quote unavailable");
+                    failures.push(error);
                 }
             }
         }
     }
+
+    if collected.is_empty() {
+        return Err(failures.into_iter().next().unwrap_or(EastmoneyError::Empty));
+    }
+    if !failures.is_empty() {
+        tracing::warn!(
+            failed = failures.len(),
+            total = symbols.len(),
+            "some symbols returned no quote"
+        );
+    }
     Ok(collected)
+}
+
+/// Splits a batch response into the quotes that arrived and the symbols that
+/// still need a single request. Order follows the request, so the UI keeps the
+/// watchlist order.
+fn split_missing(requested: &[Symbol], quotes: Vec<Quote>) -> (Vec<Quote>, Vec<Symbol>) {
+    let mut present: std::collections::HashMap<String, Quote> = quotes
+        .into_iter()
+        .map(|quote| (quote.symbol.code.clone(), quote))
+        .collect();
+    let mut kept = Vec::with_capacity(requested.len());
+    let mut missing = Vec::new();
+    for symbol in requested {
+        match present.remove(&symbol.code) {
+            Some(quote) => kept.push(quote),
+            None => missing.push(symbol.clone()),
+        }
+    }
+    (kept, missing)
 }
 
 async fn fetch_batch(
@@ -233,6 +276,49 @@ mod tests {
         let quotes = parse_batch(&object, &requested).unwrap();
         assert_eq!(quotes.len(), 1);
         assert_eq!(quotes[0].symbol.code, "000001");
+    }
+
+    #[test]
+    fn split_missing_keeps_the_quotes_that_arrived() {
+        let requested = [
+            Symbol::new("600519", Market::Shanghai),
+            Symbol::new("000001", Market::Shenzhen),
+            Symbol::new("920799", Market::Beijing),
+        ];
+        // The batch answered for the first and the last symbol only.
+        let body: Value = serde_json::json!({"rc":0,"data":{"diff":[
+            {"f2":1481.78,"f12":"600519","f14":"贵州茅台","f18":1481.06},
+            {"f2":36.24,"f12":"920799","f14":"艾融软件","f18":34.69}
+        ]}});
+        let quotes = parse_batch(&body, &requested).unwrap();
+        let (kept, missing) = split_missing(&requested, quotes);
+
+        assert_eq!(kept.len(), 2);
+        // Request order is preserved, not response order.
+        assert_eq!(kept[0].symbol.code, "600519");
+        assert_eq!(kept[1].symbol.code, "920799");
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].code, "000001");
+    }
+
+    #[test]
+    fn split_missing_ignores_rows_the_batch_skipped() {
+        // `parse_batch` drops a row with neither a price nor a previous close;
+        // the symbol must be retried instead of silently disappearing.
+        let requested = [
+            Symbol::new("600519", Market::Shanghai),
+            Symbol::new("000001", Market::Shenzhen),
+        ];
+        let body: Value = serde_json::json!({"rc":0,"data":{"diff":[
+            {"f2":1481.78,"f12":"600519","f14":"贵州茅台","f18":1481.06},
+            {"f2":"-","f12":"000001","f14":"平安银行","f18":"-"}
+        ]}});
+        let quotes = parse_batch(&body, &requested).unwrap();
+        assert_eq!(quotes.len(), 1);
+        let (kept, missing) = split_missing(&requested, quotes);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].code, "000001");
     }
 
     #[test]
