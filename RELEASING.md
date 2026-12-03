@@ -1,0 +1,102 @@
+# Releasing PanBan
+
+One path: conventional commits → `scripts/bump.sh` → a tag → the `release`
+workflow. There is no local "build and upload by hand" step.
+
+## Versioning
+
+- SemVer `MAJOR.MINOR.PATCH`. The single source of truth is
+  `[workspace.package].version` in `Cargo.toml`; the tag is `vX.Y.Z`.
+- The workflow fails if the tag and `Cargo.toml` disagree, so a release cannot
+  be built from a half-bumped tree.
+- Pre-release: `vX.Y.Z-rc.1`. Tags containing `-` are published as pre-releases,
+  and `releases/latest` (what the in-app updater reads) keeps pointing at the
+  last stable version.
+
+## Commit convention
+
+Release notes are generated from commit subjects, so they have to be
+conventional: `type(scope): summary`, where type is one of
+`feat fix perf refactor docs test build ci chore revert style`.
+
+`git-cliff` groups `feat` under *Added*, `fix` under *Fixed*, and so on, and
+drops `build`/`ci`/`test`/`chore` from the notes. A PR check rejects subjects
+that match no type at all, because those commits would silently vanish from the
+notes.
+
+## Cut a release
+
+```bash
+git checkout main && git pull
+scripts/bump.sh 0.2.0
+```
+
+That script:
+
+1. refuses to run on a dirty tree, off `main`, or with an existing tag;
+2. bumps `Cargo.toml` and refreshes `Cargo.lock`;
+3. regenerates `CHANGELOG.md` with `git-cliff` (skipped with a warning if the
+   tool is not installed);
+4. commits `chore(release): v0.2.0`, tags `v0.2.0`, pushes both.
+
+Pushing the tag starts `.github/workflows/release.yml`.
+
+## What the release workflow does
+
+1. Builds three artifacts: macOS arm64 (cross-built on an Intel runner), macOS
+   x64, and the Windows Inno Setup installer.
+2. Generates the release body from the commits between the previous tag and this
+   one; if `git-cliff` cannot be installed it falls back to a commit list rather
+   than publishing an empty body.
+3. Writes `SHA256SUMS`, `updates.json` and its Ed25519 signature, then verifies
+   that signature against the public key compiled into `crates/updater` — the
+   exact check the app performs.
+4. Creates a **draft** release, uploads every asset, attests build provenance,
+   and only then publishes. A failed upload therefore never leaves a partial
+   release behind, and re-running only replaces assets.
+
+Re-running without a new tag: **Actions → release → Run workflow → tag**. The
+job is idempotent (`gh release upload --clobber`), so retrying after a transient
+failure is safe.
+
+## Required secrets
+
+- `PANBAN_UPDATE_KEY`: base64 of the Ed25519 private key whose public half is
+  `UPDATE_PUBLIC_KEY_HEX` in `crates/updater/src/lib.rs`.
+  Missing → the publish job fails by design: an unsigned manifest is not
+  installable by the app.
+- `GITHUB_TOKEN` is provided by Actions; the workflow asks for
+  `contents: write`, `id-token: write`, `attestations: write`.
+
+## What is not automated yet
+
+Code signing needs credentials the repository does not hold:
+
+- macOS: Developer ID certificate + notarisation. Today the bundle is ad-hoc
+  signed, so Gatekeeper blocks the first download.
+- Windows: Authenticode for the installer, otherwise SmartScreen warns.
+
+Both are documented in the README. Once a certificate exists, sign in the bundle
+/ installer step and keep the same tag flow; nothing else changes.
+
+## Verify a published release
+
+```bash
+# From the release assets
+sha256sum -c SHA256SUMS          # macOS: shasum -a 256 -c SHA256SUMS
+python3 scripts/verify_manifest.py updates.json updates.json.sig
+gh attestation verify PanBan-macos-arm64.zip -R feng-jin/panban
+```
+
+## Rollback
+
+- To make clients see the previous version again:
+  `gh release edit v0.2.0 --prerelease`. `releases/latest` then serves the
+  previous stable release, which is what the updater reads.
+- To withdraw a build entirely: delete the release and the tag, fix, and cut a
+  new patch version. Do not reuse a tag — clients compare versions, not tags.
+
+## Changelog
+
+`CHANGELOG.md` is generated. Do not hand-edit it: the next `bump.sh` rewrites it
+from the same commit range, and the release body is the matching section.

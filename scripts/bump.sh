@@ -24,8 +24,18 @@ open(path, "w").write(text)
 PY
 
 cargo update -p panban --offline >/dev/null 2>&1 || true
+
+# The release body is generated from the commits between tags; regenerating the
+# file here keeps CHANGELOG.md and the release notes identical.
+if command -v git-cliff >/dev/null 2>&1; then
+    git-cliff --config cliff.toml --tag "v$VERSION" -o CHANGELOG.md
+    git add CHANGELOG.md
+else
+    echo "note: git-cliff is not installed; CHANGELOG.md was not regenerated" >&2
+fi
+
 git add Cargo.toml Cargo.lock
-git commit -q -m "chore: release v$VERSION"
+git commit -q -m "chore(release): v$VERSION"
 git push origin main
 git tag -a "v$VERSION" -m "PanBan $VERSION"
 git push origin "v$VERSION"

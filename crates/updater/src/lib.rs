@@ -75,6 +75,10 @@ pub fn manifest_url() -> String {
 pub struct Manifest {
     pub version: String,
     pub notes: String,
+    /// ISO-8601 publish time. Optional: an older manifest without it still
+    /// parses, and nothing in the app depends on it yet.
+    #[serde(default)]
+    pub pub_date: Option<String>,
     pub assets: Assets,
 }
 
@@ -142,9 +146,23 @@ mod tests {
         }"#;
         let manifest: Manifest = serde_json::from_str(json).unwrap();
         assert_eq!(manifest.version, "0.2.0");
+        // A manifest without a publish date still parses.
+        assert!(manifest.pub_date.is_none());
         assert_eq!(manifest.assets.macos_arm64.unwrap().size, 10);
         assert!(manifest.assets.macos_x64.is_none());
         assert_eq!(manifest.assets.windows_x64.unwrap().sha256, "bb");
+    }
+
+    #[test]
+    fn reads_the_publish_date_when_present() {
+        let json = r#"{
+            "version": "0.2.0",
+            "notes": "",
+            "pub_date": "2026-12-03T18:00:00Z",
+            "assets": {}
+        }"#;
+        let manifest: Manifest = serde_json::from_str(json).unwrap();
+        assert_eq!(manifest.pub_date.as_deref(), Some("2026-12-03T18:00:00Z"));
     }
 
     #[test]

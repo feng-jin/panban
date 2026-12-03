@@ -7,6 +7,7 @@ import hashlib
 import json
 import pathlib
 import sys
+from datetime import datetime, timezone
 
 PLATFORMS = {
     "PanBan-macos-arm64.zip": "macos-arm64",
@@ -46,7 +47,14 @@ def main() -> int:
     if not assets:
         print("no platform archive found", file=sys.stderr)
         return 1
-    manifest = {"version": version, "notes": notes, "assets": assets}
+    manifest = {
+        "version": version,
+        "notes": notes,
+        # ISO-8601 UTC; the app ignores it today but every updater manifest
+        # carries one (Tauri's latest.json does).
+        "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "assets": assets,
+    }
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "updates.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"

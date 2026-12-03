@@ -3,17 +3,28 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # Re-run a failed publish without re-tagging: the workflow is idempotent.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)publish, e.g. v0.2.0"
+        required: true
+        type: string
 
 permissions:
   contents: write
+  # Needed by the build-provenance attestation.
+  id-token: write
+  attestations: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.inputs.tag || github.ref }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: "13.0"
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
   macos-arm64:
@@ -22,6 +33,8 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
@@ -40,6 +53,8 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
@@ -55,6 +70,8 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
@@ -69,7 +86,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/panban.exe dist/PanBan.exe
           choco install innosetup -y --no-progress
-          $version = "${{ github.ref_name }}".TrimStart("v")
+          $version = "${{ env.RELEASE_TAG }}".TrimStart("v")
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "packaging\windows\PanBan.iss"
       - uses: actions/upload-artifact@v4
         with:
@@ -80,41 +97,89 @@ jobs:
     needs: [macos-arm64, macos-x64, windows-x64]
     runs-on: ubuntu-latest
     steps:
+      # Full history: git-cliff needs the previous tag to scope the notes.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: assets
           merge-multiple: true
-      - name: Manifest and signature
-        env:
-          VERSION: ${{ github.ref_name }}
-          UPDATE_KEY: ${{ secrets.PANBAN_UPDATE_KEY }}
+
+      - name: Tag matches Cargo.toml
         run: |
-          VERSION="${VERSION#v}"
+          VERSION="${RELEASE_TAG#v}"
           CARGO_VERSION="$(python3 -c "import re;print(re.search(r'^version = \"([^\"]+)\"', open('Cargo.toml').read(), re.M).group(1))")"
           if [ "$VERSION" != "$CARGO_VERSION" ]; then
             echo "::error::tag $VERSION does not match Cargo.toml $CARGO_VERSION"
             exit 1
           fi
+
+      # Degrade to a plain commit list rather than failing the release if the
+      # install step is unavailable; scripts/release_notes.sh handles both.
+      - uses: taiki-e/install-action@v2
+        continue-on-error: true
+        with:
+          tool: git-cliff
+
+      - name: Release notes
+        run: |
+          ./scripts/release_notes.sh "$RELEASE_TAG" > release-notes.md
+          test -s release-notes.md
+          cat release-notes.md
+
+      - name: Manifest and signature
+        env:
+          UPDATE_KEY: ${{ secrets.PANBAN_UPDATE_KEY }}
+        run: |
           if [ -z "$UPDATE_KEY" ]; then
             echo "::error::PANBAN_UPDATE_KEY is missing: an unsigned manifest is not installable, so the release is refused"
             exit 1
           fi
+          VERSION="${RELEASE_TAG#v}"
           python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" assets feng-jin/panban assets
           printf '%s\n' "$UPDATE_KEY" | base64 -d > update-key.pem
           openssl pkeyutl -sign -inkey update-key.pem -rawin -in assets/updates.json -out /tmp/manifest.sig
           base64 -w0 /tmp/manifest.sig > assets/updates.json.sig
           rm -f update-key.pem
           echo "manifest signed"
+
       # The app verifies with the key compiled into crates/updater; prove the
       # published signature matches it instead of learning from a user.
       - name: Verify the signature the app will check
         run: python3 scripts/verify_manifest.py assets/updates.json assets/updates.json.sig
-      - name: Create release
+
+      - name: Checksums
+        run: |
+          cd assets
+          sha256sum ./*.zip ./*.exe updates.json updates.json.sig > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        # Supply-chain metadata is a bonus, not a gate: a provenance outage must
+        # not block a release whose signature chain is already verified.
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: assets/*
+
+      - name: Draft, upload, publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "PanBan ${GITHUB_REF_NAME#v}" \
-            --notes "$(git log -1 --pretty=%s)" \
-            assets/*.zip assets/*.exe assets/updates.json assets/updates.json.sig
+          PRERELEASE=""
+          case "$RELEASE_TAG" in *-*) PRERELEASE="--prerelease" ;; esac
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "release exists; replacing its assets"
+          else
+            gh release create "$RELEASE_TAG" \
+              --draft \
+              --title "PanBan ${RELEASE_TAG#v}" \
+              --notes-file release-notes.md
+          fi
+          gh release upload "$RELEASE_TAG" assets/* --clobber
+          # Draft first, publish last: a failed upload never shows a partial
+          # release, and a re-run only has to replace assets.
+          gh release edit "$RELEASE_TAG" --draft=false $PRERELEASE

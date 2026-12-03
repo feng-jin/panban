@@ -163,6 +163,21 @@ authoritative check.
 
 `cargo audit` runs in CI; Dependabot opens weekly cargo updates.
 
+## Releasing
+
+Releases are cut from conventional commits, in one path:
+
+```bash
+scripts/bump.sh 0.2.0
+```
+
+That bumps `Cargo.toml`, regenerates `CHANGELOG.md` with `git-cliff`, commits,
+tags and pushes. The tag starts `.github/workflows/release.yml`, which builds the
+three artifacts, writes `SHA256SUMS` and the signed update manifest, verifies the
+signature against the key compiled into the app, and publishes a draft-then-live
+GitHub release. See [RELEASING.md](RELEASING.md) for the secrets it needs, how to
+re-run a failed publish, and how to roll back.
+
 ## Icons
 
 Sources live in `assets/`. `icon.svg` is the 1024px app icon (824px rounded
