@@ -121,6 +121,9 @@ impl Store {
 
     fn from_connection(conn: Connection) -> Result<Self, StorageError> {
         conn.pragma_update(None, "journal_mode", "WAL").ok();
+        // Two instances (or a backup tool) can hold the write lock for a moment.
+        // Waiting is better than losing a watchlist edit to SQLITE_BUSY.
+        conn.busy_timeout(std::time::Duration::from_secs(2))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self { conn };
         store.migrate()?;

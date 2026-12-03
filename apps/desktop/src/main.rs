@@ -10,9 +10,32 @@ use panban_sina::SinaClient;
 use panban_storage::Store;
 use tracing::{error, info};
 
+mod logging;
+
 fn main() {
-    init_logging();
-    info!("starting PanBan");
+    logging::init();
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        os = std::env::consts::OS,
+        arch = std::env::consts::ARCH,
+        "starting PanBan"
+    );
+
+    // A second copy would duplicate the tray item, lose the hotkey and race the
+    // database. Claim the slot first and bring the running copy forward instead.
+    let _instance = match panban_platform::instance::InstanceGuard::acquire() {
+        Ok(guard) => Some(guard),
+        Err(panban_platform::instance::InstanceError::AlreadyRunning) => {
+            info!("another instance is already running; focusing it");
+            panban_platform::instance::focus_existing();
+            return;
+        }
+        Err(error) => {
+            // Losing the guard is annoying, refusing to start is worse.
+            error!(%error, "single-instance guard unavailable");
+            None
+        }
+    };
 
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
@@ -62,16 +85,4 @@ fn main() {
         panban_platform::app_icon::install();
         cx.activate(true);
     });
-}
-
-fn init_logging() {
-    use tracing_subscriber::EnvFilter;
-
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("panban=info,panban_ui=info,panban_platform=info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .with_writer(std::io::stderr)
-        .try_init();
 }
