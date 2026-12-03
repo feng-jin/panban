@@ -9,6 +9,8 @@ use panban_core::{Direction, FeedStatus};
 use panban_platform::{NativeWindow, WindowController};
 use panban_watchlist::{Board, Symbol};
 
+use gpui_kit::component::input::Escape;
+
 use crate::app::PanBanApp;
 use crate::format;
 use crate::metrics;
@@ -401,6 +403,10 @@ impl MainWindow {
 
         div()
             .id("search-page")
+            .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                cx.stop_propagation();
+                this.app.update(cx, |app, cx| app.close_search(cx));
+            }))
             .size_full()
             .rounded(px(theme::RADIUS_PANEL))
             .bg(rgba(theme::PANEL_SOLID))
@@ -695,7 +701,12 @@ impl Render for MainWindow {
         };
 
         let panel = match row_menu {
-            Some(menu) => div().size_full().relative().child(panel).child(menu).into_any_element(),
+            Some(menu) => div()
+                .size_full()
+                .relative()
+                .child(panel)
+                .child(menu)
+                .into_any_element(),
             None => panel,
         };
 
