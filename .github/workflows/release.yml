@@ -104,7 +104,7 @@ jobs:
           fetch-depth: 0
       # Not "assets": that directory exists in the repository (icons, menubar
       # artwork) and a global upload glob would publish the artwork too.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
