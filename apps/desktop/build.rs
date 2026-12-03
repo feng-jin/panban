@@ -8,7 +8,6 @@ fn main() {
         resource.set("ProductName", "PanBan");
         resource.set("FileDescription", "PanBan 盯盘");
         resource.set("LegalCopyright", "行情数据来自公开接口，仅供个人参考");
-        resource.set_version_info(winresource::VersionInfo::default());
         if let Err(error) = resource.compile() {
             println!("cargo:warning=windows resource failed: {error}");
         }
