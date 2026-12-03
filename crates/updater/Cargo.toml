@@ -13,7 +13,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 ed25519-dalek = { version = "3" }
 sha2 = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
 # Same TLS stack as the quote providers: native-tls (Security.framework /
 # Schannel). reqwest 0.13 defaults to rustls+aws-lc, whose C build breaks
