@@ -3,13 +3,20 @@ updates:
   - package-ecosystem: cargo
     directory: "/"
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    open-pull-requests-limit: 2
     groups:
-      rust-patch:
+      # One PR for everything below a major bump; majors get their own PR
+      # because they routinely need code changes.
+      rust-minor:
         applies-to: version-updates
-        update-types: ["patch"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: monthly
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]

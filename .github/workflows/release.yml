@@ -27,26 +27,8 @@ env:
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
-  # A tag can be cut from a tree that was never pushed, so the release runs the
-  # same gate as CI before anything is built or published.
-  checks:
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_TAG }}
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.100.0"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-
   macos-arm64:
     # Built on the Intel runner: arm64 macOS runners are not available for this
-    needs: checks
     # repository, and cross-compiling is reliable for a pure Rust binary.
     runs-on: macos-15-intel
     steps:
@@ -69,7 +51,6 @@ jobs:
 
   macos-x64:
     runs-on: macos-15-intel
-    needs: checks
     steps:
       - uses: actions/checkout@v4
         with:
@@ -87,7 +68,6 @@ jobs:
 
   windows-x64:
     runs-on: windows-2022
-    needs: checks
     steps:
       - uses: actions/checkout@v4
         with:

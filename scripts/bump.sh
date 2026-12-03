@@ -23,6 +23,25 @@ assert count == 1, "workspace version not found"
 open(path, "w").write(text)
 PY
 
+# The release workflow builds but does not run tests (that would compile the
+# workspace twice). Refuse to tag a commit whose CI never passed; skip with
+# PANBAN_SKIP_CI_CHECK=1 for an emergency.
+if [ "${PANBAN_SKIP_CI_CHECK:-0}" != "1" ]; then
+    if command -v gh >/dev/null 2>&1; then
+        HEAD_SHA="$(git rev-parse HEAD)"
+        conclusion="$(gh run list --workflow=build --branch main --limit 30 \
+            --json headSha,conclusion,event \
+            --jq "[.[] | select(.headSha == \"$HEAD_SHA\" and .event == \"push\")][0].conclusion" 2>/dev/null || true)"
+        if [ "$conclusion" != "success" ]; then
+            echo "build on $HEAD_SHA is ${conclusion:-not found}; push main, wait for a green run, or set PANBAN_SKIP_CI_CHECK=1" >&2
+            exit 1
+        fi
+        echo "preflight: build on $HEAD_SHA is green"
+    else
+        echo "note: gh is not installed; skipping the CI preflight" >&2
+    fi
+fi
+
 cargo update -p panban --offline >/dev/null 2>&1 || true
 
 # The release body is generated from the commits between tags; regenerating the
