@@ -76,12 +76,29 @@ pub struct KlineData {
     pub bars: Vec<Bar>,
 }
 
+/// Sorts a series by timestamp and keeps the **last** sample of every
+/// timestamp.
+///
+/// A provider repeats the newest bar/point while the session is open, so the
+/// later copy carries the fresher close. `Vec::dedup_by_key` keeps the *first*
+/// of a run, which would pin the chart to the stale sample.
+fn sort_and_keep_latest<T>(items: &mut Vec<T>, timestamp: impl Fn(&T) -> i64) {
+    items.sort_by_key(&timestamp);
+    let mut deduped: Vec<T> = Vec::with_capacity(items.len());
+    for item in items.drain(..) {
+        match deduped.last_mut() {
+            Some(last) if timestamp(last) == timestamp(&item) => *last = item,
+            _ => deduped.push(item),
+        }
+    }
+    *items = deduped;
+}
+
 impl IntradayData {
     pub fn sanitize(mut self) -> Self {
         self.points
             .retain(|point| point.price.is_finite() && point.price > 0.0);
-        self.points.sort_by_key(|point| point.timestamp);
-        self.points.dedup_by_key(|point| point.timestamp);
+        sort_and_keep_latest(&mut self.points, |point| point.timestamp);
         for point in &mut self.points {
             if !point.avg_price.is_finite() || point.avg_price <= 0.0 {
                 point.avg_price = point.price;
@@ -125,10 +142,7 @@ impl KlineData {
                 && bar.low > 0.0
                 && bar.close > 0.0
         });
-        self.bars.sort_by_key(|bar| bar.timestamp);
-        // A later duplicate wins: providers repeat the last bar while a trading
-        // day is still open.
-        self.bars.dedup_by_key(|bar| bar.timestamp);
+        sort_and_keep_latest(&mut self.bars, |bar| bar.timestamp);
         for bar in &mut self.bars {
             bar.high = bar.high.max(bar.open).max(bar.close).max(bar.low);
             bar.low = bar.low.min(bar.open).min(bar.close);
@@ -277,6 +291,11 @@ mod tests {
         let repaired = data.bars[1];
         assert!(repaired.high >= repaired.close);
         assert!(repaired.low <= repaired.open);
+        // The later sample must be the one that survives: a provider repeats
+        // the open bar with a fresher close while the day is still trading.
+        assert_eq!(repaired.close, 11.5);
+        assert_eq!(repaired.open, 10.0);
+        assert_eq!(repaired.high, 12.0);
     }
 
     #[test]
@@ -307,6 +326,24 @@ mod tests {
         assert_eq!(data.points[1].avg_price, 11.0);
         // Pre-close falls back to the first point.
         assert_eq!(data.pre_close, 10.0);
+    }
+
+    #[test]
+    fn duplicate_points_keep_the_later_sample() {
+        let data = IntradayData {
+            symbol: symbol(),
+            pre_close: 10.0,
+            points: vec![
+                point(1, 10.0, 10.0),
+                point(2, 10.4, 10.2),
+                point(2, 10.9, 10.5),
+            ],
+        }
+        .sanitize();
+        assert_eq!(data.points.len(), 2);
+        assert_eq!(data.points[1].timestamp, 2);
+        assert_eq!(data.points[1].price, 10.9);
+        assert_eq!(data.points[1].avg_price, 10.5);
     }
 
     #[test]
