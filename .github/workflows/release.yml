@@ -102,9 +102,11 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
+      # Not "assets": that directory exists in the repository (icons, menubar
+      # artwork) and a global upload glob would publish the artwork too.
       - uses: actions/download-artifact@v4
         with:
-          path: assets
+          path: release-assets
           merge-multiple: true
 
       - name: Tag matches Cargo.toml
@@ -138,21 +140,21 @@ jobs:
             exit 1
           fi
           VERSION="${RELEASE_TAG#v}"
-          python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" assets feng-jin/panban assets
+          python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" release-assets feng-jin/panban release-assets
           printf '%s\n' "$UPDATE_KEY" | base64 -d > update-key.pem
-          openssl pkeyutl -sign -inkey update-key.pem -rawin -in assets/updates.json -out /tmp/manifest.sig
-          base64 -w0 /tmp/manifest.sig > assets/updates.json.sig
+          openssl pkeyutl -sign -inkey update-key.pem -rawin -in release-assets/updates.json -out /tmp/manifest.sig
+          base64 -w0 /tmp/manifest.sig > release-assets/updates.json.sig
           rm -f update-key.pem
           echo "manifest signed"
 
       # The app verifies with the key compiled into crates/updater; prove the
       # published signature matches it instead of learning from a user.
       - name: Verify the signature the app will check
-        run: python3 scripts/verify_manifest.py assets/updates.json assets/updates.json.sig
+        run: python3 scripts/verify_manifest.py release-assets/updates.json release-assets/updates.json.sig
 
       - name: Checksums
         run: |
-          cd assets
+          cd release-assets
           sha256sum ./*.zip ./*.exe updates.json updates.json.sig > SHA256SUMS
           cat SHA256SUMS
 
@@ -162,7 +164,7 @@ jobs:
         continue-on-error: true
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: assets/*
+          subject-path: release-assets/*
 
       - name: Draft, upload, publish
         env:
@@ -179,7 +181,7 @@ jobs:
               --title "PanBan ${RELEASE_TAG#v}" \
               --notes-file release-notes.md
           fi
-          gh release upload "$RELEASE_TAG" assets/* --clobber
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
           # Draft first, publish last: a failed upload never shows a partial
           # release, and a re-run only has to replace assets.
           gh release edit "$RELEASE_TAG" --draft=false $PRERELEASE

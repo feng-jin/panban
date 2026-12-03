@@ -11,7 +11,7 @@ description = "Update manifest, version comparison and download for PanBan."
 serde = { workspace = true }
 serde_json.workspace = true
 thiserror.workspace = true
-ed25519-dalek = { version = "2", features = ["std"] }
+ed25519-dalek = { version = "3" }
 sha2 = "0.10"
 base64 = "0.22"
 hex = "0.4"
