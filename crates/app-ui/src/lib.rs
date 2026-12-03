@@ -4,6 +4,7 @@ pub mod drag;
 pub mod format;
 pub mod main_window;
 pub mod metrics;
+pub mod rows;
 pub mod settings_window;
 pub mod theme;
 pub mod window_shell;

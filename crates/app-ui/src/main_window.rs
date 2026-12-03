@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use crate::drag::DragState;
 use crate::format;
 use crate::metrics::MainLayout;
+use crate::rows;
 use crate::theme;
 use panban_state::{PanBanApp, UiRequest};
 
@@ -57,7 +58,7 @@ impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let color = theme::change_color(self.direction);
         let font = self.font_size;
-        let secondary = (font * 0.73).clamp(7.5, 11.0);
+        let text = rows::RowText::preview(font);
         div()
             .w(px(self.width))
             .flex()
@@ -71,24 +72,18 @@ impl Render for DragPreview {
             .border_color(rgba(theme::ACCENT))
             .shadow_lg()
             .child(div().w(px(3.0)).h(px(28.0)).rounded_full().bg(rgba(color)))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .child(theme::text(font).child(self.name.clone()))
-                    .child(theme::mono(self.code.clone(), secondary, theme::TEXT_FAINT)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(1.0))
-                    .child(theme::mono(self.price.clone(), font, color))
-                    .child(theme::mono(self.change.clone(), secondary, color)),
-            )
+            .child(div().flex_1().child(rows::identity(
+                self.name.clone(),
+                self.code.clone(),
+                None::<SharedString>,
+                text,
+            )))
+            .child(rows::values(
+                self.price.clone(),
+                self.change.clone(),
+                self.direction,
+                text,
+            ))
             // A short fade-in makes the card feel picked up rather than
             // teleported under the cursor.
             .with_animation(
@@ -332,7 +327,6 @@ impl MainWindow {
         row: Row,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let color = theme::change_color(row.direction);
         let selected = self.app.read(cx).detail.symbol.as_ref() == Some(&row.symbol);
         let symbol = row.symbol.clone();
         // A stable id follows the stock across reorders, so hover/click state
@@ -347,9 +341,7 @@ impl MainWindow {
             change: row.change.clone(),
             direction: row.direction,
         };
-        let font = layout.list_font;
-        let secondary = layout.secondary_font;
-        let board_font = layout.board_font;
+        let row_text = rows::RowText::from_layout(&layout);
         let view = cx.entity();
 
         let row = div()
@@ -410,7 +402,7 @@ impl MainWindow {
                     price: drag.price.clone(),
                     change: drag.change.clone(),
                     direction: drag.direction,
-                    font_size: font,
+                    font_size: row_text.name,
                     width: layout.preview_width,
                 })
             })
@@ -422,39 +414,13 @@ impl MainWindow {
             .on_drop(cx.listener(move |this, dragged: &WatchDrag, _, cx| {
                 this.finish_drag(dragged, index, cx);
             }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        theme::text(font)
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(row.name),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(theme::mono(row.code, secondary, theme::TEXT_FAINT))
-                            .child(
-                                div()
-                                    .text_size(px(board_font))
-                                    .text_color(rgba(theme::TEXT_FAINT))
-                                    .child(row.board),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(2.0))
-                    .child(theme::mono(row.price, font, color))
-                    .child(theme::mono(row.change, secondary, color)),
-            );
+            .child(rows::identity(
+                row.name,
+                row.code,
+                Some(row.board),
+                row_text,
+            ))
+            .child(rows::values(row.price, row.change, row.direction, row_text));
 
         let Some(offset) = self.drag.slide.get(&symbol).copied() else {
             return row.into_any_element();
@@ -824,28 +790,12 @@ impl MainWindow {
                                 .update(cx, |app, cx| app.add_symbol(&hit_for_add, cx));
                             fit_height(this, window, cx);
                         }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(theme::text(layout.list_font).child(name))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px((layout.row_pad * 0.5).max(3.0)))
-                                        .child(theme::mono(
-                                            code,
-                                            layout.secondary_font,
-                                            theme::TEXT_FAINT,
-                                        ))
-                                        .child(
-                                            div()
-                                                .text_size(px(layout.board_font))
-                                                .text_color(rgba(theme::TEXT_FAINT))
-                                                .child(board),
-                                        ),
-                                ),
-                        )
+                        .child(rows::identity(
+                            name,
+                            code,
+                            Some(board),
+                            rows::RowText::search(&layout),
+                        ))
                         .child(if already {
                             div()
                                 .text_size(px(layout.secondary_font))

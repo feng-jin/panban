@@ -110,8 +110,8 @@ impl SettingsWindow {
         let _ = cx;
         div()
             .h(px(40.0))
-            .pl(px(14.0))
-            .pr(px(8.0))
+            .pl(px(theme::space::XL))
+            .pr(px(theme::space::M))
             .flex()
             .items_center()
             .justify_between()
@@ -128,7 +128,7 @@ impl SettingsWindow {
                         cx.listener(|_, _, window, _| window.start_window_move()),
                     )
                     .child(
-                        theme::text(13.0)
+                        theme::text(theme::type_size::TITLE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("设置"),
                     ),
@@ -145,7 +145,7 @@ impl SettingsWindow {
         div()
             .mt(px(12.0))
             .mb(px(2.0))
-            .child(theme::caption(10.0).child(title))
+            .child(theme::caption(theme::type_size::SMALL).child(title))
     }
 
     fn slider_row(
@@ -157,15 +157,19 @@ impl SettingsWindow {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .py(px(7.0))
+            .gap(px(theme::space::S))
+            .py(px(theme::space::M))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(theme::text(12.5).child(label))
-                    .child(theme::mono(percent, 11.0, theme::TEXT_MUTED)),
+                    .child(theme::text(theme::type_size::BODY).child(label))
+                    .child(theme::mono(
+                        percent,
+                        theme::type_size::LABEL,
+                        theme::TEXT_MUTED,
+                    )),
             )
             .child(Slider::new(state).w_full())
     }
@@ -229,10 +233,10 @@ impl Render for SettingsWindow {
                 };
                 div()
                     .id(id)
-                    .px(px(9.0))
-                    .py(px(3.0))
+                    .px(px(theme::space::L))
+                    .py(px(theme::space::XS))
                     .rounded(px(6.0))
-                    .text_size(px(10.5))
+                    .text_size(px(theme::type_size::SMALL))
                     .cursor(CursorStyle::PointingHand)
                     .bg(rgba(if selected {
                         theme::ACCENT
@@ -266,10 +270,10 @@ impl Render for SettingsWindow {
                 };
                 div()
                     .id(id)
-                    .px(px(8.0))
-                    .py(px(3.0))
+                    .px(px(theme::space::M))
+                    .py(px(theme::space::XS))
                     .rounded(px(6.0))
-                    .text_size(px(10.5))
+                    .text_size(px(theme::type_size::SMALL))
                     .cursor(CursorStyle::PointingHand)
                     .bg(rgba(if selected {
                         theme::ACCENT
@@ -304,8 +308,8 @@ impl Render for SettingsWindow {
                     .min_h(px(0.0))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px(px(16.0))
-                    .pb(px(10.0))
+                    .px(px(theme::space::XXL))
+                    .pb(px(theme::space::L))
                     .child(Self::section("窗口"))
                     .child(theme::setting_row(
                         "始终置顶",
@@ -370,7 +374,7 @@ impl Render for SettingsWindow {
                     .when_some(autostart_error, |this, error| {
                         this.child(
                             div()
-                                .text_size(px(9.5))
+                                .text_size(px(theme::type_size::CAPTION))
                                 .text_color(rgba(theme::WARN))
                                 .child(error),
                         )
@@ -380,20 +384,23 @@ impl Render for SettingsWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .py(px(7.0))
+                            .py(px(theme::space::M))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(2.0))
-                                    .child(theme::text(12.5).child("刷新频率"))
-                                    .child(theme::caption(10.5).child("隐藏时自动降到 15 秒")),
+                                    .gap(px(theme::space::XXS))
+                                    .child(theme::text(theme::type_size::BODY).child("刷新频率"))
+                                    .child(
+                                        theme::caption(theme::type_size::SMALL)
+                                            .child("隐藏时自动降到 15 秒"),
+                                    ),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.0))
+                                    .gap(px(theme::space::XS))
                                     .children(refresh_chips),
                             ),
                     )
@@ -402,27 +409,29 @@ impl Render for SettingsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
-                            .py(px(7.0))
+                            .gap(px(theme::space::XS))
+                            .py(px(theme::space::M))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(theme::text(12.5).child("数据源"))
+                                    .child(theme::text(theme::type_size::BODY).child("数据源"))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(4.0))
+                                            .gap(px(theme::space::XS))
                                             .children(source_chips),
                                     ),
                             )
-                            .child(theme::caption(10.0).child(data_source.note()))
+                            .child(
+                                theme::caption(theme::type_size::SMALL).child(data_source.note()),
+                            )
                             .when_some(source_error, |this, error| {
                                 this.child(
                                     div()
-                                        .text_size(px(9.5))
+                                        .text_size(px(theme::type_size::CAPTION))
                                         .text_color(rgba(theme::WARN))
                                         .child(error),
                                 )
@@ -434,17 +443,19 @@ impl Render for SettingsWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .py(px(7.0))
+                            .py(px(theme::space::M))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(2.0))
-                                    .child(theme::text(12.5).child("唤回窗口"))
-                                    .child(theme::caption(10.5).child(match &hotkey_error {
-                                        Some(error) => error.clone(),
-                                        None => "点击穿透后按它恢复交互".to_string(),
-                                    })),
+                                    .gap(px(theme::space::XXS))
+                                    .child(theme::text(theme::type_size::BODY).child("唤回窗口"))
+                                    .child(theme::caption(theme::type_size::SMALL).child(
+                                        match &hotkey_error {
+                                            Some(error) => error.clone(),
+                                            None => "点击穿透后按它恢复交互".to_string(),
+                                        },
+                                    )),
                             )
                             .child(theme::mono(
                                 hotkey,
@@ -459,9 +470,9 @@ impl Render for SettingsWindow {
             )
             .child(
                 div()
-                    .px(px(16.0))
-                    .pb(px(12.0))
-                    .pt(px(5.0))
+                    .px(px(theme::space::XXL))
+                    .pb(px(theme::space::XL))
+                    .pt(px(theme::space::S))
                     .border_t(px(1.0))
                     .border_color(rgba(theme::SURFACE))
                     .flex()
@@ -469,7 +480,7 @@ impl Render for SettingsWindow {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(9.5))
+                            .text_size(px(theme::type_size::CAPTION))
                             .text_color(rgba(theme::TEXT_FAINT))
                             .child(format!("盘伴 v{}", env!("CARGO_PKG_VERSION"))),
                     )
@@ -477,10 +488,10 @@ impl Render for SettingsWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(theme::space::S))
                             .child(
                                 div()
-                                    .text_size(px(9.0))
+                                    .text_size(px(theme::type_size::CAPTION))
                                     .text_color(rgba(update_color))
                                     .child(update_text),
                             )

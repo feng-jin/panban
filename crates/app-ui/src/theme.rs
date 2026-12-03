@@ -83,6 +83,31 @@ pub fn change_color(direction: panban_core::Direction) -> u32 {
     }
 }
 
+/// Spacing rhythm. Four-point steps with a half step at the tight end; the
+/// dense desktop surface needs 6/10 more often than a 8-only scale allows.
+pub mod space {
+    pub const XXS: f32 = 2.0;
+    pub const XS: f32 = 4.0;
+    pub const S: f32 = 6.0;
+    pub const M: f32 = 8.0;
+    pub const L: f32 = 10.0;
+    pub const XL: f32 = 12.0;
+    pub const XXL: f32 = 16.0;
+    pub const XXXL: f32 = 20.0;
+}
+
+/// Type roles rather than raw sizes, so a window cannot invent a 9.25pt label.
+pub mod type_size {
+    pub const FAINT: f32 = 8.5;
+    pub const CAPTION: f32 = 9.5;
+    pub const SMALL: f32 = 10.5;
+    pub const LABEL: f32 = 11.0;
+    pub const BODY: f32 = 12.0;
+    pub const TITLE: f32 = 13.0;
+    pub const HEADER: f32 = 14.0;
+    pub const HERO: f32 = 18.0;
+}
+
 /// Text in PanBan's primary tone.
 pub fn text(size: f32) -> Div {
     div().text_size(px(size)).text_color(rgba(TEXT))

@@ -149,11 +149,11 @@ impl DetailWindow {
 
         div()
             .h(px(50.0))
-            .pl(px(16.0))
-            .pr(px(8.0))
+            .pl(px(theme::space::XXL))
+            .pr(px(theme::space::M))
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(theme::space::L))
             .child(
                 div()
                     .id("detail-titlebar")
@@ -172,16 +172,20 @@ impl DetailWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(theme::space::S))
                             .child(
-                                theme::text(14.0)
+                                theme::text(theme::type_size::HEADER)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(name),
                             )
-                            .child(theme::mono(code, 10.0, theme::TEXT_FAINT))
+                            .child(theme::mono(
+                                code,
+                                theme::type_size::SMALL,
+                                theme::TEXT_FAINT,
+                            ))
                             .child(
                                 div()
-                                    .text_size(px(9.0))
+                                    .text_size(px(theme::type_size::CAPTION))
                                     .text_color(rgba(theme::TEXT_FAINT))
                                     .child(board),
                             ),
@@ -193,8 +197,8 @@ impl DetailWindow {
                     .flex_col()
                     .items_end()
                     .gap(px(1.0))
-                    .child(theme::mono(price_text, 18.0, color))
-                    .child(theme::mono(change_text, 10.5, color)),
+                    .child(theme::mono(price_text, theme::type_size::HERO, color))
+                    .child(theme::mono(change_text, theme::type_size::SMALL, color)),
             )
             .child(
                 theme::glyph_button("detail-close", "×").on_click(cx.listener(
@@ -217,10 +221,10 @@ impl DetailWindow {
                           cx: &mut Context<Self>| {
             div()
                 .id(id)
-                .px(px(10.0))
-                .py(px(3.0))
+                .px(px(theme::space::L))
+                .py(px(theme::space::XS))
                 .rounded(px(6.0))
-                .text_size(px(11.0))
+                .text_size(px(theme::type_size::LABEL))
                 .cursor(CursorStyle::PointingHand)
                 .text_color(rgba(if selected {
                     theme::TEXT
@@ -260,7 +264,7 @@ impl DetailWindow {
 
         div()
             .h(px(30.0))
-            .px(px(16.0))
+            .px(px(theme::space::XXL))
             .flex()
             .items_center()
             .justify_between()
@@ -268,7 +272,7 @@ impl DetailWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(2.0))
+                    .gap(px(theme::space::XXS))
                     .child(tab_button(
                         "tab-intraday",
                         "分时",
@@ -288,11 +292,14 @@ impl DetailWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(theme::caption(9.5).child(format!("成交量 {volume_text}")))
+                    .gap(px(theme::space::M))
+                    .child(
+                        theme::caption(theme::type_size::CAPTION)
+                            .child(format!("成交量 {volume_text}")),
+                    )
                     .child(
                         div()
-                            .text_size(px(9.5))
+                            .text_size(px(theme::type_size::CAPTION))
                             .text_color(rgba(theme::TEXT_FAINT))
                             .child(adjustment.unwrap_or_default()),
                     ),
@@ -306,7 +313,7 @@ impl DetailWindow {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(11.0))
+            .text_size(px(theme::type_size::LABEL))
             .text_color(rgba(theme::TEXT_MUTED))
             .child(message.to_string())
             .into_any_element()
@@ -320,10 +327,10 @@ impl DetailWindow {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(8.0))
+            .gap(px(theme::space::M))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(theme::type_size::LABEL))
                     .text_color(rgba(theme::WARN))
                     .child(message),
             )
@@ -358,12 +365,12 @@ impl DetailWindow {
             .flex_col()
             .justify_between()
             .items_end()
-            .pr(px(6.0))
-            .py(px(2.0))
+            .pr(px(theme::space::S))
+            .py(px(theme::space::XXS))
             .children(
                 labels
                     .into_iter()
-                    .map(|label| theme::mono(label, 9.0, theme::TEXT_FAINT)),
+                    .map(|label| theme::mono(label, theme::type_size::CAPTION, theme::TEXT_FAINT)),
             )
     }
 
@@ -380,7 +387,7 @@ impl DetailWindow {
             .children(
                 labels
                     .into_iter()
-                    .map(|label| theme::mono(label, 9.0, theme::TEXT_FAINT)),
+                    .map(|label| theme::mono(label, theme::type_size::CAPTION, theme::TEXT_FAINT)),
             )
     }
 
@@ -673,14 +680,14 @@ impl DetailWindow {
             div()
                 .flex()
                 .items_center()
-                .gap(px(3.0))
+                .gap(px(theme::space::XS))
                 .child(
                     div()
-                        .text_size(px(9.0))
+                        .text_size(px(theme::type_size::CAPTION))
                         .text_color(rgba(theme::TEXT_FAINT))
                         .child(label.to_string()),
                 )
-                .child(theme::mono(value, 9.5, color))
+                .child(theme::mono(value, theme::type_size::CAPTION, color))
         };
         let price = |value: f64| {
             if value > 0.0 {
@@ -801,13 +808,25 @@ impl DetailWindow {
         };
 
         div()
-            .px(px(16.0))
-            .py(px(5.0))
+            .px(px(theme::space::XXL))
+            .py(px(theme::space::S))
             .flex()
             .flex_col()
-            .gap(px(3.0))
-            .child(div().flex().items_center().gap(px(12.0)).children(first))
-            .child(div().flex().items_center().gap(px(12.0)).children(second))
+            .gap(px(theme::space::XS))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::space::XL))
+                    .children(first),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::space::XL))
+                    .children(second),
+            )
             .into_any_element()
     }
 }
