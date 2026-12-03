@@ -30,7 +30,7 @@ jobs:
   # A tag can be cut from a tree that was never pushed, so the release runs the
   # same gate as CI before anything is built or published.
   checks:
-    runs-on: macos-14
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
