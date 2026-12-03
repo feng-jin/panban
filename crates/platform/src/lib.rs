@@ -7,6 +7,7 @@
 
 pub mod events;
 pub mod hotkey;
+pub mod keyboard;
 pub mod tray;
 pub mod window;
 

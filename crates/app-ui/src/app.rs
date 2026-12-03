@@ -991,6 +991,16 @@ impl PanBanApp {
                     }
                     self.show_main_window();
                 }
+                PlatformEvent::Key(panban_platform::events::AppKey::Escape) => {
+                    if self.search.open {
+                        self.close_search(cx);
+                    } else if self.row_menu.is_some() {
+                        self.close_row_menu(cx);
+                    } else {
+                        self.hide_main_window();
+                    }
+                }
+                PlatformEvent::Key(_) => {}
                 PlatformEvent::ShowMainWindow => self.show_main_window(),
                 PlatformEvent::HideMainWindow => self.hide_main_window(),
                 PlatformEvent::Quit => cx.quit(),

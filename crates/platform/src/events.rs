@@ -10,8 +10,19 @@ use std::sync::Mutex;
 
 use tracing::warn;
 
+/// Semantic keys the platform layer recognises. UI decides what they mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppKey {
+    Escape,
+    Enter,
+    Up,
+    Down,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformEvent {
+    /// A key pressed while one of our windows had focus.
+    Key(AppKey),
     /// The global hotkey was pressed: turn click-through off so the user can
     /// interact with the window again.
     RestoreInteraction,

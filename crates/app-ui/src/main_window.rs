@@ -9,8 +9,6 @@ use panban_core::{Direction, FeedStatus};
 use panban_platform::{NativeWindow, WindowController};
 use panban_watchlist::{Board, Symbol};
 
-use gpui_kit::component::input::Escape;
-
 use crate::app::PanBanApp;
 use crate::format;
 use crate::metrics;
@@ -58,6 +56,11 @@ impl MainWindow {
                 }
                 InputEvent::Focus | InputEvent::Blur => {}
             });
+
+        // Capture Escape before the input method can swallow it.
+        if let Err(error) = panban_platform::keyboard::install_local_key_monitor(&*window) {
+            tracing::warn!(%error, "failed to install the key monitor");
+        }
 
         // Adopt the native window and apply the persisted settings.
         match NativeWindow::new(&*window) {
@@ -403,10 +406,6 @@ impl MainWindow {
 
         div()
             .id("search-page")
-            .on_action(cx.listener(|this, _: &Escape, _, cx| {
-                cx.stop_propagation();
-                this.app.update(cx, |app, cx| app.close_search(cx));
-            }))
             .size_full()
             .rounded(px(theme::RADIUS_PANEL))
             .bg(rgba(theme::PANEL_SOLID))
