@@ -1,0 +1,36 @@
+; Per-user installer: keeps the app under LocalAppData so the built-in updater
+; can replace its own exe without an elevation prompt.
+#ifndef AppVersion
+#define AppVersion "0.1.0"
+#endif
+
+[Setup]
+AppId={{8E3E1C55-6E8E-4C1B-9C55-4A2B1D9E7F10}
+AppName=PanBan
+AppVersion={#AppVersion}
+AppPublisher=PanBan
+DefaultDirName={localappdata}\Programs\PanBan
+DefaultGroupName=PanBan
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+OutputDir=..\..\dist
+OutputBaseFilename=PanBan-{#AppVersion}-setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayIcon={app}\PanBan.exe
+ArchitecturesInstallIn64BitMode=x64compatible
+SetupIconFile=..\..\assets\icon.ico
+
+[Files]
+Source: "..\..\dist\PanBan.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{userprograms}\PanBan"; Filename: "{app}\PanBan.exe"
+Name: "{userdesktop}\PanBan"; Filename: "{app}\PanBan.exe"; Tasks: desktopicon
+
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"
+
+[Run]
+Filename: "{app}\PanBan.exe"; Flags: nowait postinstall skipifsilent

@@ -400,13 +400,10 @@ impl MainWindow {
         };
 
         div()
-            .id("search-overlay")
-            .absolute()
-            .inset_0()
-            .rounded(px(0.0))
+            .id("search-page")
+            .size_full()
+            .rounded(px(theme::RADIUS_PANEL))
             .bg(rgba(theme::PANEL_SOLID))
-            // Swallow clicks so they never reach the header buttons underneath.
-            .on_mouse_down(MouseButton::Left, |_, _, _| {})
             .flex()
             .flex_col()
             .p(px(10.0))
@@ -657,7 +654,8 @@ impl Render for MainWindow {
         }
 
         body = body.child(self.list(rows, cx));
-        let panel = div()
+
+        let main_panel = div()
             .relative()
             .size_full()
             .on_mouse_move(cx.listener(|this, _, window, cx| {
@@ -688,15 +686,17 @@ impl Render for MainWindow {
             .child(body)
             .child(self.footer(cx));
 
+        // Search replaces the whole panel: no overlay, so a click can never slip
+        // through to the list or the header buttons underneath.
         let panel = if search_open {
-            panel.child(self.search_overlay(cx))
+            self.search_overlay(cx).into_any_element()
         } else {
-            panel
+            main_panel.into_any_element()
         };
-        let panel = if let Some(menu) = row_menu {
-            panel.child(menu)
-        } else {
-            panel
+
+        let panel = match row_menu {
+            Some(menu) => div().size_full().relative().child(panel).child(menu).into_any_element(),
+            None => panel,
         };
 
         div().size_full().child(panel)
