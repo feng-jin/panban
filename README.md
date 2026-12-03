@@ -1,231 +1,202 @@
-# PanBan 盘伴
+# 盘伴 PanBan
 
-A lightweight A-share watchlist that lives on the desktop instead of taking
-over the screen. Built with Rust, GPUI and GPUI Kit.
+**给 A 股上班族的桌面悬浮盯盘工具。**
 
-## Status
+上班摸鱼想瞄一眼自选股，又不想让行情软件占满屏幕？盘伴把自选股放进一个常驻桌面角落的小窗口：无边框、可置顶、可半透明、可点击穿透。红涨绿跌一眼扫到；需要细看时再打开分时和日 K，看完收起，不打断手头的事。
 
-V1 features implemented and verified on macOS (Apple Silicon):
+[![版本](https://img.shields.io/github/v/release/feng-jin/panban)](https://github.com/feng-jin/panban/releases/latest)
+![平台](https://img.shields.io/badge/macOS%2013%2B%20%7C%20Windows%2010%2F11-6e6e73)
 
-- floating, frameless, frosted watchlist window with rounded corners; its
-  height hugs the content (header + rows + footer) while the width stays
-  resizable
-- always-on-top, window opacity and click-through; the title bar is dragged
-  with GPUI's own window move (the OS move on Windows), not a native drag loop;
-  a drag lock in settings freezes the window in place
-- global shortcut `⌥⇧Space` (macOS) / `Ctrl+Shift+Space` (Windows) restores
-  interaction; the menu bar (macOS) / notification area (Windows) entry shows the
-  watchlist status, a show/hide toggle, checkable 始终置顶 / 点击穿透 / 锁定位置
-  switches, settings, check-for-updates and quit; Escape closes the search/menu/cancels a drag,
-  then hides the floating window; Cmd+W (Ctrl+W on Windows) hides it
-- watchlist with A-share colour rules, search by name or code (live Eastmoney
-  search), add, drag-to-reorder with a lifted preview, insertion line and a
-  short settle animation (edge auto-scroll included; 上移/下移 also in the
-  right-click menu), delete, empty state
-- a compact floating watchlist; clicking a row selects it and opens (or
-  focuses) the separate detail window with intraday and daily-K tabs, a
-  crosshair, pan and zoom. The right-click menu also opens the detail window
-  for a specific stock
-- settings panel grouped into 窗口 (topmost, click-through, compact, drag lock,
-  window/detail opacity), 启动与刷新 (launch at login, 3/5/10/30 s cadence),
-  行情 (东方财富 / 新浪财经) and 快捷键, with an About line for version and
-  updates; Escape closes it
-- SQLite persistence for watchlist, settings, window position/size and quote
-  caches, restored on restart
-- feed health states: 正常 / 延迟 / 陈旧 / 已断开 / 休市, with a 15s poll while
-  the window is hidden instead of 3s
+> 当前版本 **0.2.0**。macOS 版已可用；Windows 版已提供安装包，但尚未在 Windows 真机上验证，欢迎试用并反馈问题。
 
-### Verification status
+## 为什么用盘伴
 
-macOS (Apple Silicon), 2026-12-03: window creation/rendering, Escape handling,
-hide/show, the global-hotkey wake path, always-on-top on/off, window opacity,
-click-through, watchlist drag-to-reorder (insertion line, FLIP settle, edge
-auto-scroll, persisted across restart), the compact/standard floating-window
-profiles (live resize, persisted), and the settings/detail windows were
-exercised end to end.
+- **不抢屏**：一个小窗贴在屏幕角落，高度随自选数量变化，不占满桌面。
+- **不打扰**：可以半透明、点击穿透，也可以随时隐藏；开启点击穿透后，鼠标会直接落到下层应用，需要时按快捷键唤回。
+- **不上传**：不需要账号，自选股和设置只保存在本机。
+- **够用就好**：搜索、自选、分时、日 K，没有复杂的指标和交易功能。
 
-Still verify by hand: native title-bar dragging, tray menu actions, multiple
-Spaces / full-screen apps, and Chinese IME composition. Windows code is
-compile-checked but not run there.
+## 功能
 
-Market data comes from one of two providers, selectable in settings and
-persisted: Sina Finance (`crates/sina`, the default) or Eastmoney
-(`crates/eastmoney`). Sina is the fallback for networks where Eastmoney's quote
-edge is unreachable; it returns unadjusted prices and daily bars without an
-amount.
+### 悬浮窗
 
-Sina was verified end to end from this machine: snapshot quotes, the search
-suggest endpoint, 1-minute bars (used as the intraday chart) and daily bars all
-render in the app. Caveats: first intraday bar is 09:31, daily volume arrives as
-shares (converted to lots), and there is no adjustment parameter.
+- 无边框、圆角、毛玻璃质感；高度随自选股数量自动变化，宽度可以拖动调整。
+- 始终置顶、整窗不透明度、点击穿透、锁定位置、紧凑悬浮窗，都可以在设置里单独开关。
+- 拖动标题栏移动窗口；位置、大小和大部分设置会自动记住，下次启动原样恢复。点击穿透出于安全考虑不会保留，重启后自动关闭。
+- 隐藏只是收起，不会退出；菜单栏图标和全局快捷键随时可以唤回。
 
-Eastmoney's public endpoints (`crates/eastmoney`) were verified as follows:
+### 自选股
 
-- stock search (`searchapi.eastmoney.com/api/suggest/get`) — verified, used by
-  the running app
-- realtime single quote (`push2.eastmoney.com/api/qt/stock/get`) — verified,
-  including the live prices shown in the app once
+- 按名称或代码搜索，输入「茅台」「600519」都能找到；回车添加第一条结果，也可以直接点搜索结果。
+- 遵循 A 股习惯：红涨、绿跌、平盘灰。
+- 拖拽排序带抬起预览、插入线和边缘自动滚动；右键菜单也支持上移、下移。
+- 右键可以「独立窗口查看」或「删除自选」；列表为空时会显示添加引导。
+- 点击某一行会选中它，并打开对应的详情窗。
 
-Batch quotes, intraday (`trends2`) and daily K (`kline`) parsing is implemented
-from the documented response contracts but could **not** be verified end to end:
-the quote edge (`push2*.eastmoney.com/api/qt/*`) drops this network's requests
-most of the time (empty replies, HTTP 000) and only occasionally answered. Those
-three paths validate every column and fall back to the verified single-quote
-endpoint when a batch response does not match, and the UI shows an explicit
-error with a retry button instead of pretending to have data. Re-verify them
-with `cargo run -p panban-eastmoney --example probe` on a network that can reach
-the endpoints, and record the real fixtures in `docs/eastmoney-api.md`.
+### 详情窗
 
-Windows code is written and type-checked
-(`cargo check --target x86_64-pc-windows-msvc -p panban-platform`) but has not
-been run on Windows hardware.
+- 「分时」和「日 K」两个页签。
+- 十字光标跟随鼠标；图表可以拖动平移，滚轮缩放。
+- 详情窗有不透明度滑块，可以和主悬浮窗分开调。
 
-## Install / run
+### 菜单栏与快捷键
 
-macOS app bundle:
+- 菜单栏（macOS）或通知区域（Windows）常驻盘伴图标，第一行显示「N 只 · 行情状态」。
+- 菜单里可以直接显示或隐藏悬浮窗，切换始终置顶、点击穿透、锁定位置，也可以打开设置、检查更新或退出。
+- 开启点击穿透后，窗口不再接收鼠标；按全局快捷键即可恢复，菜单栏里的菜单也能关掉。
 
-```bash
-./scripts/bundle-macos.sh
-open dist/PanBan.app
-```
+### 行情与本地数据
 
-The bundle is ad-hoc signed; distribution needs a Developer ID certificate and
-notarisation, otherwise Gatekeeper blocks a first download. The Windows
-installer is unsigned, so SmartScreen warns until an Authenticode certificate is
-used.
+- 刷新频率可选 3、5、10、30 秒；窗口隐藏后会自动放慢刷新，减少不必要的网络请求。
+- 窗口底部实时显示行情状态：行情正常、行情延迟、数据陈旧、已断开、休市。
+- 数据源可切换：新浪财经（默认）或东方财富；切换后立即生效，并会记住选择。
+- 自选、设置、窗口位置和图表缓存都保存在本机，重启后自动恢复。
+- 重复启动不会多开，自选和设置也不会被覆盖。
+- macOS 支持在应用内检查、下载和安装更新；Windows 检查更新后会提示新版本，需要到 GitHub 发布页手动下载安装。
 
-Windows (built in CI) ships a single artifact: the Inno Setup installer
-`PanBan-<version>-setup.exe`. It is also the in-app update payload, so there is
-no separate portable exe to keep in sync. The installer is per-user (under
-`LocalAppData`, no elevation) and the release build uses the GUI subsystem, so
-launching it never opens a console window.
+## 它不做什么
 
-The in-app installer is macOS-only for now: on Windows the settings panel checks
-for a new version and points at the release page instead of offering an install
-it cannot perform.
+- 不连接券商，不能下单，也不会读取你的持仓和账户。
+- 不荐股，不提供买卖信号或复杂技术指标。
+- 不需要登录，不把自选和设置上传到任何服务器。
 
-## Requirements
+## 安装
 
-- Rust 1.100.0 (pinned in `rust-toolchain.toml`; GPUI 0.3.15 needs
-  `str::trim_prefix`, stabilised in 1.100)
-- macOS 13+ on Apple Silicon or Intel, or Windows 10/11 x86_64
-- No system SDK beyond the stock Xcode command line tools on macOS
+### 下载
 
-## Run
+从 [GitHub 发布页](https://github.com/feng-jin/panban/releases/latest) 下载对应版本：
 
-```bash
-cargo run -p panban
-```
+| 系统 | 文件 |
+| --- | --- |
+| macOS（Apple Silicon） | `PanBan-macos-arm64.zip` |
+| macOS（Intel） | `PanBan-macos-x64.zip` |
+| Windows 10 / 11（64 位） | `PanBan-<version>-setup.exe` |
 
-Logs go to `~/Library/Logs/PanBan/panban.log`
-(`%LOCALAPPDATA%\PanBan\logs` on Windows) and to stderr; the file rotates once
-past 5 MB and a panic is recorded there before the process exits. Raise detail
-with `RUST_LOG=debug`.
+macOS 解压后把 `PanBan.app` 拖进「应用程序」。Windows 双击安装包即可，按当前用户安装，不需要管理员权限。
 
-A second launch focuses the running window instead of starting another copy
-(one tray item, one hotkey, one writer on the database).
+### 首次打开
 
-State is persisted in SQLite at `~/Library/Application Support/PanBan/panban.sqlite3`
-(macOS) or `%APPDATA%\PanBan\panban.sqlite3` (Windows):
+macOS 版没有做 Apple 公证，Windows 安装包也没有代码签名，系统可能先拦一下：
 
-| table | contents |
-|---|---|
-| `watchlist` | code, market, name, order, added time |
-| `settings` | always-on-top, opacity 50–100%, click-through, detail opacity 50–100%, compact mode, drag lock, refresh cadence, launch-at-login, data source |
-| `window_state` | main/detail window position and size |
-| `intraday_cache` / `kline_cache` | last successful series with TTL and payload version |
+- **macOS**：右键点 `PanBan.app` 选「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
+- **Windows**：SmartScreen 提示时点「更多信息」→「仍要运行」。
 
-Quotes themselves are not stored; only these caches, so a restart starts from
-the cached series and refreshes immediately.
+### 系统要求
 
-## Checks
+- macOS 13 Ventura 或更高（Apple Silicon / Intel）。
+- Windows 10 / 11（64 位）。
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-```
+## 第一次使用
 
-`PANBAN_MOCK=1 cargo run -p panban` runs the UI against deterministic mock
-quotes instead of the network.
+1. **添加自选**：点窗口里的搜索框，输入名称或代码（如「茅台」「600519」），回车添加第一条结果；也可以直接点搜索结果。
+2. **调整位置**：拖标题栏移动窗口，拖窗口边缘调整宽度；高度会随自选数量自动变化。
+3. **看详情**：点某一行打开分时 / 日 K 详情窗；拖动图表平移，滚轮缩放，鼠标划过查看十字光标。
+4. **收起窗口**：按 `⌘W`（Windows 为 `Ctrl+W`）隐藏，或按 `Esc`；之后从菜单栏图标或全局快捷键唤回。
+5. **按需调整**：打开「设置」，改透明度、刷新频率、数据源等。
 
-Windows-specific compile check (needs the Windows target installed):
-`rustup target add x86_64-pc-windows-msvc`, then
-`cargo check --target x86_64-pc-windows-msvc -p panban-platform`. That crate
-holds every `cfg(windows)` line the app has (window, tray, hotkey, single
-instance).
+## 快捷键
 
-The rest of the workspace cannot be cross-checked from macOS: `gpui-pre`'s build
-script runs `llvm-rc` for its Windows manifest, and neither the stock toolchain
-nor `cargo xwin` provides it without a separate LLVM install. The `windows` job
-in `build.yml` lints and tests the whole workspace on Windows, which is the
-authoritative check.
+| 操作 | macOS | Windows |
+| --- | --- | --- |
+| 唤回窗口 / 恢复交互 | `⌥⇧Space` | `Ctrl+Shift+Space` |
+| 关闭搜索或菜单、取消拖拽；再按一次隐藏窗口 | `Esc` | `Esc` |
+| 隐藏窗口 | `⌘W` | `Ctrl+W` |
 
-`cargo audit` runs in CI; Dependabot opens weekly cargo updates.
+当前版本不支持自定义快捷键。如果快捷键被其他应用占用，设置里会显示提示。
 
-## Releasing
+## 设置里能改什么
 
-Releases are cut from conventional commits, in one path:
+| 分组 | 设置 | 说明 |
+| --- | --- | --- |
+| 窗口 | 始终置顶 | 窗口浮在其他应用上方 |
+|  | 点击穿透 | 鼠标点击落到下层应用；按快捷键恢复，重启后自动关闭 |
+|  | 紧凑悬浮窗 | 更小的窗口、行高和字号 |
+|  | 锁定位置 | 拖动标题栏不再移动窗口 |
+|  | 悬浮窗不透明度 | 在 50%–100% 之间调整 |
+|  | 详情窗不透明度 | 在 50%–100% 之间调整 |
+| 启动与刷新 | 开机自动启动 | 登录后自动打开盘伴 |
+|  | 刷新频率 | 3 / 5 / 10 / 30 秒可选 |
+| 行情 | 数据源 | 新浪财经或东方财富 |
+| 快捷键 | 唤回窗口 | 显示当前的全局快捷键 |
 
-```bash
-scripts/bump.sh 0.2.0
-```
+## 行情说明
 
-That bumps `Cargo.toml`, regenerates `CHANGELOG.md` with `git-cliff`, commits,
-tags and pushes. The tag starts `.github/workflows/release.yml`, which builds the
-three artifacts, writes `SHA256SUMS` and the signed update manifest, verifies the
-signature against the key compiled into the app, and publishes a draft-then-live
-GitHub release. See [RELEASING.md](RELEASING.md) for the secrets it needs, how to
-re-run a failed publish, and how to roll back.
+### 刷新与状态
 
-## Icons
+默认每 3 秒刷新一次，可以在设置里改成 5、10 或 30 秒。窗口隐藏后会自动放慢刷新。
 
-Sources live in `assets/`. `icon.svg` is the 1024px app icon (824px rounded
-square on Apple's grid), `icon-small.svg` is the bolder variant used by the
-16px and 20px Windows frames, and `menubar.svg` is the macOS status item
-template — black shapes only, so AppKit recolours it for light and dark menu
-bars.
+窗口底部会显示当前行情状态：
 
-After editing an SVG, re-export `icon.png` / `icon-small.png` at 1024px with a
-transparent background and run:
+| 状态 | 含义 |
+| --- | --- |
+| 行情正常 | 最近一次刷新正常 |
+| 行情延迟 | 刷新开始变慢，可能是网络较慢 |
+| 数据陈旧 | 多个刷新周期都没有成功刷新，建议检查网络或切换数据源 |
+| 已断开 | 连续刷新失败，界面会保留上一次的数据 |
+| 休市 | 非交易时段，显示最近一次收盘数据 |
 
-```bash
-./scripts/make-icons.sh
-```
+盘伴按 A 股交易时间判断休市：周一至周五 9:30–11:30、13:00–15:00。法定节假日没有单独判断，节假日里看到的通常是节前收盘数据。
 
-which writes `icon.icns` (10 slots), `icon.ico` (9 frames: 16, 20, 24, 32, 40,
-48, 64, 128, 256) and `menubar.pdf` (vector, transparent). The Windows
-executable gets its icon from `icon.ico` through `apps/desktop/build.rs`; the
-status item reads `Contents/Resources/menubar.pdf` and falls back to the text
-title `盘` when the bundle does not contain it.
+### 数据源
 
-`cargo run` produces a bare executable with no bundle, so `platform::app_icon`
-and the status item fall back to the artwork compiled into the binary
-(`include_bytes!` of `assets/icon.png` and `assets/menubar.pdf`), which keeps a
-development run looking like the shipped app. A bundle copy still wins when it
-exists.
+| 数据源 | 特点 | 需要注意 |
+| --- | --- | --- |
+| 新浪财经（默认） | 日常看价、分时、日 K | 不复权；日 K 没有成交额；分时第一根是 09:31 |
+| 东方财富 | 前复权日 K、成交额 | 部分行情接口对网络比较敏感，可能刷新失败 |
 
-## Layout
+两个数据源的口径不完全一样：新浪财经提供不复权数据，东方财富支持前复权。想看复权日 K 和成交额，可以切到东方财富；如果切换后一直刷新失败，换回新浪财经即可。
 
-```text
-apps/desktop        binary: logging, GPUI bootstrap, provider selection
-crates/platform     minimal native layer (AppKit, Win32): topmost, opacity,
-                    click-through, tray, global hotkey and the single-instance
-                    guard; no GPUI, and no view reaches into AppKit/Win32
-crates/app-ui       GPUI views only: windows, chart drawing, design tokens,
-                    drag state; depends on state, not on SQLite or HTTP
-crates/app-state    application state: watchlist, quotes, feed health, settings,
-                    persistence, update flow; queues UiRequest for the views
-crates/app-core     models, feed health rules, trading clock, MarketData contract
-crates/http         shared throttled HTTP client (runtime, retry, TLS)
-crates/eastmoney    Eastmoney provider (implements MarketData)
-crates/sina         Sina provider (implements MarketData)
-crates/watchlist    Symbol/market rules and the watchlist
-crates/chart-data   chart models, sanitising, viewport maths
-crates/storage      SQLite migrations, watchlist/settings/window/cache
-crates/updater      manifest, signature and the platform installer
-```
+## 你的数据
 
-Dependencies point in one direction: views depend on state, state depends on
-storage/providers/platform, and `app-core` depends on no transport. That is what
-keeps "the UI never performs I/O" true rather than aspirational.
+盘伴不需要账号，也不会上传自选和设置。所有内容都保存在本机：
+
+| 内容 | macOS | Windows |
+| --- | --- | --- |
+| 本地数据 | `~/Library/Application Support/PanBan/panban.sqlite3` | `%APPDATA%\PanBan\panban.sqlite3` |
+| 日志 | `~/Library/Logs/PanBan/panban.log` | `%LOCALAPPDATA%\PanBan\logs` |
+
+- 自选股、窗口设置、窗口位置，以及最近一次成功加载的分时 / 日 K 缓存，都保存在本地数据库里；行情不会长期保存，重启后会先显示缓存，再自动刷新。
+- 想彻底重置，退出盘伴后删除数据库文件即可；下次启动会恢复默认设置，自选也会清空。
+- 卸载：macOS 把 `PanBan.app` 移到废纸篓；Windows 在「设置 → 应用」里卸载。需要的话再手动删除上面的数据目录。
+
+## 常见问题
+
+**窗口不见了，怎么找回来？**
+
+先看菜单栏（Windows 通知区域）里的盘伴图标，点「显示悬浮窗」；或者按全局快捷键 `⌥⇧Space` / `Ctrl+Shift+Space`。如果图标和快捷键都没有反应，从菜单栏图标里选「退出盘伴」，再重新打开；重复启动不会多开。
+
+**开启了点击穿透，鼠标点不到窗口了？**
+
+这是点击穿透的正常表现：鼠标会落到下层应用。按全局快捷键恢复交互，或者从菜单栏图标里的菜单关掉「点击穿透」。
+
+**行情一直不动，或者显示「休市」？**
+
+先确认是不是交易时间（周一至周五 9:30–11:30、13:00–15:00）。非交易时段显示休市和收盘数据是正常的。交易时间里如果一直「数据陈旧」或「已断开」，检查网络，或在设置里换一个数据源。
+
+**为什么日 K 没有成交额，或者价格和券商不一样？**
+
+新浪财经提供的是不复权数据，日 K 也没有成交额。想看前复权日 K 和成交额，可以在设置里切到东方财富。两个数据源的口径不同，和券商软件也可能有细微差异。
+
+**第一次打开被系统拦住了？**
+
+macOS 版没有做 Apple 公证，Windows 安装包也没有代码签名，所以系统会提示。按「首次打开」里的步骤允许一次即可。
+
+**Windows 版能用吗？**
+
+安装包已经提供，但还没有在 Windows 真机上充分验证。如果遇到问题，欢迎到 Issues 反馈。
+
+**怎么更新？自选会丢吗？**
+
+macOS 在设置底部点「检查更新」，有新版本可以直接下载安装；Windows 检查更新后会提示新版本，到 [GitHub 发布页](https://github.com/feng-jin/panban/releases/latest) 下载安装包覆盖安装即可。自选和设置保存在应用之外的数据目录里，更新后不会丢失。
+
+## 反馈
+
+遇到问题或有建议，欢迎到 [GitHub Issues](https://github.com/feng-jin/panban/issues) 反馈。附上系统版本、盘伴版本和日志，会更容易定位问题。
+
+## 许可证
+
+[MIT](LICENSE)
+
+## 免责声明
+
+盘伴只用于个人查看行情，不构成任何投资建议。行情数据来自第三方公开接口，可能存在延迟、缺失或错误，实际交易请以券商提供的行情和成交为准。请遵守数据提供方的使用条款，不要高频请求或用于商业分发。
