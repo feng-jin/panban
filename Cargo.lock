@@ -5091,6 +5091,7 @@ name = "panban"
 version = "0.1.3"
 dependencies = [
  "anyhow",
+ "futures-lite",
  "gpui-kit",
  "panban-core",
  "panban-eastmoney",
@@ -5098,6 +5099,8 @@ dependencies = [
  "panban-sina",
  "panban-storage",
  "panban-ui",
+ "panban-watchlist",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
  "winresource",
