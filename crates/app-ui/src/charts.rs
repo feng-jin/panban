@@ -16,6 +16,30 @@ use panban_chart::{Bar, IntradayData, KlineData, PriceRange, max_intraday_volume
 use crate::theme;
 
 pub const AXIS_WIDTH: f32 = 46.0;
+
+/// 09:30..11:30 and 13:00..15:00, one slot per minute.
+const SESSION_SLOTS: usize = 241;
+
+/// Minute slot inside a trading session, so a chart always spans the full day
+/// even while prices are still arriving.
+pub fn intraday_slot(timestamp_ms: i64) -> usize {
+    use chrono::{FixedOffset, TimeZone};
+    let Some(offset) = FixedOffset::east_opt(8 * 3600) else {
+        return 0;
+    };
+    let Some(local) = offset.timestamp_millis_opt(timestamp_ms).single() else {
+        return 0;
+    };
+    use chrono::Timelike;
+    let minutes = local.hour() as i64 * 60 + local.minute() as i64;
+    let slot = if minutes <= 11 * 60 + 30 {
+        minutes - (9 * 60 + 30)
+    } else {
+        120 + (minutes - 13 * 60)
+    };
+    slot.clamp(0, SESSION_SLOTS as i64 - 1) as usize
+}
+
 pub const TIME_AXIS_HEIGHT: f32 = 16.0;
 const VOLUME_FRACTION: f32 = 0.24;
 const MIN_VOLUME_HEIGHT: f32 = 38.0;
@@ -193,7 +217,8 @@ pub fn intraday_chart(
     canvas(
         move |bounds, _window, _cx| {
             layout_out.set(bounds);
-            ChartLayout::new(bounds, price, max_volume, 0, count)
+            // The x axis is always a full session: 09:30-11:30, 13:00-15:00.
+            ChartLayout::new(bounds, price, max_volume, 0, SESSION_SLOTS)
         },
         move |_bounds, layout, window, _cx| {
             paint_grid(window, &layout);
@@ -203,7 +228,7 @@ pub fn intraday_chart(
                 .max(px(1.0))
                 .min(px(6.0));
             for (index, sample) in paint_data.points.iter().enumerate() {
-                let x = layout.point_x(index);
+                let x = layout.point_x(intraday_slot(sample.timestamp));
                 // Tick direction, not "above yesterday's close": otherwise a
                 // whole day below the previous close paints green even when a
                 // minute ticks up.
@@ -244,7 +269,7 @@ pub fn intraday_chart(
             let mut price_line = PathBuilder::stroke(px(1.6));
             let mut avg_line = PathBuilder::stroke(px(1.0));
             for (index, sample) in paint_data.points.iter().enumerate() {
-                let x = layout.point_x(index);
+                let x = layout.point_x(intraday_slot(sample.timestamp));
                 let y = layout.price_y(sample.price);
                 if index == 0 {
                     price_line.move_to(point(x, y));

@@ -93,11 +93,16 @@ impl SettingsWindow {
                     .h_full()
                     .flex()
                     .items_center()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        if let Ok(native) = NativeWindow::new(&*window) {
-                            let _ = native.begin_drag();
-                        }
-                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.title_drag = true;
+                            if let Ok(native) = NativeWindow::new(&*window) {
+                                let _ = native.begin_drag();
+                            }
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         theme::text(13.0)
                             .font_weight(FontWeight::SEMIBOLD)

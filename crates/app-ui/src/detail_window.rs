@@ -128,11 +128,16 @@ impl DetailWindow {
                     .flex_col()
                     .justify_center()
                     .gap(px(1.0))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        if let Ok(native) = NativeWindow::new(&*window) {
-                            let _ = native.begin_drag();
-                        }
-                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.title_drag = true;
+                            if let Ok(native) = NativeWindow::new(&*window) {
+                                let _ = native.begin_drag();
+                            }
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -515,18 +520,8 @@ impl DetailWindow {
         let app = self.app.read(cx);
         match app.detail.tab {
             DetailTab::Intraday => {
-                let Some(data) = app.detail.intraday.ready() else {
-                    return Vec::new();
-                };
-                if data.points.is_empty() {
-                    return Vec::new();
-                }
-                let indices = [0, data.points.len() / 2, data.points.len() - 1];
-                indices
-                    .into_iter()
-                    .filter_map(|index| data.points.get(index))
-                    .map(|point| format::intraday_time(point.timestamp))
-                    .collect()
+                // Fixed session labels: the plot always spans the whole day.
+                vec!["09:30".into(), "11:30/13:00".into(), "15:00".into()]
             }
             DetailTab::Kline => {
                 let Some(data) = app.detail.kline.ready() else {
@@ -650,7 +645,16 @@ impl DetailWindow {
                 let data = app.detail.intraday.ready();
                 let index = data.and_then(|data| {
                     hover.and_then(|hover| {
-                        charts::intraday_index_at(bounds, data.points.len(), hover.x)
+                        let slot = charts::intraday_index_at(bounds, 241, hover.x)?;
+                        Some(
+                            data.points
+                                .iter()
+                                .enumerate()
+                                .min_by_key(|(_, point)| {
+                                    charts::intraday_slot(point.timestamp).abs_diff(slot)
+                                })
+                                .map(|(index, _)| index)?,
+                        )
                     })
                 });
                 let point = data.and_then(|data| {
