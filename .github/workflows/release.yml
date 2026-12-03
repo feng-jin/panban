@@ -115,4 +115,4 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
             --title "PanBan ${GITHUB_REF_NAME#v}" \
             --notes "$(git log -1 --pretty=%s)" \
-            assets/*.zip assets/updates.json assets/updates.json.sig
+            assets/*.zip assets/*.exe assets/updates.json assets/updates.json.sig
