@@ -148,26 +148,46 @@ mod tests {
     use super::*;
     use panban_watchlist::Market;
 
-    // Captured live 2026-12-02 16:29 Asia/Shanghai.
-    const SNAPSHOT: &str = r#"var hq_str_sh600519="贵州茅台,1470.580,1481.060,1481.780,1494.740,1462.000,1481.780,1484.460,3982832,5897556354.000,2924,1481.780,100,1481.730,100,1481.700,500,1481.690,200,1481.660,100,1484.460,100,1484.490,2300,1485.000,600,1485.010,100,1485.020,20,2026-12-02,15:00:00,00";
-var hq_str_sz300750="宁德时代,218.010,220.000,212.800,218.950,205.750,212.790,212.800,74038698,15694049694.360,100,212.790,800,212.780,600,212.770,100,212.760,500,212.750,700,212.740,200,212.730,300,212.720,900,213.000,100,213.010,200,213.020,300,213.030,400,213.040,500,2026-12-02,15:00:00,00";
+    // Captured verbatim from `hq.sinajs.cn` on 2026-12-03 Asia/Shanghai. The
+    // trailing metadata after the date/time is variable: a Shanghai listing
+    // appends 2 fields, a Beijing listing 7. The date and time therefore stay
+    // pinned at indices 30 and 31 and must NOT be read from the end.
+    const SNAPSHOT: &str = r#"var hq_str_sh600519="贵州茅台,1477.020,1481.780,1485.000,1485.000,1466.000,1483.000,1485.000,2983443,4403979322.000,100,1483.000,100,1482.170,1000,1482.070,200,1481.800,300,1481.100,27320,1485.000,100,1485.020,800,1485.150,100,1485.160,100,1485.190,2026-12-03,15:34:59,00,D|300|445500.00";
+var hq_str_sz000001="平安银行,12.180,12.110,12.100,12.200,12.020,12.090,12.100,96696884,1170803424.950,274419,12.090,330400,12.080,89700,12.070,188900,12.060,494600,12.050,98900,12.100,263602,12.110,159900,12.120,198400,12.130,203500,12.140,2026-12-03,15:36:00,00,D|12800|154880.000";
+var hq_str_bj920799="艾融软件,33.660,34.690,36.240,36.660,33.150,36.230,36.240,14327247,505886832.370,2017,36.230,3746,36.220,8456,36.210,58584,36.200,1000,36.150,66361,36.240,6762,36.250,3001,36.260,7487,36.270,100,36.280,2026-12-03,15:30:02,00,112.4837,0.0000,0,8300000,B,T";
 "#;
 
     #[test]
     fn parses_real_snapshot_and_converts_volume_to_lots() {
         let quotes = parse_snapshots(SNAPSHOT);
-        assert_eq!(quotes.len(), 2);
-        assert_eq!(quotes[1].0.market, Market::Shenzhen);
+        assert_eq!(quotes.len(), 3);
+
         let (symbol, quote) = &quotes[0];
         assert_eq!(symbol.code, "600519");
         assert_eq!(symbol.market, Market::Shanghai);
         assert_eq!(quote.name, "贵州茅台");
-        assert!((quote.last - 1481.78).abs() < 1e-9);
-        assert!((quote.prev_close - 1481.06).abs() < 1e-9);
-        // 3,982,832 shares == 39,828 lots
-        assert!((quote.volume - 39828.32).abs() < 1e-6);
-        assert!((quote.amount - 5_897_556_354.0).abs() < 1.0);
-        assert!(quote.updated_at > 0);
+        assert!((quote.last - 1485.0).abs() < 1e-9);
+        assert!((quote.prev_close - 1481.78).abs() < 1e-9);
+        assert!((quote.open - 1477.02).abs() < 1e-9);
+        assert!((quote.high - 1485.0).abs() < 1e-9);
+        assert!((quote.low - 1466.0).abs() < 1e-9);
+        // 2,983,443 shares == 29,834.43 lots
+        assert!((quote.volume - 29834.43).abs() < 1e-6);
+        assert!((quote.amount - 4_403_979_322.0).abs() < 1.0);
+        // The timestamp must come from fields 30/31, not from `now_ms`.
+        assert_eq!(quote.updated_at, 1_796_283_299_000);
+    }
+
+    #[test]
+    fn beijing_tail_does_not_shift_the_timestamp() {
+        // The Beijing row carries seven extra trailing fields; a
+        // `fields[len - 3]` style read would pick up "B" instead of the date.
+        let quotes = parse_snapshots(SNAPSHOT);
+        let (symbol, quote) = quotes.last().unwrap();
+        assert_eq!(symbol.code, "920799");
+        assert_eq!(symbol.market, Market::Beijing);
+        assert_eq!(quote.name, "艾融软件");
+        assert_eq!(quote.updated_at, 1_796_283_002_000);
     }
 
     #[test]
