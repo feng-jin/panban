@@ -31,8 +31,6 @@ struct Row {
 
 pub struct MainWindow {
     app: Entity<PanBanApp>,
-    /// True while the header is being dragged to move the window.
-    title_drag: bool,
     input: Entity<InputState>,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
@@ -81,7 +79,6 @@ impl MainWindow {
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
-            title_drag: false,
             input,
             _observe: observe,
             _subscriptions: vec![subscription],
@@ -133,20 +130,9 @@ impl MainWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    #[cfg(target_os = "macos")]
-                    {
-                        let _ = (this, cx);
-                        window.start_window_move();
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        this.title_drag = true;
-                        if let Ok(native) = NativeWindow::new(&*window)
-                            && let Err(error) = native.begin_drag()
-                        {
-                            tracing::warn!(%error, "failed to start window drag");
-                        }
-                        cx.notify();
+                    let _ = (this, cx);
+                    if let Ok(native) = NativeWindow::new(&*window) {
+                        native.begin_move();
                     }
                 }),
             )
@@ -726,25 +712,6 @@ impl Render for MainWindow {
         let main_panel = div()
             .relative()
             .size_full()
-            .on_mouse_move(cx.listener(|this, _, window, cx| {
-                if this.title_drag {
-                    if let Ok(native) = NativeWindow::new(&*window) {
-                        let _ = native.drag_to_cursor();
-                    }
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, _| {
-                    if this.title_drag {
-                        this.title_drag = false;
-                        if let Ok(native) = NativeWindow::new(&*window) {
-                            native.end_drag();
-                        }
-                    }
-                }),
-            )
             .flex()
             .flex_col()
             .rounded(px(theme::RADIUS_PANEL))

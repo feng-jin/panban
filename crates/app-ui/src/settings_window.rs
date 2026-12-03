@@ -16,8 +16,6 @@ const WIDTH: f32 = 340.0;
 const HEIGHT: f32 = 506.0;
 
 pub struct SettingsWindow {
-    /// True while the header is being dragged.
-    title_drag: bool,
     app: Entity<PanBanApp>,
     opacity: Entity<SliderState>,
     detail_opacity: Entity<SliderState>,
@@ -69,7 +67,6 @@ impl SettingsWindow {
         let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
-            title_drag: false,
             opacity,
             detail_opacity,
             _observe: observe,
@@ -96,20 +93,9 @@ impl SettingsWindow {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
-                            // macOS has a native window drag; the manual path is
-                            // only needed where GPUI has no implementation.
-                            #[cfg(target_os = "macos")]
-                            {
-                                let _ = (this, cx);
-                                window.start_window_move();
-                            }
-                            #[cfg(not(target_os = "macos"))]
-                            {
-                                this.title_drag = true;
-                                if let Ok(native) = NativeWindow::new(&*window) {
-                                    let _ = native.begin_drag();
-                                }
-                                cx.notify();
+                            let _ = (this, cx);
+                            if let Ok(native) = NativeWindow::new(&*window) {
+                                native.begin_move();
                             }
                         }),
                     )
@@ -180,25 +166,6 @@ impl Render for SettingsWindow {
 
         div()
             .size_full()
-            .on_mouse_move(cx.listener(|this, _, window, cx| {
-                if this.title_drag {
-                    if let Ok(native) = NativeWindow::new(&*window) {
-                        let _ = native.drag_to_cursor();
-                    }
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, _| {
-                    if this.title_drag {
-                        this.title_drag = false;
-                        if let Ok(native) = NativeWindow::new(&*window) {
-                            native.end_drag();
-                        }
-                    }
-                }),
-            )
             .flex()
             .flex_col()
             .rounded(px(theme::RADIUS_PANEL))

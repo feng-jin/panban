@@ -191,6 +191,14 @@ impl WindowController for NativeWindow {
         Ok(())
     }
 
+    fn begin_move(&self) {
+        use objc2_app_kit::NSApplication;
+        let app = NSApplication::sharedApplication(self.mtm);
+        if let Some(event) = app.currentEvent() {
+            self.window.performWindowDragWithEvent(&event);
+        }
+    }
+
     fn begin_drag(&self) -> Result<(), WindowError> {
         let frame = self.frame()?;
         self.drag.set(Some(DragState {

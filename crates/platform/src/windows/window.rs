@@ -191,6 +191,10 @@ impl NativeWindow {
 }
 
 impl WindowController for NativeWindow {
+    fn begin_move(&self) {
+        let _ = self.begin_drag();
+    }
+
     fn begin_drag(&self) -> Result<(), WindowError> {
         self.begin_drag()
     }
