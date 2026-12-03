@@ -229,7 +229,13 @@ impl MainWindow {
                         .map(|q| format::price(q.last))
                         .unwrap_or_else(|| "--".into()),
                     change: quote
-                        .map(|q| format::percent(q.change_pct()))
+                        .map(|q| {
+                            if q.has_price() {
+                                format::percent(q.change_pct())
+                            } else {
+                                "--".to_string()
+                            }
+                        })
                         .unwrap_or_else(|| "--".into()),
                     direction,
                     symbol,
@@ -1247,29 +1253,6 @@ impl Render for MainWindow {
     }
 }
 
-/// Opens the floating window (or reports why it could not be created).
-/// A saved frame is only used when part of it still lands on a connected
-/// display; otherwise the window opens at the default position.
-fn frame_is_reachable(
-    window: &panban_storage::StoredWindow,
-    displays: &[Bounds<Pixels>],
-    layout: MainLayout,
-) -> bool {
-    if window.width < layout.min_width as u32 || window.height < layout.min_height as u32 {
-        return false;
-    }
-    let saved = Bounds::new(
-        point(px(window.x as f32), px(window.y as f32)),
-        size(px(window.width as f32), px(window.height as f32)),
-    );
-    displays.iter().any(|display| {
-        saved.origin.x < display.origin.x + display.size.width
-            && saved.origin.x + saved.size.width > display.origin.x
-            && saved.origin.y < display.origin.y + display.size.height
-            && saved.origin.y + saved.size.height > display.origin.y
-    })
-}
-
 pub fn open(
     app: Entity<PanBanApp>,
     requested_bounds: Option<Bounds<Pixels>>,
@@ -1283,10 +1266,14 @@ pub fn open(
         .iter()
         .map(|display| display.visible_bounds())
         .collect();
-    let stored = app
-        .read(cx)
-        .stored_main_window
-        .filter(|window| frame_is_reachable(window, &displays, layout));
+    let stored = app.read(cx).stored_main_window.filter(|window| {
+        crate::app::frame_is_reachable(
+            window,
+            &displays,
+            layout.min_width as u32,
+            layout.min_height as u32,
+        )
+    });
     // The preset width is the default ceiling; a user who narrowed the window
     // (down to the profile minimum) keeps that width across restarts.
     let saved_width = stored

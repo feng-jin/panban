@@ -880,7 +880,17 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
     }
 
     let window_size = size(px(WIDTH), px(HEIGHT));
-    let bounds = match app.read(cx).stored_detail_window {
+    // A frame saved on a display that is gone would reopen this window
+    // off-screen, focused and unrecoverable.
+    let displays: Vec<Bounds<Pixels>> = cx
+        .displays()
+        .iter()
+        .map(|display| display.visible_bounds())
+        .collect();
+    let stored = app.read(cx).stored_detail_window.filter(|window| {
+        crate::app::frame_is_reachable(window, &displays, MIN_WIDTH as u32, MIN_HEIGHT as u32)
+    });
+    let bounds = match stored {
         Some(window) => Bounds::new(
             point(px(window.x as f32), px(window.y as f32)),
             size(

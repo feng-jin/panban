@@ -44,10 +44,18 @@ impl SettingsWindow {
                 .default_value(opacity_value)
         });
         let subscription = cx.subscribe(&opacity, |this, _state, event: &SliderEvent, cx| {
-            let value = match event {
-                SliderEvent::Change(value) | SliderEvent::Release(value) => value.start(),
-            };
-            this.app.update(cx, |app, cx| app.set_opacity(value, cx));
+            // Dragging only previews; the write happens once on release.
+            match event {
+                SliderEvent::Change(value) => {
+                    let value = value.start();
+                    this.app
+                        .update(cx, |app, cx| app.preview_opacity(value, cx));
+                }
+                SliderEvent::Release(value) => {
+                    let value = value.start();
+                    this.app.update(cx, |app, cx| app.set_opacity(value, cx));
+                }
+            }
         });
 
         let detail_opacity = cx.new(|_| {
@@ -57,14 +65,21 @@ impl SettingsWindow {
                 .step(0.01)
                 .default_value(detail_opacity_value)
         });
-        let detail_subscription =
-            cx.subscribe(&detail_opacity, |this, _state, event: &SliderEvent, cx| {
-                let value = match event {
-                    SliderEvent::Change(value) | SliderEvent::Release(value) => value.start(),
-                };
-                this.app
-                    .update(cx, |app, cx| app.set_detail_opacity(value, cx));
-            });
+        let detail_subscription = cx.subscribe(
+            &detail_opacity,
+            |this, _state, event: &SliderEvent, cx| match event {
+                SliderEvent::Change(value) => {
+                    let value = value.start();
+                    this.app
+                        .update(cx, |app, cx| app.preview_detail_opacity(value, cx));
+                }
+                SliderEvent::Release(value) => {
+                    let value = value.start();
+                    this.app
+                        .update(cx, |app, cx| app.set_detail_opacity(value, cx));
+                }
+            },
+        );
 
         // Escape closes the panel, matching the floating window's habit. The
         // interceptor is app-wide, so it is scoped to this window's id.
@@ -187,9 +202,10 @@ impl Render for SettingsWindow {
         let opacity_percent = format!("{:.0}%", settings.opacity * 100.0);
         let detail_opacity_percent = format!("{:.0}%", app.detail_opacity * 100.0);
 
+        let install_supported = PanBanApp::can_self_update();
         let update_action = match &app.update {
-            crate::app::UpdateStatus::Available { .. } => "下载并更新",
-            crate::app::UpdateStatus::Installed { .. } => "重启以更新",
+            crate::app::UpdateStatus::Available { .. } if install_supported => "下载并更新",
+            crate::app::UpdateStatus::Installed { .. } if install_supported => "重启以更新",
             crate::app::UpdateStatus::Downloading { .. } => "下载中…",
             _ => "检查更新",
         };
@@ -198,7 +214,12 @@ impl Render for SettingsWindow {
             crate::app::UpdateStatus::Checking => ("检查中…".to_string(), theme::TEXT_MUTED),
             crate::app::UpdateStatus::UpToDate => ("已是最新".to_string(), theme::TEXT_MUTED),
             crate::app::UpdateStatus::Available { version, .. } => {
-                (format!("{version} 可用"), theme::ACCENT)
+                let text = if install_supported {
+                    format!("{version} 可用")
+                } else {
+                    format!("{version} 可用，请从发布页手动更新")
+                };
+                (text, theme::ACCENT)
             }
             crate::app::UpdateStatus::Downloading { version } => {
                 (format!("正在下载 {version}…"), theme::TEXT_MUTED)
@@ -483,7 +504,9 @@ impl Render for SettingsWindow {
                                     .small()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.app.update(cx, |app, cx| match &app.update {
-                                            crate::app::UpdateStatus::Available { .. } => {
+                                            crate::app::UpdateStatus::Available { .. }
+                                                if PanBanApp::can_self_update() =>
+                                            {
                                                 app.download_and_apply(cx)
                                             }
                                             crate::app::UpdateStatus::Installed { .. } => {

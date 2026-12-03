@@ -720,8 +720,19 @@ impl PanBanApp {
         .detach();
     }
 
+    /// Whether this build can replace itself in place. The settings window
+    /// asks before offering an install button it cannot honour.
+    pub fn can_self_update() -> bool {
+        panban_updater::installer::current().supports_in_place_install()
+    }
+
     /// Downloads the staged update and swaps it in; the caller restarts after.
     pub fn download_and_apply(&mut self, cx: &mut Context<Self>) {
+        if !Self::can_self_update() {
+            self.update = UpdateStatus::Failed("当前平台暂不支持应用内安装".to_string());
+            cx.notify();
+            return;
+        }
         let UpdateStatus::Available { version, asset, .. } = self.update.clone() else {
             return;
         };
@@ -759,17 +770,28 @@ impl PanBanApp {
         }
     }
 
-    pub fn set_detail_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+    /// Live preview while a slider is dragged: applies to the window but does
+    /// not touch SQLite, which would otherwise be one transaction per pointer
+    /// move.
+    pub fn preview_detail_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
         self.detail_opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
+        cx.notify();
+    }
+
+    pub fn set_detail_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        self.preview_detail_opacity(opacity, cx);
         self.persist_settings();
+    }
+
+    pub fn preview_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        self.settings.opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
+        self.apply_settings();
         cx.notify();
     }
 
     pub fn set_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
-        self.settings.opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
-        self.apply_settings();
+        self.preview_opacity(opacity, cx);
         self.persist_settings();
-        cx.notify();
     }
 
     /// Switches between the compact and standard floating-window profiles and
@@ -1032,6 +1054,11 @@ impl PanBanApp {
             cx.notify();
             return;
         }
+        // Results belong to the previous query: keeping them would let Enter or
+        // a click add a stock the user is no longer looking at while the
+        // debounce is still running.
+        self.search.hits.clear();
+        self.search.error = None;
         self.search.loading = true;
         let provider = self.provider.clone();
         cx.spawn(async move |this, cx| {
@@ -1452,6 +1479,31 @@ impl PanBanApp {
             panban_core::Direction::Flat => theme::TEXT_MUTED,
         }
     }
+}
+
+/// Whether a persisted window frame still lands on a connected display.
+///
+/// A frame saved on a monitor the user has unplugged must not reopen the window
+/// off-screen; both the floating and the detail window use this check.
+pub fn frame_is_reachable(
+    window: &panban_storage::StoredWindow,
+    displays: &[Bounds<Pixels>],
+    min_width: u32,
+    min_height: u32,
+) -> bool {
+    if window.width < min_width || window.height < min_height {
+        return false;
+    }
+    let saved = Bounds::new(
+        point(px(window.x as f32), px(window.y as f32)),
+        size(px(window.width as f32), px(window.height as f32)),
+    );
+    displays.iter().any(|display| {
+        saved.origin.x < display.origin.x + display.size.width
+            && saved.origin.x + saved.size.width > display.origin.x
+            && saved.origin.y < display.origin.y + display.size.height
+            && saved.origin.y + saved.size.height > display.origin.y
+    })
 }
 
 /// Keeps the right edge anchored when the density profile changes, then

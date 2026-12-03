@@ -8,6 +8,11 @@ pub trait Installer {
     fn install(&self, archive: &[u8]) -> Result<(), UpdateError>;
     /// Starts the freshly installed build; the caller should exit afterwards.
     fn relaunch(&self) -> Result<(), UpdateError>;
+    /// Whether this platform can replace the running app in place. The UI asks
+    /// before offering an install button it cannot honour.
+    fn supports_in_place_install(&self) -> bool {
+        true
+    }
 }
 
 pub fn current() -> Box<dyn Installer> {
@@ -99,9 +104,18 @@ mod macos {
 
         fn relaunch(&self) -> Result<(), UpdateError> {
             let bundle = Self::current_bundle()?;
-            Command::new("open")
-                .arg(&bundle)
-                .status()
+            // `open` on a bundle that is still running only activates the old
+            // process, and the caller quits right after this returns. Hand the
+            // launch to a detached shell that waits for the exit and forces a
+            // new instance with `-n`.
+            let quoted = bundle.display().to_string().replace('\'', "'\\''");
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("sleep 0.8; open -n '{quoted}'"))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
                 .map_err(|error| UpdateError::Install(error.to_string()))?;
             Ok(())
         }
@@ -128,6 +142,10 @@ mod windows {
     pub struct WindowsInstaller;
 
     impl Installer for WindowsInstaller {
+        fn supports_in_place_install(&self) -> bool {
+            false
+        }
+
         fn install(&self, _archive: &[u8]) -> Result<(), UpdateError> {
             // Rename the running exe, drop the new one in place and relaunch.
             Err(UpdateError::Install("Windows 安装器待实机接入".into()))
