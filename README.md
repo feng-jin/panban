@@ -89,8 +89,15 @@ macOS app bundle:
 open dist/PanBan.app
 ```
 
-The bundle is ad-hoc signed; distribution needs a Developer ID certificate.
-Windows (built in CI) ships `PanBan.exe` from `cargo build --release --bin panban`.
+The bundle is ad-hoc signed; distribution needs a Developer ID certificate and
+notarisation, otherwise Gatekeeper blocks a first download. The Windows
+executable and installer are unsigned, so SmartScreen warns until an Authenticode
+certificate is used.
+
+Windows (built in CI) ships `PanBan.exe` from `cargo build --release --bin
+panban` plus an Inno Setup installer. The in-app installer is macOS-only for now:
+on Windows the settings panel checks for a new version and points at the release
+page instead of offering an install it cannot perform.
 
 ## Requirements
 
@@ -105,7 +112,13 @@ Windows (built in CI) ships `PanBan.exe` from `cargo build --release --bin panba
 cargo run -p panban
 ```
 
-Logs go to stderr; raise detail with `RUST_LOG=debug`.
+Logs go to `~/Library/Logs/PanBan/panban.log`
+(`%LOCALAPPDATA%\PanBan\logs` on Windows) and to stderr; the file rotates once
+past 5 MB and a panic is recorded there before the process exits. Raise detail
+with `RUST_LOG=debug`.
+
+A second launch focuses the running window instead of starting another copy
+(one tray item, one hotkey, one writer on the database).
 
 State is persisted in SQLite at `~/Library/Application Support/PanBan/panban.sqlite3`
 (macOS) or `%APPDATA%\PanBan\panban.sqlite3` (Windows):
@@ -124,8 +137,8 @@ the cached series and refreshes immediately.
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
 `PANBAN_MOCK=1 cargo run -p panban` runs the UI against deterministic mock
@@ -133,9 +146,17 @@ quotes instead of the network.
 
 Windows-specific compile check (needs the Windows target installed):
 `rustup target add x86_64-pc-windows-msvc`, then
-`cargo check --target x86_64-pc-windows-msvc -p panban-platform`.
-GPUI itself needs a Windows resource compiler for the `panban-ui` check; with
-`cargo-xwin` installed, `cargo xwin check --target x86_64-pc-windows-msvc -p panban-ui` works from macOS.
+`cargo check --target x86_64-pc-windows-msvc -p panban-platform`. That crate
+holds every `cfg(windows)` line the app has (window, tray, hotkey, single
+instance).
+
+The rest of the workspace cannot be cross-checked from macOS: `gpui-pre`'s build
+script runs `llvm-rc` for its Windows manifest, and neither the stock toolchain
+nor `cargo xwin` provides it without a separate LLVM install. The `windows` job
+in `build.yml` lints and tests the whole workspace on Windows, which is the
+authoritative check.
+
+`cargo audit` runs in CI; Dependabot opens weekly cargo updates.
 
 ## Icons
 

@@ -5,8 +5,14 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+  # Keep the binaries at the floor Info.plist advertises.
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
 
 jobs:
   checks:
@@ -18,9 +24,26 @@ jobs:
           toolchain: "1.100.0"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # rust-toolchain.toml is the source of truth; catch a workflow that drifts.
+      - name: Toolchain matches rust-toolchain.toml
+        run: |
+          want=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          got=$(rustc --version | awk '{print $2}')
+          if [ "$want" != "$got" ]; then
+            echo "::error::rust-toolchain.toml pins $want but $got is installed"
+            exit 1
+          fi
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
   macos:
     needs: checks
@@ -46,8 +69,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --bin panban
+      # The tray, hotkey, window and single-instance code is all cfg(windows);
+      # building it without linting it left that code unread.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked --bin panban
       - name: Package
         shell: pwsh
         run: |

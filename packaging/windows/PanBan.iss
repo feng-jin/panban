@@ -34,3 +34,13 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 [Run]
 Filename: "{app}\PanBan.exe"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ The app writes its own HKCU Run value when the user enables launch-at-login;
+  the uninstaller has to remove it or a dead path stays behind. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    RegDeleteValue(HKEY_CURRENT_USER,
+      'Software\Microsoft\Windows\CurrentVersion\Run', 'PanBan');
+end;

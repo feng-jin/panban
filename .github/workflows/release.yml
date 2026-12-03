@@ -7,6 +7,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
 jobs:
   macos-arm64:
     # Built on the Intel runner: arm64 macOS runners are not available for this
@@ -19,16 +27,9 @@ jobs:
           toolchain: "1.100.0"
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --bin panban --target aarch64-apple-darwin
-      - name: Bundle
-        run: |
-          APP=dist/PanBan.app
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp target/aarch64-apple-darwin/release/panban "$APP/Contents/MacOS/panban"
-          cp packaging/Info.plist "$APP/Contents/Info.plist"
-          cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
-          cp assets/menubar.pdf "$APP/Contents/Resources/menubar.pdf"
-          codesign --force --deep --sign - "$APP"
+      # The same script the Intel job uses: an inline copy silently shipped
+      # Info.plist's 0.1.0 placeholder as the bundle version.
+      - run: PANBAN_TARGET=aarch64-apple-darwin ./scripts/bundle-macos.sh
       - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
@@ -58,7 +59,7 @@ jobs:
         with:
           toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --bin panban
+      - run: cargo build --release --locked --bin panban
       - name: Package
         shell: pwsh
         run: |
@@ -100,15 +101,20 @@ jobs:
             echo "::error::tag $VERSION does not match Cargo.toml $CARGO_VERSION"
             exit 1
           fi
-          python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" assets feng-jin/panban assets
-          if [ -n "$UPDATE_KEY" ]; then
-            printf '%s\n' "$UPDATE_KEY" | base64 -d > update-key.pem
-            openssl pkeyutl -sign -inkey update-key.pem -rawin -in assets/updates.json -out /tmp/manifest.sig
-            base64 -w0 /tmp/manifest.sig > assets/updates.json.sig
-            echo "manifest signed"
-          else
-            echo "::warning::PANBAN_UPDATE_KEY missing, manifest left unsigned"
+          if [ -z "$UPDATE_KEY" ]; then
+            echo "::error::PANBAN_UPDATE_KEY is missing: an unsigned manifest is not installable, so the release is refused"
+            exit 1
           fi
+          python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" assets feng-jin/panban assets
+          printf '%s\n' "$UPDATE_KEY" | base64 -d > update-key.pem
+          openssl pkeyutl -sign -inkey update-key.pem -rawin -in assets/updates.json -out /tmp/manifest.sig
+          base64 -w0 /tmp/manifest.sig > assets/updates.json.sig
+          rm -f update-key.pem
+          echo "manifest signed"
+      # The app verifies with the key compiled into crates/updater; prove the
+      # published signature matches it instead of learning from a user.
+      - name: Verify the signature the app will check
+        run: python3 scripts/verify_manifest.py assets/updates.json assets/updates.json.sig
       - name: Create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
