@@ -196,17 +196,27 @@ impl PriceRange {
     }
 
     pub fn from_intraday(data: &IntradayData) -> Self {
+        Self::from_intraday_points(data.pre_close, &data.points)
+    }
+
+    /// Same as [`Self::from_intraday`] for the visible slice of a zoomed chart,
+    /// so the y axis follows the window instead of the whole session.
+    pub fn from_intraday_points(pre_close: f64, points: &[IntradayPoint]) -> Self {
         let mut min = f64::INFINITY;
         let mut max = f64::NEG_INFINITY;
-        for point in &data.points {
+        for point in points {
             min = min.min(point.price).min(point.avg_price);
             max = max.max(point.price).max(point.avg_price);
         }
         // The reference line must stay on screen even when the stock moved
         // mostly one way.
-        if data.pre_close > 0.0 {
-            min = min.min(data.pre_close);
-            max = max.max(data.pre_close);
+        if pre_close > 0.0 {
+            min = min.min(pre_close);
+            max = max.max(pre_close);
+        }
+        if !min.is_finite() || !max.is_finite() {
+            // An empty window has no prices to bound; keep the axis sane.
+            return Self::new(0.0, 1.0);
         }
         Self::new(min, max)
     }

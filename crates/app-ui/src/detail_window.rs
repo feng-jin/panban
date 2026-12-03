@@ -8,7 +8,7 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::button::Button;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use panban_chart::{IntradayData, PriceRange, Viewport};
+use panban_chart::{PriceRange, Viewport};
 use panban_platform::{NativeWindow, WindowController};
 use panban_watchlist::Board;
 
@@ -31,13 +31,27 @@ pub struct DetailWindow {
     hover: Option<Point<Pixels>>,
     chart_bounds: Rc<Cell<Bounds<Pixels>>>,
     kline_view: Viewport,
+    /// Intraday zoom/pan is measured in session slots (0..SESSION_SLOTS), not
+    /// point indices: points are sparse, slots are the real x axis.
     intraday_view: Viewport,
+    /// Symbol the two viewports belong to, so switching stocks resets them.
+    symbol_seen: Option<panban_watchlist::Symbol>,
     dragging: bool,
     drag_anchor: f32,
     /// Last opacity/topmost state pushed to the native window.
     applied_opacity: f32,
     applied_topmost: bool,
     _observe: Subscription,
+}
+
+/// `09:31` style label for an absolute session slot (09:30 is slot 0).
+fn slot_clock(slot: usize) -> String {
+    let minutes = if slot <= 120 {
+        9 * 60 + 30 + slot as i64
+    } else {
+        13 * 60 + (slot as i64 - 120)
+    };
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
 impl DetailWindow {
@@ -67,7 +81,18 @@ impl DetailWindow {
                 None
             }
         };
-        let observe = cx.observe(&app, |_, _, cx| cx.notify());
+        let observe = cx.observe(&app, |this, app, cx| {
+            let symbol = app.read(cx).detail.symbol.clone();
+            if symbol != this.symbol_seen {
+                this.symbol_seen = symbol;
+                // A new stock starts at the full session / latest 120 bars.
+                this.intraday_view = Viewport::full(charts::SESSION_SLOTS);
+                this.kline_view = Viewport::full(0);
+                this.hover = None;
+            }
+            cx.notify();
+        });
+        let symbol_seen = app.read(cx).detail.symbol.clone();
         Self {
             app,
             native,
@@ -76,7 +101,8 @@ impl DetailWindow {
             hover: None,
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
             kline_view: Viewport::full(0),
-            intraday_view: Viewport::full(0),
+            intraday_view: Viewport::full(charts::SESSION_SLOTS),
+            symbol_seen,
             dragging: false,
             drag_anchor: 0.0,
             _observe: observe,
@@ -392,7 +418,7 @@ impl DetailWindow {
                 let loading = self.app.read(cx).detail.intraday.is_loading();
                 match intraday {
                     Some(data) if !data.points.is_empty() => {
-                        let total = data.points.len();
+                        let total = charts::SESSION_SLOTS;
                         if self.intraday_view.is_empty() {
                             self.intraday_view = Viewport::full(total);
                         }
@@ -400,16 +426,31 @@ impl DetailWindow {
                         if self.intraday_view.is_full(total) {
                             self.intraday_view = Viewport::full(total);
                         }
-                        let range = self.intraday_view;
-                        let visible = IntradayData {
-                            symbol: data.symbol.clone(),
-                            pre_close: data.pre_close,
-                            points: data.points[range.start.min(total)..range.end.min(total)]
-                                .to_vec(),
-                        };
-                        let price = PriceRange::from_intraday(&visible).padded(0.04);
+                        let slots = (
+                            self.intraday_view.start,
+                            self.intraday_view
+                                .end
+                                .saturating_sub(1)
+                                .max(self.intraday_view.start),
+                        );
+                        // Points are sparse but the slot axis is dense, so the
+                        // visible slice is a partition of the sorted series.
+                        let first = data.points.partition_point(|point| {
+                            charts::intraday_slot(point.timestamp) < slots.0
+                        });
+                        let last = data.points.partition_point(|point| {
+                            charts::intraday_slot(point.timestamp) <= slots.1
+                        });
+                        let visible = first..last.max(first);
+                        let price = PriceRange::from_intraday_points(
+                            data.pre_close,
+                            &data.points[visible.clone()],
+                        )
+                        .padded(0.04);
                         let chart = charts::intraday_chart(
-                            visible.clone(),
+                            data.clone(),
+                            visible,
+                            slots,
                             price,
                             self.hover,
                             self.chart_bounds.clone(),
@@ -517,6 +558,12 @@ impl DetailWindow {
                             cx.notify();
                         }),
                     )
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !*hovered && this.hover.is_some() {
+                            this.hover = None;
+                            cx.notify();
+                        }
+                    }))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         this.zoom(event, cx);
                         cx.stop_propagation();
@@ -533,8 +580,21 @@ impl DetailWindow {
         let app = self.app.read(cx);
         match app.detail.tab {
             DetailTab::Intraday => {
-                // Fixed session labels: the plot always spans the whole day.
-                vec!["09:30".into(), "11:30/13:00".into(), "15:00".into()]
+                let view = self.intraday_view;
+                if view.is_full(charts::SESSION_SLOTS) {
+                    vec!["09:30".into(), "11:30/13:00".into(), "15:00".into()]
+                } else {
+                    let start = view.start.min(charts::SESSION_SLOTS - 1);
+                    let end = view
+                        .end
+                        .saturating_sub(1)
+                        .clamp(start, charts::SESSION_SLOTS - 1);
+                    vec![
+                        slot_clock(start),
+                        slot_clock((start + end) / 2),
+                        slot_clock(end),
+                    ]
+                }
             }
             DetailTab::Kline => {
                 let Some(data) = app.detail.kline.ready() else {
@@ -561,13 +621,7 @@ impl DetailWindow {
         let delta_px = x - self.drag_anchor;
         let app = self.app.read(cx);
         let (tab, total) = match app.detail.tab {
-            DetailTab::Intraday => (
-                DetailTab::Intraday,
-                app.detail
-                    .intraday
-                    .ready()
-                    .map_or(0, |data| data.points.len()),
-            ),
+            DetailTab::Intraday => (DetailTab::Intraday, charts::SESSION_SLOTS),
             DetailTab::Kline => (
                 DetailTab::Kline,
                 app.detail.kline.ready().map_or(0, |data| data.bars.len()),
@@ -604,12 +658,8 @@ impl DetailWindow {
         let app = self.app.read(cx);
         match app.detail.tab {
             DetailTab::Intraday => {
-                let total = app
-                    .detail
-                    .intraday
-                    .ready()
-                    .map_or(0, |data| data.points.len());
-                self.intraday_view.zoom(delta, ratio, total, 20);
+                self.intraday_view
+                    .zoom(delta, ratio, charts::SESSION_SLOTS, 20);
             }
             DetailTab::Kline => {
                 let total = app.detail.kline.ready().map_or(0, |data| data.bars.len());
@@ -658,7 +708,11 @@ impl DetailWindow {
                 let data = app.detail.intraday.ready();
                 let index = data.and_then(|data| {
                     hover.and_then(|hover| {
-                        let slot = charts::intraday_index_at(bounds, 241, hover.x)?;
+                        let slots = (
+                            self.intraday_view.start,
+                            self.intraday_view.end.saturating_sub(1),
+                        );
+                        let slot = charts::intraday_slot_at(bounds, slots, hover.x)?;
                         data.points
                             .iter()
                             .enumerate()
@@ -704,21 +758,21 @@ impl DetailWindow {
             }
             DetailTab::Kline => {
                 let data = app.detail.kline.ready();
-                let index = data.and_then(|_data| {
-                    hover.and_then(|hover| {
-                        charts::kline_index_at(
-                            bounds,
-                            self.kline_view.len(),
-                            self.kline_view.start,
-                            hover.x,
-                        )
-                    })
+                let index = data.map(|data| {
+                    hover
+                        .and_then(|hover| {
+                            charts::kline_index_at(
+                                bounds,
+                                self.kline_view.len(),
+                                self.kline_view.start,
+                                hover.x,
+                            )
+                        })
+                        .unwrap_or_else(|| data.bars.len().saturating_sub(1))
                 });
-                let bar = data.and_then(|data| {
-                    index
-                        .and_then(|index| data.bars.get(index))
-                        .or_else(|| data.last())
-                });
+                let bar = data
+                    .zip(index)
+                    .and_then(|(data, index)| data.bars.get(index));
                 let (date, open, high, low, close, volume, _amount) = match bar {
                     Some(bar) => (
                         format::day_label(bar.timestamp),
@@ -731,10 +785,16 @@ impl DetailWindow {
                     ),
                     None => ("--".to_string(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
                 };
-                let change = if open > 0.0 {
-                    (close - open) / open * 100.0
-                } else {
-                    0.0
+                // Versus the previous close, matching the header and the
+                // watchlist; `(close - open) / open` is a different number.
+                let change = match (data, index, bar) {
+                    (Some(data), Some(index), Some(bar)) => index
+                        .checked_sub(1)
+                        .and_then(|previous| data.bars.get(previous))
+                        .filter(|previous| previous.close > 0.0)
+                        .map(|previous| (bar.close - previous.close) / previous.close * 100.0)
+                        .unwrap_or(0.0),
+                    _ => 0.0,
                 };
                 (
                     vec![

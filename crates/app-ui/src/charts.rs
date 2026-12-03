@@ -18,7 +18,10 @@ use crate::theme;
 pub const AXIS_WIDTH: f32 = 46.0;
 
 /// 09:30..11:30 and 13:00..15:00, one slot per minute.
-const SESSION_SLOTS: usize = 241;
+pub const SESSION_SLOTS: usize = 241;
+
+/// Hourly marks on the intraday axis, in session slots (09:30 is slot 0).
+const SESSION_MARKS: [usize; 5] = [0, 60, 120, 180, 240];
 
 /// Minute slot inside a trading session, so a chart always spans the full day
 /// even while prices are still arriving.
@@ -53,6 +56,8 @@ pub struct ChartLayout {
     pub max_volume: f64,
     pub first_index: usize,
     pub count: usize,
+    /// Intraday only: the absolute session slots the plot is showing.
+    pub slot_window: Option<(usize, usize)>,
 }
 
 impl ChartLayout {
@@ -62,6 +67,7 @@ impl ChartLayout {
         max_volume: f64,
         first: usize,
         count: usize,
+        slot_window: Option<(usize, usize)>,
     ) -> Self {
         let inner_width = (bounds.size.width - px(AXIS_WIDTH)).max(px(10.0));
         let inner_height = (bounds.size.height - px(TIME_AXIS_HEIGHT)).max(px(20.0));
@@ -78,6 +84,7 @@ impl ChartLayout {
             max_volume,
             first_index: first,
             count: count.max(1),
+            slot_window,
         }
     }
 
@@ -106,12 +113,15 @@ impl ChartLayout {
             .min(px(9.0))
     }
 
+    /// Maps an absolute index (a session slot for intraday) into the visible
+    /// window, so zooming moves the data instead of only rescaling the y axis.
     fn point_x(&self, index: usize) -> Pixels {
+        let relative = index.saturating_sub(self.first_index);
         if self.count <= 1 {
             return self.plot.origin.x;
         }
         let step = self.plot.size.width / (self.count as f32 - 1.0);
-        self.plot.origin.x + step * index as f32
+        self.plot.origin.x + step * relative as f32
     }
 }
 
@@ -149,14 +159,40 @@ fn paint_grid(window: &mut Window, layout: &ChartLayout) {
             theme::GRID,
             1.0,
         );
-        let x = layout.plot.origin.x + layout.plot.size.width * fraction;
-        paint_line(
-            window,
-            point(x, layout.plot.origin.y),
-            point(x, layout.volume.origin.y + layout.volume.size.height),
-            theme::GRID,
-            1.0,
-        );
+    }
+    match layout.slot_window {
+        // Intraday: one line per trading hour, clipped to the visible window so
+        // a zoomed chart keeps truthful labels instead of quarter marks that
+        // no longer mean anything.
+        Some((start, end)) => {
+            for slot in SESSION_MARKS {
+                if slot < start || slot > end {
+                    continue;
+                }
+                let x = layout.point_x(slot);
+                paint_line(
+                    window,
+                    point(x, layout.plot.origin.y),
+                    point(x, layout.volume.origin.y + layout.volume.size.height),
+                    theme::GRID,
+                    1.0,
+                );
+            }
+        }
+        // K-line candles have no fixed clock, so keep the quarter marks.
+        None => {
+            for step in 1..4 {
+                let fraction = step as f32 / 4.0;
+                let x = layout.plot.origin.x + layout.plot.size.width * fraction;
+                paint_line(
+                    window,
+                    point(x, layout.plot.origin.y),
+                    point(x, layout.volume.origin.y + layout.volume.size.height),
+                    theme::GRID,
+                    1.0,
+                );
+            }
+        }
     }
     paint_line(
         window,
@@ -198,8 +234,14 @@ fn paint_crosshair(window: &mut Window, layout: &ChartLayout, hover: Point<Pixel
 }
 
 /// Element that paints the intraday price/volume chart.
+///
+/// `visible` is the slice of `data.points` inside `slots`, the absolute session
+/// slot window the user is looking at. Every sample is mapped through that same
+/// window, so zoom and pan move the line instead of only rescaling the y axis.
 pub fn intraday_chart(
     data: IntradayData,
+    visible: Range<usize>,
+    slots: (usize, usize),
     price: PriceRange,
     hover: Option<Point<Pixels>>,
     layout_out: Rc<Cell<Bounds<Pixels>>>,
@@ -211,13 +253,15 @@ pub fn intraday_chart(
         .unwrap_or(true);
     let line_color = if rising { theme::UP } else { theme::DOWN };
 
+    let start = visible.start.min(data.points.len());
+    let end = visible.end.clamp(start, data.points.len());
     let paint_data = data.clone();
+    let span = slots.1.saturating_sub(slots.0) + 1;
 
     canvas(
         move |bounds, _window, _cx| {
             layout_out.set(bounds);
-            // The x axis is always a full session: 09:30-11:30, 13:00-15:00.
-            ChartLayout::new(bounds, price, max_volume, 0, SESSION_SLOTS)
+            ChartLayout::new(bounds, price, max_volume, slots.0, span, Some(slots))
         },
         move |_bounds, layout, window, _cx| {
             paint_grid(window, &layout);
@@ -226,15 +270,15 @@ pub fn intraday_chart(
             let bar_width = (layout.plot.size.width / layout.count as f32 * 0.7)
                 .max(px(1.0))
                 .min(px(6.0));
-            for (index, sample) in paint_data.points.iter().enumerate() {
+            for (absolute, sample) in paint_data.points.iter().enumerate().take(end).skip(start) {
                 let x = layout.point_x(intraday_slot(sample.timestamp));
                 // Tick direction, not "above yesterday's close": otherwise a
                 // whole day below the previous close paints green even when a
                 // minute ticks up.
-                let previous = if index == 0 {
+                let previous = if absolute == 0 {
                     paint_data.pre_close
                 } else {
-                    paint_data.points[index - 1].price
+                    paint_data.points[absolute - 1].price
                 };
                 let color = if sample.price >= previous {
                     theme::UP
@@ -267,10 +311,10 @@ pub fn intraday_chart(
 
             let mut price_line = PathBuilder::stroke(px(1.6));
             let mut avg_line = PathBuilder::stroke(px(1.0));
-            for (index, sample) in paint_data.points.iter().enumerate() {
+            for (absolute, sample) in paint_data.points.iter().enumerate().take(end).skip(start) {
                 let x = layout.point_x(intraday_slot(sample.timestamp));
                 let y = layout.price_y(sample.price);
-                if index == 0 {
+                if absolute == start {
                     price_line.move_to(point(x, y));
                     avg_line.move_to(point(x, layout.price_y(sample.avg_price)));
                 } else {
@@ -312,7 +356,7 @@ pub fn kline_chart(
     canvas(
         move |bounds, _window, _cx| {
             layout_out.set(bounds);
-            ChartLayout::new(bounds, price, max_volume, start, count)
+            ChartLayout::new(bounds, price, max_volume, start, count, None)
         },
         move |_bounds, layout, window, _cx| {
             paint_grid(window, &layout);
@@ -370,20 +414,15 @@ fn fade(color: u32) -> u32 {
     (color & 0xFFFF_FF00) | 0x99
 }
 
-/// Index of the intraday point closest to a chart-local x position.
-pub fn intraday_index_at(layout: Bounds<Pixels>, count: usize, x: Pixels) -> Option<usize> {
-    if count == 0 {
-        return None;
-    }
+/// Absolute session slot under a chart-local x position.
+pub fn intraday_slot_at(layout: Bounds<Pixels>, slots: (usize, usize), x: Pixels) -> Option<usize> {
     let width = layout.size.width - px(AXIS_WIDTH);
     if x < layout.origin.x || x > layout.origin.x + width {
         return None;
     }
     let ratio = ((x - layout.origin.x) / width).clamp(0.0, 1.0) as f32;
-    if count <= 1 {
-        return Some(0);
-    }
-    Some((ratio * (count - 1) as f32).round() as usize)
+    let span = slots.1.saturating_sub(slots.0) as f32;
+    Some(slots.0 + (ratio * span).round() as usize)
 }
 
 /// Index of the candle closest to a chart-local x position.
@@ -407,14 +446,17 @@ pub fn kline_index_at(
 
 #[cfg(test)]
 mod tests {
-    use super::{AXIS_WIDTH, ChartLayout, MIN_VOLUME_HEIGHT, intraday_index_at, kline_index_at};
+    use super::{
+        AXIS_WIDTH, ChartLayout, MIN_VOLUME_HEIGHT, SESSION_SLOTS, intraday_slot, intraday_slot_at,
+        kline_index_at,
+    };
     use gpui_kit::{Bounds, point, px, size};
     use panban_chart::PriceRange;
 
     #[test]
     fn layout_keeps_volume_below_price_panel() {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
-        let layout = ChartLayout::new(bounds, PriceRange::new(10.0, 12.0), 100.0, 0, 100);
+        let layout = ChartLayout::new(bounds, PriceRange::new(10.0, 12.0), 100.0, 0, 100, None);
         assert!(layout.volume.origin.y > layout.plot.origin.y + layout.plot.size.height);
         assert!(layout.plot.size.height > px(20.0));
         assert!(layout.volume.size.height >= px(MIN_VOLUME_HEIGHT));
@@ -423,19 +465,57 @@ mod tests {
     #[test]
     fn price_mapping_is_inverted_and_bounded() {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
-        let layout = ChartLayout::new(bounds, PriceRange::new(10.0, 12.0), 100.0, 0, 10);
+        let layout = ChartLayout::new(bounds, PriceRange::new(10.0, 12.0), 100.0, 0, 10, None);
         assert!(layout.price_y(12.0) < layout.price_y(10.0));
         assert!(layout.price_y(10.0) <= layout.plot.origin.y + layout.plot.size.height + px(0.1));
     }
 
     #[test]
-    fn hover_index_maps_to_nearest_sample() {
+    fn hover_maps_to_a_session_slot_inside_the_window() {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
-        assert_eq!(intraday_index_at(bounds, 11, px(0.0)), Some(0));
-        assert_eq!(intraday_index_at(bounds, 11, px(300.0)), None);
+        let full = (0, SESSION_SLOTS - 1);
+        assert_eq!(intraday_slot_at(bounds, full, px(0.0)), Some(0));
+        assert_eq!(intraday_slot_at(bounds, full, px(300.0)), None);
         let mid = px(300.0 - AXIS_WIDTH) * 0.5;
-        assert_eq!(intraday_index_at(bounds, 11, mid), Some(5));
+        assert_eq!(intraday_slot_at(bounds, full, mid), Some(120));
+
+        // A zoomed window maps its own bounds, not the whole session.
+        let zoomed = (100, 160);
+        assert_eq!(intraday_slot_at(bounds, zoomed, px(0.0)), Some(100));
+        assert_eq!(intraday_slot_at(bounds, zoomed, mid), Some(130));
         assert_eq!(kline_index_at(bounds, 10, 4, px(1.0)), Some(4));
         assert!(kline_index_at(bounds, 0, 0, px(1.0)).is_none());
+    }
+
+    #[test]
+    fn zoomed_slot_window_fills_the_plot_instead_of_the_whole_session() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
+        let layout = ChartLayout::new(
+            bounds,
+            PriceRange::new(10.0, 12.0),
+            100.0,
+            100,
+            61,
+            Some((100, 160)),
+        );
+        let left = f32::from(layout.point_x(100));
+        let right = f32::from(layout.point_x(160));
+        let origin = f32::from(layout.plot.origin.x);
+        let width = f32::from(layout.plot.size.width);
+        assert!((left - origin).abs() < 0.01);
+        assert!(
+            (right - (origin + width)).abs() < 0.01,
+            "the last visible slot lands on the right edge, got {right} vs {}",
+            origin + width
+        );
+        assert!((f32::from(layout.point_x(130)) - (origin + width * 0.5)).abs() < 0.01);
+        // Slots outside the window clamp instead of drawing off-canvas.
+        assert!((f32::from(layout.point_x(0)) - origin).abs() < 0.01);
+    }
+
+    #[test]
+    fn session_slots_cover_both_halves() {
+        assert_eq!(intraday_slot(0), 0);
+        assert_eq!(SESSION_SLOTS, 241);
     }
 }
