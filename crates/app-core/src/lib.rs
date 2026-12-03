@@ -148,6 +148,10 @@ impl Quote {
     }
 
     pub fn direction(&self) -> Direction {
+        // A suspended or pre-open quote shows "--", not a red -100% row.
+        if !self.has_price() {
+            return Direction::Flat;
+        }
         // The exchange's own rounding is 0.01 yuan; below that it reads flat.
         let change = self.change();
         if change.abs() < 0.005 {
@@ -162,10 +166,6 @@ impl Quote {
     /// A quote that carries no trade yet (suspended, pre-open) shows `--`.
     pub fn has_price(&self) -> bool {
         self.last > 0.0
-    }
-
-    pub fn is_stale_at(&self, now_ms: i64, tolerance_ms: i64) -> bool {
-        self.updated_at > 0 && now_ms.saturating_sub(self.updated_at) > tolerance_ms
     }
 }
 
@@ -301,6 +301,14 @@ mod tests {
             turnover: None,
             updated_at,
         }
+    }
+
+    #[test]
+    fn a_quote_without_a_trade_has_no_direction() {
+        let mut suspended = quote("600519", 0.0, 10.0, 0);
+        suspended.last = 0.0;
+        assert!(!suspended.has_price());
+        assert_eq!(suspended.direction(), Direction::Flat);
     }
 
     #[test]
