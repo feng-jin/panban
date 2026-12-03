@@ -27,8 +27,8 @@ mod macos {
     use objc2_app_kit::{NSEvent, NSEventMask};
     use raw_window_handle::HasWindowHandle;
 
+    use crate::events::AppKey;
     use crate::events::{self, PlatformEvent};
-    use crate::events::{AppKey, MouseEvent, MouseKind};
     use crate::window::WindowError;
 
     static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -55,26 +55,6 @@ mod macos {
             // A local monitor only sees this application's events, so no window
             // filter is needed; the UI decides what each event means.
             let _ = target;
-            let kind = match event_ref.r#type() {
-                objc2_app_kit::NSEventType::LeftMouseDown => Some(MouseKind::Down),
-                objc2_app_kit::NSEventType::LeftMouseDragged => Some(MouseKind::Drag),
-                objc2_app_kit::NSEventType::LeftMouseUp => Some(MouseKind::Up),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
-                let point = event_ref.locationInWindow();
-                let height = event_ref
-                    .window(mtm)
-                    .map(|window| window.frame().size.height)
-                    .unwrap_or(0.0);
-                events::push(PlatformEvent::Mouse(MouseEvent {
-                    kind,
-                    x: point.x as f32,
-                    y: (height - point.y) as f32,
-                }));
-                return NonNull::as_ptr(event);
-            }
             // Only keys the UI fully handles may be consumed; everything else
             // (Enter while typing, arrows) passes through untouched.
             tracing::debug!(key_code = event_ref.keyCode(), "local key monitor");
@@ -93,13 +73,7 @@ mod macos {
 
         // SAFETY: main-thread AppKit call with a live window and a static block.
         let monitor = unsafe {
-            NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-                NSEventMask::KeyDown
-                    | NSEventMask::LeftMouseDown
-                    | NSEventMask::LeftMouseDragged
-                    | NSEventMask::LeftMouseUp,
-                &block,
-            )
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block)
         };
         if let Some(monitor) = monitor {
             // The monitor must outlive the install call; leaking one object is
