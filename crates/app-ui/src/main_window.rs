@@ -400,10 +400,13 @@ impl MainWindow {
         };
 
         div()
+            .id("search-overlay")
             .absolute()
             .inset_0()
             .rounded(px(0.0))
             .bg(rgba(theme::PANEL_SOLID))
+            // Swallow clicks so they never reach the header buttons underneath.
+            .on_mouse_down(MouseButton::Left, |_, _, _| {})
             .flex()
             .flex_col()
             .p(px(10.0))
