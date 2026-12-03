@@ -53,6 +53,22 @@ All notable changes to PanBan. The format follows
 - `LICENSE` (MIT) and this changelog.
 - Single-instance guard, file logging and a panic hook.
 - `scripts/verify_manifest.py` for checking a release signature.
+- `panban-state`: the application state (watchlist, quotes, feed health,
+  settings, SQLite, providers, updates) is its own crate. `panban-ui` now holds
+  views only and cannot reach storage or a transport.
+- `panban-http`: one throttled client, runtime and retry policy shared by both
+  quote providers.
+- Integration tests for a refresh cycle and the provider contract.
+- A spacing rhythm and semantic type roles in `theme`, and shared row blocks
+  used by the watchlist, the drag preview and search results.
+
+### Changed
+
+- Window chrome (frameless adoption, rounded backdrop, title bar) lives in
+  `window_shell` instead of three copies.
+- The row drag state lives in `drag::DragState`.
+- Switching density restores the width last used in that profile instead of the
+  preset, so a custom width survives the round trip.
 
 ## [0.1.3] - 2026-12-03
 
