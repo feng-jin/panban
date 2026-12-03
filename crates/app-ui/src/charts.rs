@@ -205,7 +205,6 @@ pub fn intraday_chart(
     layout_out: Rc<Cell<Bounds<Pixels>>>,
 ) -> impl IntoElement {
     let max_volume = max_intraday_volume(&data.points);
-    let count = data.points.len();
     let rising = data
         .last()
         .map(|point| point.price >= data.pre_close)

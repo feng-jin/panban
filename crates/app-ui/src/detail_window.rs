@@ -656,15 +656,13 @@ impl DetailWindow {
                 let index = data.and_then(|data| {
                     hover.and_then(|hover| {
                         let slot = charts::intraday_index_at(bounds, 241, hover.x)?;
-                        Some(
-                            data.points
-                                .iter()
-                                .enumerate()
-                                .min_by_key(|(_, point)| {
-                                    charts::intraday_slot(point.timestamp).abs_diff(slot)
-                                })
-                                .map(|(index, _)| index)?,
-                        )
+                        data.points
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, point)| {
+                                charts::intraday_slot(point.timestamp).abs_diff(slot)
+                            })
+                            .map(|(index, _)| index)
                     })
                 });
                 let point = data.and_then(|data| {
