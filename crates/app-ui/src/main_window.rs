@@ -182,6 +182,9 @@ impl MainWindow {
             .child(theme::glyph_button("add-stock", "+").on_click(cx.listener(
                 move |this, _, window, cx| {
                     app.update(cx, |app, cx| app.open_search(cx));
+                    // Every entry starts from a clean field.
+                    this.input
+                        .update(cx, |state, cx| state.set_value("", window, cx));
                     let handle = this.input.read(cx).focus_handle(cx);
                     window.focus(&handle, cx);
                 },
@@ -296,6 +299,8 @@ impl MainWindow {
                         .primary()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             app.update(cx, |app, cx| app.open_search(cx));
+                            this.input
+                                .update(cx, |state, cx| state.set_value("", window, cx));
                             let handle = this.input.read(cx).focus_handle(cx);
                             window.focus(&handle, cx);
                         })),
