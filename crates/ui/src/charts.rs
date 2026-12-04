@@ -18,6 +18,9 @@ use crate::theme;
 pub const AXIS_WIDTH: f32 = 46.0;
 
 /// 09:30..11:30 and 13:00..15:00, one slot per minute.
+///
+/// 240 trading minutes plus one shared slot: the lunch break collapses, so
+/// 11:30 and 13:00 are both slot 120 and the axis stays continuous.
 pub const SESSION_SLOTS: usize = 241;
 
 /// Hourly marks on the intraday axis, in session slots (09:30 is slot 0).
@@ -37,6 +40,11 @@ pub fn intraday_slot(timestamp_ms: i64) -> usize {
     let minutes = local.hour() as i64 * 60 + local.minute() as i64;
     let slot = if minutes <= 11 * 60 + 30 {
         minutes - (9 * 60 + 30)
+    } else if minutes < 13 * 60 {
+        // The lunch break has no samples of its own. A feed that stamps the
+        // wall clock while the market is closed still belongs to the 11:30
+        // close, not to a slot in the morning.
+        120
     } else {
         120 + (minutes - 13 * 60)
     };
@@ -513,9 +521,44 @@ mod tests {
         assert!((f32::from(layout.point_x(0)) - origin).abs() < 0.01);
     }
 
+    /// A timestamp at hour:minute on a normal trading day, Asia/Shanghai.
+    fn at(hour: u32, minute: u32) -> i64 {
+        use chrono::{FixedOffset, TimeZone};
+        FixedOffset::east_opt(8 * 3600)
+            .expect("offset")
+            .with_ymd_and_hms(2026, 12, 3, hour, minute, 0)
+            .single()
+            .expect("local time")
+            .timestamp_millis()
+    }
+
     #[test]
     fn session_slots_cover_both_halves() {
         assert_eq!(intraday_slot(0), 0);
         assert_eq!(SESSION_SLOTS, 241);
+    }
+
+    #[test]
+    fn the_lunch_break_collapses_to_one_slot() {
+        assert_eq!(intraday_slot(at(9, 30)), 0, "the open is slot 0");
+        assert_eq!(intraday_slot(at(11, 30)), 120, "the morning closes at 120");
+        assert_eq!(
+            intraday_slot(at(13, 0)),
+            120,
+            "13:00 shares the 11:30 slot, which is why there are 241 and not 240"
+        );
+        assert_eq!(intraday_slot(at(13, 1)), 121);
+        assert_eq!(intraday_slot(at(15, 0)), 240);
+    }
+
+    #[test]
+    fn a_timestamp_outside_the_session_clamps_into_it() {
+        assert_eq!(intraday_slot(at(8, 0)), 0, "before the open");
+        assert_eq!(intraday_slot(at(12, 0)), 120, "inside the lunch break");
+        assert_eq!(
+            intraday_slot(at(20, 0)),
+            SESSION_SLOTS - 1,
+            "after the close"
+        );
     }
 }

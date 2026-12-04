@@ -932,3 +932,20 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
     let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::slot_clock;
+    use crate::charts::SESSION_SLOTS;
+
+    #[test]
+    fn a_slot_renders_as_the_clock_time_it_holds() {
+        assert_eq!(slot_clock(0), "09:30");
+        assert_eq!(slot_clock(119), "11:29");
+        // The lunch break collapses: slot 120 is the close and the reopen, so
+        // the minute after it is 13:01 rather than 13:00.
+        assert_eq!(slot_clock(120), "11:30");
+        assert_eq!(slot_clock(121), "13:01");
+        assert_eq!(slot_clock(SESSION_SLOTS - 1), "15:00");
+    }
+}
