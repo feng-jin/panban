@@ -10,6 +10,16 @@ on:
         description: "Existing tag to (re)publish, e.g. v0.2.0"
         required: true
         type: string
+      dry_run:
+        description: "Build and smoke-test the assets, but stop before publishing"
+        required: false
+        type: boolean
+        default: false
+      skip_ci_check:
+        description: "Emergency only: publish without waiting for CI on that commit"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -34,13 +44,14 @@ jobs:
   # instead of racing it. A tag on a commit whose CI is red - or that never
   # triggered CI at all - is refused here, not discovered after publishing.
   verify:
+    if: ${{ github.event.inputs.skip_ci_check != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
@@ -83,62 +94,94 @@ jobs:
 
   macos-arm64:
     needs: verify
+    # Runs when verify passed, and also when it was skipped on purpose.
+    if: ${{ !cancelled() && needs.verify.result != 'failure' }}
     # Built on the Intel runner: arm64 macOS runners are not available for this
     # repository, and cross-compiling is reliable for a pure Rust binary.
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.RELEASE_TAG }}
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
           targets: aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The same script the Intel job uses: an inline copy silently shipped
       # Info.plist's 0.1.0 placeholder as the bundle version.
       - run: PANBAN_TARGET=aarch64-apple-darwin ./scripts/bundle-macos.sh
       - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos-arm64.zip
-      - uses: actions/upload-artifact@v4
+      # A build that exits 0 can still produce an empty, wrong-arch or wrongly
+      # versioned bundle. Open it and look.
+      - name: Smoke-test the bundle
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/smoke && mkdir -p /tmp/smoke
+          ditto -x -k dist/PanBan-macos-arm64.zip /tmp/smoke
+          app=/tmp/smoke/PanBan.app
+          test -x "$app/Contents/MacOS/panban" || { echo "::error::no executable inside the bundle"; exit 1; }
+          lipo -info "$app/Contents/MacOS/panban" | grep -q arm64 || { echo "::error::bundle is not arm64"; exit 1; }
+          min="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
+          [ "$min" = "13.0" ] || { echo "::error::LSMinimumSystemVersion is $min, expected 13.0"; exit 1; }
+          codesign --verify --deep --strict "$app" || { echo "::error::the bundle signature does not verify"; exit 1; }
+          echo "ok: $(du -h dist/PanBan-macos-arm64.zip | cut -f1) bundle"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-arm64
           path: dist/PanBan-macos-arm64.zip
 
   macos-x64:
     needs: verify
+    if: ${{ !cancelled() && needs.verify.result != 'failure' }}
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.RELEASE_TAG }}
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
       # Every tag build compiles cold: GitHub scopes caches per ref and a tag
       # cannot restore the default branch's cache (measured: an exact key plus
       # a prefix fallback both miss). Only a re-run of the same tag is warm.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: ./scripts/bundle-macos.sh
       - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos-x64.zip
-      - uses: actions/upload-artifact@v4
+      # A build that exits 0 can still produce an empty, wrong-arch or wrongly
+      # versioned bundle. Open it and look.
+      - name: Smoke-test the bundle
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/smoke && mkdir -p /tmp/smoke
+          ditto -x -k dist/PanBan-macos-x64.zip /tmp/smoke
+          app=/tmp/smoke/PanBan.app
+          test -x "$app/Contents/MacOS/panban" || { echo "::error::no executable inside the bundle"; exit 1; }
+          lipo -info "$app/Contents/MacOS/panban" | grep -q x86_64 || { echo "::error::bundle is not x86_64"; exit 1; }
+          min="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
+          [ "$min" = "13.0" ] || { echo "::error::LSMinimumSystemVersion is $min, expected 13.0"; exit 1; }
+          codesign --verify --deep --strict "$app" || { echo "::error::the bundle signature does not verify"; exit 1; }
+          echo "ok: $(du -h dist/PanBan-macos-x64.zip | cut -f1) bundle"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-x64
           path: dist/PanBan-macos-x64.zip
 
   windows-x64:
     needs: verify
+    if: ${{ !cancelled() && needs.verify.result != 'failure' }}
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.RELEASE_TAG }}
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release --locked --bin panban
       # One artifact: the installer is both the first install and the payload
       # the in-app updater runs silently. A separate portable exe would only
@@ -151,24 +194,36 @@ jobs:
           choco install innosetup -y --no-progress
           $version = "${{ env.RELEASE_TAG }}".TrimStart("v")
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "packaging\windows\PanBan.iss"
-      - uses: actions/upload-artifact@v4
+      # The installer is the payload the in-app updater would run, so check it
+      # exists, has a plausible size, and carries the version resource.
+      - name: Smoke-test the installer
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist/PanBan-*-setup.exe | Select-Object -First 1
+          if (-not $exe) { throw "no installer was produced" }
+          if ($exe.Length -lt 1MB) { throw ("installer is only {0:N0} KB" -f ($exe.Length / 1KB)) }
+          $info = (Get-Item dist/PanBan.exe).VersionInfo
+          if ($info.ProductName -ne "PanBan") { throw "missing version resource: '$($info.ProductName)'" }
+          Write-Host ("ok: {0} ({1:N1} MB)" -f $exe.Name, ($exe.Length / 1MB))
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-setup
           path: dist/PanBan-*-setup.exe
 
   publish:
     needs: [macos-arm64, macos-x64, windows-x64]
+    if: ${{ !cancelled() && github.event.inputs.dry_run != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       # Full history: git-cliff needs the previous tag to scope the notes.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
       # Not "assets": that directory exists in the repository (icons, menubar
       # artwork) and a global upload glob would publish the artwork too.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
           merge-multiple: true
@@ -184,7 +239,7 @@ jobs:
 
       # Degrade to a plain commit list rather than failing the release if the
       # install step is unavailable; scripts/release_notes.sh handles both.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
         continue-on-error: true
         with:
           tool: git-cliff
@@ -226,7 +281,7 @@ jobs:
         # Supply-chain metadata is a bonus, not a gate: a provenance outage must
         # not block a release whose signature chain is already verified.
         continue-on-error: true
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: release-assets/*
 

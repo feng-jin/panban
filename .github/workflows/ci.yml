@@ -8,6 +8,8 @@ on:
       - "**.md"
       - "docs/**"
   pull_request:
+  # Re-run without a push when GitHub itself hiccups.
+  workflow_dispatch:
 
 # Least privilege: nothing here writes to the repository. The audit job lifts
 # its own job-level permissions because the action annotates a check run.
@@ -28,12 +30,12 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # rust-toolchain.toml is the source of truth; catch a workflow that drifts.
       - name: Toolchain matches rust-toolchain.toml
         run: |
@@ -61,22 +63,23 @@ jobs:
       checks: write
       issues: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+  # Independent of `checks`: a red macOS build and a red Windows build are
+  # different failures, and serialising them doubles the wall clock.
   windows:
-    needs: checks
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The tray, hotkey, window and single-instance code is all cfg(windows);
       # building it without linting it left that code unread. No release build
       # here: the release workflow consumes the same source and builds it again.

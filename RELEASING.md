@@ -55,28 +55,41 @@ Pushing the tag starts `.github/workflows/release.yml`.
    `needs: verify`, so no artifact is produced before that.
 1. Builds three artifacts: macOS arm64 (cross-built on an Intel runner), macOS
    x64, and the Windows Inno Setup installer.
-2. Generates the release body from the commits between the previous tag and this
+2. Opens each artifact and checks it: the `.app` has an executable, its
+   architecture matches, `LSMinimumSystemVersion` is still 13.0 and its signature
+   verifies; the installer exists, has a plausible size and carries the version
+   resource. A build that exits 0 can still produce the wrong thing.
+3. Generates the release body from the commits between the previous tag and this
    one; if `git-cliff` cannot be installed it falls back to a commit list rather
    than publishing an empty body.
-3. Writes `SHA256SUMS`, `updates.json` and its Ed25519 signature, then verifies
+4. Writes `SHA256SUMS`, `updates.json` and its Ed25519 signature, then verifies
    that signature against the public key compiled into `crates/updater` — the
    exact check the app performs.
-4. Creates a **draft** release, uploads every asset, attests build provenance,
-   and only then publishes.
+5. Creates a **draft** release, uploads every asset, attests build provenance,
+   and only then publishes. A failed upload therefore never leaves a partial
+   release behind.
 
-A tag build always compiles from an empty cache: GitHub scopes caches per ref,
-so a tag cannot restore the cache the `main` build saved (measured — an exact
-key match and a prefix fallback both miss). The three platform builds therefore
-run in parallel and the release takes roughly as long as the slowest one. A failed upload therefore never leaves a partial
-   release behind, and re-running only replaces assets.
+A tag build always compiles from an empty cache: GitHub scopes caches per ref, so
+a tag cannot restore the cache the `main` build saved (measured — an exact key
+match and a prefix fallback both miss). The three platform builds therefore run
+in parallel and the release takes roughly as long as the slowest one.
 
-Re-running without a new tag: **Actions → release → Run workflow → tag**. The
-job is idempotent (`gh release upload --clobber`), so retrying after a transient
-failure is safe.
+Re-running without a new tag: **Actions → release → Run workflow** with the tag.
+The job is idempotent (`gh release upload --clobber`), so retrying after a
+transient failure is safe. Two optional inputs:
+
+- `dry_run` — build and smoke-test the assets, then stop before `publish`. This
+  is how a change to the workflow itself is tested without shipping a version.
+- `skip_ci_check` — emergency only: publish without waiting for CI. Needed for a
+  tag whose CI run has already been pruned (runs are kept 90 days); ordinary
+  releases must never use it.
 
 ## Dependencies
 
 Version updates are manual: `cargo update`, then CI verifies the result.
+GitHub Actions are pinned by commit SHA with the version in a trailing comment;
+bumping one means replacing its SHA (resolve it with
+`gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`).
 Dependabot is deliberately not configured — its version-update PRs were noise
 for a single maintainer. Vulnerable dependencies are still caught, because the
 `audit` job runs `cargo audit` on every push; keep repository security alerts
