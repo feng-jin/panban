@@ -173,7 +173,7 @@ fn the_detail_window_remembers_where_it_was_left() {
 
     // Reopening the window for another stock reads this value, not the one
     // loaded at startup: a drag has to survive the next click.
-    let stored = app.update(&mut cx, |app, _| app.stored_detail_window.clone());
+    let stored = app.update(&mut cx, |app, _| app.stored_detail_window);
     assert_eq!(
         stored,
         Some(panban_storage::StoredWindow {
