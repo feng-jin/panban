@@ -31,6 +31,9 @@ pub struct MainWindow {
     /// insertion line, auto-scroll and the FLIP slide stay in step.
     drag: DragState,
     drag_cancel_seen: u64,
+    /// Whether the pointer is over the window. Chrome (add, settings, hide)
+    /// only shows while it is, so an idle widget is just the watchlist.
+    hovering: bool,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -100,6 +103,7 @@ impl MainWindow {
             scroll: ScrollHandle::new(),
             drag: DragState::default(),
             drag_cancel_seen,
+            hovering: false,
             _observe: observe,
             _subscriptions: vec![subscription, bounds],
         }
@@ -304,7 +308,7 @@ impl Render for MainWindow {
             .rounded(px(layout.radius))
             .bg(rgba(theme::PANEL))
             .overflow_hidden()
-            .child(self.header(layout, passthrough, cx))
+            .child(self.header(layout, cx))
             .child(body)
             .child(self.footer(layout, cx));
 
@@ -329,6 +333,12 @@ impl Render for MainWindow {
         div()
             .id("main-root")
             .size_full()
+            .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
+                if this.hovering != *hovering {
+                    this.hovering = *hovering;
+                    cx.notify();
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.cancel_drag(cx)),

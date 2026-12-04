@@ -11,12 +11,7 @@ use crate::rows;
 use crate::theme;
 
 impl MainWindow {
-    pub(super) fn header(
-        &self,
-        layout: MainLayout,
-        passthrough: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn header(&self, layout: MainLayout, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.clone();
         let is_mock = self.app.read(cx).is_mock();
         // Windows drags through `WindowControlArea::Drag` (the OS answers
@@ -44,29 +39,6 @@ impl MainWindow {
                     window.start_window_move();
                 }),
             )
-            .child(
-                div()
-                    .size(px((layout.header * 0.17).max(4.0)))
-                    .rounded_full()
-                    .bg(rgba(if passthrough {
-                        theme::WARN
-                    } else {
-                        theme::DOWN
-                    })),
-            )
-            .child(
-                theme::text(layout.header_font)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("盘伴"),
-            )
-            .when(!layout.compact, |this| {
-                this.child(
-                    div()
-                        .text_size(px(layout.brand_font))
-                        .text_color(rgba(theme::TEXT_FAINT))
-                        .child("PANBAN"),
-                )
-            })
             .when(is_mock, |this| {
                 this.child(
                     div()
@@ -80,39 +52,52 @@ impl MainWindow {
                 )
             });
 
-        div()
+        let mut bar = div()
             .h(px(layout.header))
             .flex_shrink_0()
-            .pl(px(layout.header_pad))
             .pr(px(layout.header_pad_tight))
             .flex()
             .items_center()
-            .child(drag_area)
-            .child(
-                theme::glyph_button_sized("add-stock", "+", layout.control, layout.glyph_font)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        app.update(cx, |app, cx| app.open_search(cx));
-                        // Every entry starts from a clean field.
-                        this.input
-                            .update(cx, |state, cx| state.set_value("", window, cx));
-                        let handle = this.input.read(cx).focus_handle(cx);
-                        window.focus(&handle, cx);
-                    })),
-            )
-            .child(
-                theme::glyph_button_sized("settings", "⚙", layout.control, layout.glyph_font)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Err(error) = crate::settings_window::show(this.app.clone(), cx) {
-                            tracing::warn!(%error, "failed to open settings window");
-                        }
-                    })),
-            )
-            .child(
-                theme::glyph_button_sized("hide-to-tray", "×", layout.control, layout.glyph_font)
+            .child(drag_area);
+
+        // Chrome is for the pointer, not for the eye: the buttons appear while
+        // the window is hovered, so an idle widget is nothing but rows. The
+        // header itself is only a drag handle now - no dot, no name; the feed
+        // state is answered once, in the footer.
+        if self.hovering {
+            bar = bar
+                .child(
+                    theme::glyph_button_sized("add-stock", "+", layout.control, layout.glyph_font)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            app.update(cx, |app, cx| app.open_search(cx));
+                            // Every entry starts from a clean field.
+                            this.input
+                                .update(cx, |state, cx| state.set_value("", window, cx));
+                            let handle = this.input.read(cx).focus_handle(cx);
+                            window.focus(&handle, cx);
+                        })),
+                )
+                .child(
+                    theme::glyph_button_sized("settings", "⚙", layout.control, layout.glyph_font)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Err(error) = crate::settings_window::show(this.app.clone(), cx) {
+                                tracing::warn!(%error, "failed to open settings window");
+                            }
+                        })),
+                )
+                .child(
+                    theme::glyph_button_sized(
+                        "hide-to-tray",
+                        "×",
+                        layout.control,
+                        layout.glyph_font,
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.app.update(cx, |app, _| app.hide_main_window());
                     })),
-            )
+                );
+        }
+        bar
     }
     pub(super) fn search_overlay(
         &self,

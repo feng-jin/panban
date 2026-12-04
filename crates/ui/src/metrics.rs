@@ -27,8 +27,6 @@ pub struct MainLayout {
     pub list_font: f32,
     pub secondary_font: f32,
     pub board_font: f32,
-    pub header_font: f32,
-    pub brand_font: f32,
     pub badge_font: f32,
     pub footer_font: f32,
     pub control: f32,
@@ -54,7 +52,7 @@ impl MainLayout {
         width: 248.0,
         min_width: 176.0,
         min_height: 96.0,
-        header: 36.0,
+        header: 30.0,
         footer: 26.0,
         row: 46.0,
         gap: 1.0,
@@ -65,8 +63,6 @@ impl MainLayout {
         list_font: 12.0,
         secondary_font: 8.8,
         board_font: 7.8,
-        header_font: 13.0,
-        brand_font: 9.0,
         badge_font: 8.5,
         footer_font: 10.0,
         control: 22.0,
@@ -91,7 +87,7 @@ impl MainLayout {
         width: 150.0,
         min_width: 140.0,
         min_height: 84.0,
-        header: 28.0,
+        header: 24.0,
         footer: 20.0,
         row: 36.0,
         gap: 1.0,
@@ -102,8 +98,6 @@ impl MainLayout {
         list_font: 11.0,
         secondary_font: 8.0,
         board_font: 7.0,
-        header_font: 11.0,
-        brand_font: 8.0,
         badge_font: 7.0,
         footer_font: 9.0,
         control: 19.0,
@@ -160,13 +154,15 @@ mod tests {
 
     #[test]
     fn profiles_fit_exactly_two_rows() {
+        // The literal heights are the chrome plus exactly VISIBLE_ROWS rows;
+        // they move only when the chrome does, which is why this test exists.
         let standard = MainLayout::STANDARD;
-        assert_eq!(standard.window_height(), 162);
+        assert_eq!(standard.window_height(), 156);
         assert_eq!(standard.row_step(), 47.0);
         assert!(!standard.compact);
 
         let compact = MainLayout::COMPACT;
-        assert_eq!(compact.window_height(), 126);
+        assert_eq!(compact.window_height(), 122);
         assert_eq!(compact.row_step(), 37.0);
         assert!(compact.compact);
         assert!(compact.width < standard.width);
