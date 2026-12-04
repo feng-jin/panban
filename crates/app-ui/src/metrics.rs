@@ -5,7 +5,7 @@
 //! targets matter. The floating watchlist is the always-on desktop surface, so
 //! it has a compact profile that scales the window, chrome, rows and type
 //! together. Keeping the profile in one place means the drag insertion maths,
-//! the FLIP animation and `desired_height` cannot drift apart.
+//! the FLIP animation and the default window height cannot drift apart.
 
 /// Rows visible in the compact window.
 pub const VISIBLE_ROWS: usize = 2;
@@ -131,9 +131,14 @@ impl MainLayout {
         }
     }
 
-    /// Total window height: header + two rows + one inter-row gap + body
+    /// Default window height: header + two rows + one inter-row gap + body
     /// bottom padding + footer. The extra point is the same rounding margin
     /// the standard window has always used.
+    ///
+    /// This is the size a profile opens at, not a size to enforce: the window is
+    /// resizable, so a height the user dragged is stored in the window frame and
+    /// restored. Watchlist changes must scroll inside the window, never resize
+    /// it back to this default.
     pub fn window_height(&self) -> u32 {
         (self.header
             + self.row * VISIBLE_ROWS as f32

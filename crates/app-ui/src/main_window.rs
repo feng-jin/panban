@@ -782,13 +782,12 @@ impl MainWindow {
                         .rounded(px(layout.row_radius))
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             if already {
                                 return;
                             }
                             this.app
                                 .update(cx, |app, cx| app.add_symbol(&hit_for_add, cx));
-                            fit_height(this, window, cx);
                         }))
                         .child(rows::identity(
                             name,
@@ -1075,12 +1074,11 @@ impl MainWindow {
                                 .child("删除自选")
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
+                                    cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.app.update(cx, |app, cx| {
                                             app.remove_symbol(&remove_symbol, cx)
                                         });
-                                        fit_height(this, window, cx);
                                     }),
                                 ),
                         ),
@@ -1090,10 +1088,32 @@ impl MainWindow {
     }
 }
 
-/// Height that hugs the current content for the active density profile.
-/// The window is always two rows tall; more stocks scroll inside the list.
-fn desired_height(app: &PanBanApp) -> u32 {
+/// Height a density profile starts at: exactly two rows, with the rest of the
+/// list scrolling inside the window.
+///
+/// This is a default, not an invariant. The window is resizable, so a height the
+/// user dragged is theirs: it lives in the window frame, is restored on the next
+/// launch, and no watchlist change may write this default back over it.
+fn default_height(app: &PanBanApp) -> u32 {
     MainLayout::for_compact(app.settings.compact).window_height()
+}
+
+/// Height a restored frame opens at.
+///
+/// A saved frame is the user's last word on size, so it wins over the profile
+/// default; the profile minimum stays a floor so a frame saved under the other
+/// density profile cannot reopen the window squashed.
+fn restored_height(stored: Option<u32>, default_height: u32, min_height: f32) -> f32 {
+    stored
+        .map(|height| height as f32)
+        .unwrap_or(default_height as f32)
+        .max(min_height)
+}
+
+/// Height carried into the new density profile: the user's current height, lifted
+/// to the new profile's minimum when the old profile allowed a shorter window.
+fn reopened_height(current: Bounds<Pixels>, layout: MainLayout) -> f32 {
+    f32::from(current.size.height).max(layout.min_height)
 }
 
 impl MainWindow {
@@ -1119,7 +1139,8 @@ impl MainWindow {
     /// GPUI has no programmatic move or resize to a different layout profile, so
     /// the window is recreated at right-edge-anchored bounds that are clamped to
     /// the display containing it. The width comes from the profile the user is
-    /// switching to, so their custom width survives a round trip.
+    /// switching to, so their custom width survives a round trip, and the height
+    /// they dragged survives it too: the profile only supplies the floor.
     fn recreate_main_window(&mut self, cx: &mut Context<Self>) {
         let app = self.app.clone();
         let (compact, width, hidden, handle) = {
@@ -1139,7 +1160,7 @@ impl MainWindow {
         };
         let layout = MainLayout::for_compact(compact);
         let width = width.clamp(layout.min_width, layout.width.max(layout.min_width));
-        let new_size = size(px(width), px(layout.window_height() as f32));
+        let new_size = size(px(width), px(reopened_height(current, layout)));
         let displays: Vec<Bounds<Pixels>> = cx
             .displays()
             .iter()
@@ -1203,12 +1224,6 @@ fn clamp_reopened_bounds(
         ),
         new_size,
     )
-}
-
-fn fit_height(this: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>) {
-    let height = desired_height(this.app.read(cx));
-    let width = window.bounds().size.width;
-    window.resize(size(width, px(height as f32)));
 }
 
 impl Render for MainWindow {
@@ -1311,7 +1326,7 @@ pub fn open(
     cx: &mut App,
 ) -> anyhow::Result<()> {
     let layout = MainLayout::for_compact(app.read(cx).settings.compact);
-    let window_size = size(px(layout.width), px(desired_height(app.read(cx)) as f32));
+    let window_size = size(px(layout.width), px(default_height(app.read(cx)) as f32));
     let displays: Vec<Bounds<Pixels>> = cx
         .displays()
         .iter()
@@ -1332,10 +1347,18 @@ pub fn open(
         .map(|window| window.width as f32)
         .filter(|width| *width >= layout.min_width && *width <= layout.width)
         .unwrap_or(layout.width);
+    // Both dimensions belong to the frame the user left behind; the profile only
+    // supplies the default when nothing was saved. Forcing the two-row default
+    // here is what used to throw a dragged height away on the next launch.
+    let saved_height = restored_height(
+        stored.map(|window| window.height),
+        default_height(app.read(cx)),
+        layout.min_height,
+    );
     let bounds = match stored {
         Some(window) => Bounds::new(
             point(px(window.x as f32), px(window.y as f32)),
-            size(px(saved_width), px(desired_height(app.read(cx)) as f32)),
+            size(px(saved_width), px(saved_height)),
         ),
         None => match cx.primary_display() {
             Some(display) => {
@@ -1383,7 +1406,8 @@ pub fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_reopened_bounds;
+    use super::{clamp_reopened_bounds, reopened_height, restored_height};
+    use crate::metrics::MainLayout;
     use gpui_kit::{Bounds, point, px, size};
 
     #[test]
@@ -1408,5 +1432,34 @@ mod tests {
             "the window stays on screen, right edge {right}"
         );
         assert!(f32::from(moved.origin.y) >= 28.0);
+    }
+
+    #[test]
+    fn a_dragged_height_survives_restarts_and_list_changes() {
+        let profile = MainLayout::COMPACT;
+        // A height the user chose wins over the two-row default.
+        assert_eq!(
+            restored_height(Some(320), profile.window_height(), profile.min_height),
+            320.0
+        );
+        // Nothing saved yet: the profile default applies.
+        assert_eq!(
+            restored_height(None, profile.window_height(), profile.min_height),
+            profile.window_height() as f32
+        );
+        // A frame below the profile floor is lifted, never honoured.
+        assert_eq!(
+            restored_height(Some(40), profile.window_height(), profile.min_height),
+            profile.min_height
+        );
+
+        // A density change keeps the height and only lifts it to the new floor.
+        let compact = Bounds::new(point(px(0.0), px(0.0)), size(px(150.0), px(300.0)));
+        assert_eq!(reopened_height(compact, MainLayout::STANDARD), 300.0);
+        let squashed = Bounds::new(point(px(0.0), px(0.0)), size(px(150.0), px(60.0)));
+        assert_eq!(
+            reopened_height(squashed, MainLayout::STANDARD),
+            MainLayout::STANDARD.min_height
+        );
     }
 }
