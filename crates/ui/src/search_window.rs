@@ -1,9 +1,9 @@
 //! The add-a-stock palette.
 //!
 //! Modelled on a trading app's search box: one field, a list of hits that
-//! carries each stock's live price, arrow keys to move, Enter to add. The
-//! floating list itself is down to click and drag, so everything that needs a
-//! field happens here.
+//! carries each stock's live price, arrow keys to move, a +/- control on every
+//! row to put the stock in the watchlist or take it out again. Everything that
+//! needs a field happens here, so the floating list stays click-and-drag.
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -14,8 +14,8 @@ use panban_watchlist::Board;
 
 use crate::theme;
 
-const WIDTH: f32 = 400.0;
-const HEIGHT: f32 = 420.0;
+const WIDTH: f32 = 380.0;
+const HEIGHT: f32 = 360.0;
 /// Room for the window's own traffic lights, which a transparent titlebar
 /// draws over the content.
 const TITLE_INSET: f32 = 30.0;
@@ -36,8 +36,8 @@ impl SearchWindow {
 
         let observe = cx.observe(&app, |_this, _, cx| cx.notify());
 
-        // Typing drives the search; Enter is handled by the key interceptor so
-        // it always adds the highlighted row.
+        // Typing drives the search; the keys below are handled by the window
+        // interceptor so Enter always acts on the highlighted row.
         let subscription = cx.subscribe(&input, |this, state, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 let query = state.read(cx).value().to_string();
@@ -45,8 +45,6 @@ impl SearchWindow {
             }
         });
 
-        // Keys arrive here before the field sees them: arrows move the
-        // highlight, Enter adds it, Escape closes. Typing falls through.
         let weak = cx.weak_entity();
         let self_id = window.window_handle().window_id();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
@@ -79,7 +77,7 @@ impl SearchWindow {
                 "enter" => {
                     entity.update(cx, |this, cx| {
                         let app = this.app.clone();
-                        app.update(cx, |app, cx| app.add_selected_search(cx));
+                        app.update(cx, |app, cx| app.toggle_selected_search(cx));
                     });
                 }
                 _ => return,
@@ -105,107 +103,122 @@ impl SearchWindow {
         }
     }
 
-    fn add(&mut self, hit: SearchHit, cx: &mut Context<Self>) {
-        let already = self.app.read(cx).watchlist.contains(&hit.symbol);
-        if already {
-            return;
-        }
-        self.app.update(cx, |app, cx| app.add_symbol(&hit, cx));
+    fn toggle(&mut self, symbol: panban_watchlist::Symbol, added: bool, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            if added {
+                app.remove_symbol(&symbol, cx);
+            } else if let Some(hit) = app
+                .search
+                .hits
+                .iter()
+                .find(|hit| hit.symbol == symbol)
+                .cloned()
+            {
+                app.add_symbol(&hit, cx);
+            }
+        });
     }
 
-    /// One result row: name over code on the left, price over change on the
-    /// right - the shape a trading app uses, because a price is what makes a
-    /// name recognisable.
+    /// One result row: name over code, the live quote, and the +/- control -
+    /// the shape a trading app uses, because a price is what makes a name
+    /// recognisable and a sign is what makes "already added" visible.
     fn row(&self, index: usize, hit: &SearchHit, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
         let selected = app.search.selected == index;
-        let already = app.watchlist.contains(&hit.symbol);
+        let added = app.watchlist.contains(&hit.symbol);
         let quote = app.search.quotes.get(&hit.symbol);
         let style = app.settings.display_style;
 
         let board = hit.board.map(Board::label).unwrap_or("A股");
         let subtitle = format!("{} · {}", hit.symbol.code, board);
 
-        let right = if already {
-            theme::caption(theme::type_size::SMALL)
-                .text_color(rgba(theme::TEXT_FAINT))
-                .child("已在自选")
-                .into_any_element()
-        } else if let Some(quote) = quote.filter(|quote| quote.has_price()) {
-            let direction = quote.direction();
-            let color = theme::change_color(style, direction);
-            div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(1.0))
-                .child(theme::mono(
-                    crate::format::price(quote.last),
-                    theme::type_size::BODY + 2.0,
-                    theme::price_color(style, direction),
-                ))
-                .child(theme::mono(
-                    crate::format::percent(quote.change_pct()),
-                    theme::type_size::CAPTION,
-                    color,
-                ))
-                .into_any_element()
-        } else {
-            div()
+        let price = match quote.filter(|quote| quote.has_price()) {
+            Some(quote) => {
+                let direction = quote.direction();
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(1.0))
+                    .child(theme::mono(
+                        crate::format::price(quote.last),
+                        theme::type_size::HEADER,
+                        theme::price_color(style, direction),
+                    ))
+                    .child(theme::mono(
+                        crate::format::percent(quote.change_pct()),
+                        theme::type_size::CAPTION,
+                        theme::change_color(style, direction),
+                    ))
+                    .into_any_element()
+            }
+            None => div()
                 .flex()
                 .items_center()
-                .child(
-                    theme::caption(theme::type_size::SMALL)
-                        .text_color(rgba(theme::TEXT_FAINT))
-                        .child("—"),
-                )
-                .into_any_element()
+                .child(theme::mono("—", theme::type_size::SMALL, theme::TEXT_FAINT))
+                .into_any_element(),
         };
 
-        let hit_for_add = hit.clone();
+        let symbol = hit.symbol.clone();
+        let symbol_for_button = symbol.clone();
+        let select_index = index;
         div()
             .id(index)
             .relative()
             .flex()
             .items_center()
-            .justify_between()
             .gap(px(theme::space::M))
-            .px(px(theme::space::M))
-            .py(px(theme::space::S))
-            .rounded(px(7.0))
+            .px(px(theme::space::S))
+            .py(px(5.0))
+            .rounded(px(6.0))
             .when(selected, |this| this.bg(rgba(theme::SURFACE_HOVER)))
-            .when(!already, |this| this.cursor(CursorStyle::PointingHand))
-            .when(!already, |this| {
-                this.hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
-            })
-            .when(selected, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(6.0))
-                        .bottom(px(6.0))
-                        .w(px(2.0))
-                        .rounded_full()
-                        .bg(rgba(theme::ACCENT)),
-                )
-            })
+            .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.app
+                    .update(cx, |app, cx| app.select_search_to(select_index, cx));
+            }))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.0))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
-                    .child(theme::text(theme::type_size::BODY + 2.0).child(hit.name.clone()))
+                    .gap(px(1.0))
                     .child(
-                        theme::caption(theme::type_size::SMALL)
+                        theme::text(theme::type_size::TITLE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(hit.name.clone()),
+                    )
+                    .child(
+                        theme::caption(theme::type_size::CAPTION)
                             .text_color(rgba(theme::TEXT_FAINT))
                             .child(subtitle),
                     ),
             )
-            .child(right)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.add(hit_for_add.clone(), cx);
-            }))
+            .child(price)
+            .child(
+                div()
+                    .id(2000 + index)
+                    .size(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .text_size(px(theme::type_size::BODY))
+                    .text_color(rgba(if added {
+                        theme::TEXT_MUTED
+                    } else {
+                        theme::ACCENT
+                    }))
+                    .bg(rgba(theme::SURFACE))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
+                    .child(if added { "−" } else { "＋" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle(symbol_for_button.clone(), added, cx);
+                    })),
+            )
             .into_any_element()
     }
 
@@ -253,52 +266,34 @@ impl SearchWindow {
             .into_any_element()
     }
 
-    fn field(&self, cx: &mut Context<Self>) -> AnyElement {
-        let has_text = !self.app.read(cx).search.query.trim().is_empty();
-        let input = self.input.clone();
+    fn field(&self) -> AnyElement {
         div()
             .flex()
             .items_center()
-            .gap(px(theme::space::S))
-            .px(px(theme::space::M))
-            .py(px(4.0))
-            .rounded(px(8.0))
+            .px(px(theme::space::S))
+            .rounded(px(7.0))
             .bg(rgba(theme::SURFACE))
             .border_1()
             .border_color(rgba(theme::HAIRLINE))
+            // The input's own chrome is off: this window already has a surface
+            // and a ring, and two of each is what made the palette look foreign.
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(Input::new(&self.input).w_full().text_size(px(16.0))),
+                Input::new(&self.input)
+                    .w_full()
+                    .h(px(34.0))
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .cleanable(true)
+                    .text_size(px(theme::type_size::HEADER)),
             )
-            .when(has_text, |this| {
-                this.child(
-                    div()
-                        .id("search-clear")
-                        .px(px(4.0))
-                        .rounded(px(4.0))
-                        .text_size(px(theme::type_size::SMALL))
-                        .text_color(rgba(theme::TEXT_FAINT))
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|style| style.text_color(rgba(theme::TEXT)))
-                        .child("清除")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            // Clears the field, which fires Change and therefore
-                            // the search with an empty query.
-                            input.update(cx, |state, cx| state.set_value("", window, cx));
-                            let handle = this.input.read(cx).focus_handle(cx);
-                            window.focus(&handle, cx);
-                        })),
-                )
-            })
             .into_any_element()
     }
 }
 
 impl Render for SearchWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let field = self.field(cx);
+        let field = self.field();
         let results = self.results(cx);
         div()
             .size_full()
@@ -318,25 +313,25 @@ impl Render for SearchWindow {
                         cx.listener(|_, _, window, _| window.start_window_move()),
                     ),
             )
-            .child(div().flex_shrink_0().px(px(10.0)).child(field))
+            .child(div().flex_shrink_0().px(px(theme::space::L)).child(field))
             .child(
                 div()
                     .id("search-results")
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_y_scroll()
-                    .px(px(6.0))
-                    .py(px(6.0))
+                    .px(px(theme::space::S))
+                    .py(px(theme::space::S))
                     .child(results),
             )
             .child(
                 div()
                     .flex_shrink_0()
-                    .px(px(12.0))
-                    .py(px(8.0))
+                    .px(px(theme::space::L))
+                    .py(px(theme::space::S))
                     .text_size(px(theme::type_size::CAPTION))
                     .text_color(rgba(theme::TEXT_FAINT))
-                    .child("↑↓ 选择 · Enter 添加 · Esc 关闭"),
+                    .child("↑↓ 选择 · ＋/− 或 Enter 添加、移除 · Esc 关闭"),
             )
     }
 }

@@ -192,10 +192,22 @@ impl PanBanApp {
         }
     }
 
-    /// Adds the highlighted hit, which is what Enter does.
-    pub fn add_selected_search(&mut self, cx: &mut Context<Self>) {
-        let hit = self.search.hits.get(self.search.selected).cloned();
-        if let Some(hit) = hit {
+    /// Puts the highlight on a row the pointer picked.
+    pub fn select_search_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.search.hits.len() && index != self.search.selected {
+            self.search.selected = index;
+            cx.notify();
+        }
+    }
+
+    /// Adds or removes the highlighted hit - what Enter and the +/- control do.
+    pub fn toggle_selected_search(&mut self, cx: &mut Context<Self>) {
+        let Some(hit) = self.search.hits.get(self.search.selected).cloned() else {
+            return;
+        };
+        if self.watchlist.contains(&hit.symbol) {
+            self.remove_symbol(&hit.symbol, cx);
+        } else {
             self.add_symbol(&hit, cx);
         }
     }
