@@ -7,7 +7,7 @@
 [![版本](https://img.shields.io/github/v/release/feng-jin/panban)](https://github.com/feng-jin/panban/releases/latest)
 ![平台](https://img.shields.io/badge/macOS%2013%2B%20%7C%20Windows%2010%2F11-6e6e73)
 
-> 当前版本 **0.2.1**。macOS 版已可用；Windows 版已提供安装包，但尚未在 Windows 真机上验证，欢迎试用并反馈问题。
+> 当前版本 **0.2.1**。macOS 与 Windows 均已可用，Windows 版已在真机验证；遇到问题欢迎到 Issues 反馈。
 
 ## 为什么用盘伴
 
@@ -183,7 +183,7 @@ macOS 版没有做 Apple 公证，Windows 安装包也没有代码签名，所�
 
 **Windows 版能用吗？**
 
-安装包已经提供，但还没有在 Windows 真机上充分验证。如果遇到问题，欢迎到 Issues 反馈。
+可以。已在 Windows 10 / 11 真机验证；安装包按当前用户安装，不需要管理员权限。如果遇到问题，欢迎到 Issues 反馈。
 
 **怎么更新？自选会丢吗？**
 

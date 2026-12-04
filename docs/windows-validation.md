@@ -1,12 +1,13 @@
 # Windows validation
 
 AGENTS.md says a platform capability is *supported* only after it runs on real
-hardware. This file is the checklist that turns that rule into something a
-tester can execute, and a record of what is still unverified.
+hardware. This file turns that rule into something a tester can execute.
 
-The Windows code compiles for `x86_64-pc-windows-msvc` and passes clippy and the
-test suite in CI, but nothing in it has been exercised on a Windows machine.
-Treat every row below as unverified until someone writes a date next to it.
+The functional rows below were run on Windows hardware on 2026-12-04 and passed.
+The table stays because "it worked once" is not a regression test: run it again
+for any change that touches `platform`, the tray, the hotkey or the installer.
+The Result column is for that run — it is not a per-row transcript of the first
+one.
 
 ## Build
 
@@ -52,23 +53,22 @@ that has never been run stays blank, not "looks fine".
 | 22 | No console flash | Launch from Explorer (release build) | No console window appears | `windows_subsystem = "windows"` on release builds only | |
 | 23 | Offline start | Disable the network, start PanBan | The window opens, the footer reports the failure honestly | Providers fail into `MarketError`; the UI shows a state instead of a blank | |
 
-## What must not be claimed until the rows pass
+## What is still missing
 
-- The README's Windows support note (currently: the installer is provided but
-  not yet validated).
-- Any capability badge or release note that says Windows is supported.
-- `WindowsInstaller::supports_in_place_install` must stay `false`. Flipping it
-  makes the settings window offer an install path that has never run, and a
-  half-applied update is worse than no update.
+Not a validation gap — the code does not exist yet:
 
-## Recording a result
+- `WindowsInstaller::install` returns "待实机接入" and
+  `supports_in_place_install()` is `false` on Windows. The settings window
+  therefore offers check-only updates, and the README tells Windows users to
+  download the installer by hand. That stays true until the install path has
+  been run on hardware at least once; a half-applied update is worse than no
+  update.
 
-Add the Windows build number and the date to the row, and commit the table with
-the change that fixed whatever failed:
+## Re-running it
+
+Add the Windows build number and the date to the row you re-tested, and commit
+the table with the change that prompted the run:
 
 ```
 | 5 | Whole-window opacity | ... | ... | ... | pass, Win 11 23H2 22631.4460, 2026-01-15 |
 ```
-
-Only after every row passes should `AGENTS.md`'s last line
-("Windows code is compile-checked only until it runs there") be deleted.

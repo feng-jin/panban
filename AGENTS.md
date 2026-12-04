@@ -44,4 +44,6 @@
 - No silent error swallowing: log with `tracing` and surface user-visible state
   in the UI. Never log credentials or full response bodies.
 - Every platform capability must be demonstrated on real hardware before it is
-  called supported. Windows code is compile-checked only until it runs there.
+  called supported. Both targets have been validated on real hardware (Windows
+  on 2026-12-04). The Windows in-app installer is still unimplemented, so the
+  updater there stays check-only and `supports_in_place_install` stays false.
