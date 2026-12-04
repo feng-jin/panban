@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::clock::{self, SessionState};
-use panban_core::{DataSource, FeedHealth, MarketData, QuoteBook, SearchHit};
+use panban_core::{DataSource, FeedHealth, MarketData, Quote, QuoteBook, SearchHit};
 use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
 use panban_platform::tray::TrayHandle;
@@ -177,6 +177,11 @@ impl Default for AppSettings {
 pub struct SearchState {
     pub query: String,
     pub hits: Vec<SearchHit>,
+    /// Live quotes for the hits, so the palette can show a price the way a
+    /// trading app does. Missing entries simply render without one.
+    pub quotes: std::collections::HashMap<Symbol, Quote>,
+    /// Row highlighted by the arrow keys, added by Enter.
+    pub selected: usize,
     pub loading: bool,
     pub error: Option<String>,
     /// Drops out-of-order responses.

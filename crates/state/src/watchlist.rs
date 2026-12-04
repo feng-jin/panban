@@ -178,6 +178,28 @@ impl PanBanApp {
         }
     }
 
+    /// Moves the palette's highlight, wrapping at both ends.
+    pub fn select_search(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.search.hits.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.search.selected.min(len - 1) as isize;
+        let next = (current + delta).rem_euclid(len as isize) as usize;
+        if next != self.search.selected {
+            self.search.selected = next;
+            cx.notify();
+        }
+    }
+
+    /// Adds the highlighted hit, which is what Enter does.
+    pub fn add_selected_search(&mut self, cx: &mut Context<Self>) {
+        let hit = self.search.hits.get(self.search.selected).cloned();
+        if let Some(hit) = hit {
+            self.add_symbol(&hit, cx);
+        }
+    }
+
     /// Opens the add-a-stock palette. The window belongs to a view, so this
     /// only clears the field and asks for it.
     pub fn open_search(&mut self, cx: &mut Context<Self>) {
@@ -194,6 +216,8 @@ impl PanBanApp {
         let generation = self.search.generation;
         if query.trim().is_empty() {
             self.search.hits.clear();
+            self.search.quotes.clear();
+            self.search.selected = 0;
             self.search.loading = false;
             self.search.error = None;
             cx.notify();
@@ -203,6 +227,8 @@ impl PanBanApp {
         // a click add a stock the user is no longer looking at while the
         // debounce is still running.
         self.search.hits.clear();
+        self.search.quotes.clear();
+        self.search.selected = 0;
         self.search.error = None;
         self.search.loading = true;
         let provider = self.provider.clone();
@@ -226,7 +252,37 @@ impl PanBanApp {
                 match result {
                     Ok(hits) => {
                         this.search.hits = hits;
+                        this.search.selected = 0;
                         this.search.error = None;
+                        // Prices make a hit recognisable at a glance, so ask for
+                        // the first screenful while the list is already up.
+                        let symbols: Vec<Symbol> = this
+                            .search
+                            .hits
+                            .iter()
+                            .take(8)
+                            .map(|hit| hit.symbol.clone())
+                            .collect();
+                        if !symbols.is_empty() {
+                            let provider = this.provider.clone();
+                            let generation = this.search.generation;
+                            cx.spawn(async move |this, cx| {
+                                let Ok(quotes) = provider.quotes(&symbols).await else {
+                                    return;
+                                };
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.search.generation != generation {
+                                        return;
+                                    }
+                                    this.search.quotes = quotes
+                                        .into_iter()
+                                        .map(|quote| (quote.symbol.clone(), quote))
+                                        .collect();
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }
                     }
                     Err(error) => {
                         this.search.hits.clear();
