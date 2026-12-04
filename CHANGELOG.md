@@ -3,6 +3,17 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.3.1] - 2026-12-04
+
+### Added
+
+- **ui**: Strip the header down to a drag handle
+- **ui**: Three display styles instead of one palette
+
+### Fixed
+
+- **ci**: Gate a release commit on the commit that actually ran CI
+
 ## [0.3.0] - 2026-12-04
 
 ### Added
