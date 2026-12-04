@@ -89,10 +89,6 @@ jobs:
         with:
           toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@v2
-        with:
-          # Shared with release.yml: a tag build then restores this warm target
-          # directory instead of compiling every dependency again.
-          shared-key: release-build
       - run: ./scripts/bundle-macos.sh
       - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos.zip
       - uses: actions/upload-artifact@v4
@@ -111,8 +107,6 @@ jobs:
           toolchain: "1.100.0"
           components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-build
       # The tray, hotkey, window and single-instance code is all cfg(windows);
       # building it without linting it left that code unread.
       - run: cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings

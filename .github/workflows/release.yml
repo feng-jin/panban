@@ -58,9 +58,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
+      # Every tag build compiles cold: GitHub scopes caches per ref and a tag
+      # cannot restore the default branch's cache (measured: an exact key plus
+      # a prefix fallback both miss). Only a re-run of the same tag is warm.
       - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-build
       - run: ./scripts/bundle-macos.sh
       - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos-x64.zip
       - uses: actions/upload-artifact@v4
@@ -78,8 +79,6 @@ jobs:
         with:
           toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-build
       - run: cargo build --release --locked --bin panban
       # One artifact: the installer is both the first install and the payload
       # the in-app updater runs silently. A separate portable exe would only
