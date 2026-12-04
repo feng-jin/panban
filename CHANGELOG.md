@@ -8,11 +8,13 @@ section, trimmed.
 ### Added
 
 - **core**: Name the opening and closing call auctions
+- **core**: Call out the after-hours fixed-price session
 
 ### Changed
 
 - Split state into modules and guard the crate layering
 - **ui**: Split the floating window into its surfaces
+- **state**: Poll only while the market is open
 
 ### Documentation
 
@@ -25,6 +27,8 @@ section, trimmed.
 ### Fixed
 
 - **chart**: Keep a lunch-break sample on the 11:30 slot
+- **state**: Pace the quote loop by the trading session
+- **logging**: Rotate the log while it runs, not only at startup
 
 ## [0.2.1] - 2026-12-04
 
