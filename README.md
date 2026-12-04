@@ -7,7 +7,7 @@
 [![版本](https://img.shields.io/github/v/release/feng-jin/panban)](https://github.com/feng-jin/panban/releases/latest)
 ![平台](https://img.shields.io/badge/macOS%2013%2B%20%7C%20Windows%2010%2F11-6e6e73)
 
-> 当前版本 **0.2.0**。macOS 版已可用；Windows 版已提供安装包，但尚未在 Windows 真机上验证，欢迎试用并反馈问题。
+> 当前版本 **0.2.1**。macOS 版已可用；Windows 版已提供安装包，但尚未在 Windows 真机上验证，欢迎试用并反馈问题。
 
 ## 为什么用盘伴
 
