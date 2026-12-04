@@ -5,6 +5,7 @@ use std::time::Duration;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use panban_core::FeedStatus;
 use panban_state::{PanBanApp, UiRequest};
 
 use crate::drag::DragState;
@@ -300,17 +301,29 @@ impl Render for MainWindow {
 
         body = body.child(self.list(layout, rows, cx));
 
-        let main_panel = div()
+        // At rest the window is nothing but rows: the header and footer are
+        // only built while the pointer is over it. The footer has one exception
+        // - a feed that is late, stale or offline keeps it on screen, because
+        // that is exactly the information a hover should not be needed for.
+        let attention = !matches!(
+            self.app.read(cx).feed_status(),
+            FeedStatus::Live | FeedStatus::Closed
+        );
+        let mut main_panel = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .rounded(px(layout.radius))
             .bg(rgba(theme::PANEL))
-            .overflow_hidden()
-            .child(self.header(layout, cx))
-            .child(body)
-            .child(self.footer(layout, cx));
+            .overflow_hidden();
+        if self.hovering {
+            main_panel = main_panel.child(self.header(layout, cx));
+        }
+        main_panel = main_panel.child(body);
+        if self.hovering || attention {
+            main_panel = main_panel.child(self.footer(layout, cx));
+        }
 
         // Search replaces the whole panel: no overlay, so a click can never slip
         // through to the list or the header buttons underneath.
@@ -333,6 +346,11 @@ impl Render for MainWindow {
         div()
             .id("main-root")
             .size_full()
+            // Keyboard input suppresses hover by default, which used to leave
+            // the chrome hidden after any keystroke until the mouse moved
+            // again. The pointer's position is what matters here, not what was
+            // typed last.
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
                 if this.hovering != *hovering {
                     this.hovering = *hovering;
