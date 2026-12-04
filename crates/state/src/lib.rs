@@ -25,7 +25,7 @@ use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
 use panban_platform::tray::TrayHandle;
 use panban_storage::{Store, StoredWindow};
-use panban_watchlist::Watchlist;
+use panban_watchlist::{Symbol, Watchlist};
 use tracing::warn;
 
 mod detail;
@@ -183,6 +183,15 @@ pub struct SearchState {
     pub generation: u64,
 }
 
+/// The row menu: one destructive action, so it fits in this window.
+#[derive(Debug, Clone)]
+pub struct RowMenu {
+    pub symbol: Symbol,
+    /// Position inside the window, in logical pixels.
+    pub x: f32,
+    pub y: f32,
+}
+
 pub struct PanBanApp {
     provider: Arc<dyn MarketData>,
     provider_factory: ProviderFactory,
@@ -199,6 +208,7 @@ pub struct PanBanApp {
     pub detail_opacity: f32,
     pub update: UpdateStatus,
     pub search: SearchState,
+    pub row_menu: Option<RowMenu>,
     pub detail: DetailState,
     /// True while a watchlist row drag is in flight. Escape must cancel the
     /// drag instead of hiding the window: hiding during GPUI's drag session
@@ -355,6 +365,7 @@ impl PanBanApp {
                 .map(|stored| stored.detail_opacity)
                 .unwrap_or(1.0),
             search: SearchState::default(),
+            row_menu: None,
             detail: DetailState::default(),
             drag_active: false,
             drag_cancel: 0,

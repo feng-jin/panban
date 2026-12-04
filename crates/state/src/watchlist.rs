@@ -77,8 +77,9 @@ impl PanBanApp {
         let item = WatchItem::new(hit.symbol.clone(), hit.name.clone(), now_ms() / 1000);
         match self.watchlist.add(item) {
             Ok(()) => {
-                self.search.query.clear();
-                self.search.hits.clear();
+                // The query and its results stay: the palette marks the row as
+                // added instead, so the user can see what just happened and
+                // keep picking from the same search.
                 // You add a stock because you want to look at it, so it becomes
                 // the selected row (and the list scrolls it into view).
                 self.detail.symbol = Some(hit.symbol.clone());
@@ -164,6 +165,17 @@ impl PanBanApp {
         self.drag_active = false;
         self.drag_cancel = self.drag_cancel.wrapping_add(1);
         cx.notify();
+    }
+
+    pub fn open_row_menu(&mut self, symbol: Symbol, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.row_menu = Some(crate::RowMenu { symbol, x, y });
+        cx.notify();
+    }
+
+    pub fn close_row_menu(&mut self, cx: &mut Context<Self>) {
+        if self.row_menu.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Opens the add-a-stock palette. The window belongs to a view, so this

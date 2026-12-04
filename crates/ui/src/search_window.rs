@@ -22,8 +22,6 @@ const TITLE_INSET: f32 = 30.0;
 pub struct SearchWindow {
     app: Entity<PanBanApp>,
     input: Entity<InputState>,
-    /// Needed to clear the field from the Enter path, which has no window.
-    window: AnyWindowHandle,
     _observe: Subscription,
     _input: Subscription,
     _keys: Subscription,
@@ -89,7 +87,6 @@ impl SearchWindow {
         Self {
             app,
             input,
-            window: window.window_handle(),
             _observe: observe,
             _input: subscription,
             _keys: keys,
@@ -104,10 +101,6 @@ impl SearchWindow {
             return;
         }
         self.app.update(cx, |app, cx| app.add_symbol(&hit, cx));
-        let input = self.input.clone();
-        let _ = self.window.update(cx, |_, window, cx| {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        });
     }
 
     fn results(&self, cx: &mut Context<Self>) -> AnyElement {

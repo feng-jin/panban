@@ -12,6 +12,7 @@ use crate::theme;
 
 mod gesture;
 mod list;
+mod menu;
 mod preview;
 mod strip;
 
@@ -254,6 +255,8 @@ impl Render for MainWindow {
         let hotkey_label = self.app.read(cx).hotkey_label.clone();
         let hotkey_error = self.app.read(cx).hotkey_error.clone();
 
+        let row_menu = self.row_menu(layout, cx);
+
         let mut body = div()
             .relative()
             .flex_1()
@@ -310,6 +313,15 @@ impl Render for MainWindow {
             .child(body);
 
         let panel = main_panel.into_any_element();
+        let panel = match row_menu {
+            Some(menu) => div()
+                .size_full()
+                .relative()
+                .child(panel)
+                .child(menu)
+                .into_any_element(),
+            None => panel,
+        };
 
         div()
             .id("main-root")
