@@ -138,7 +138,7 @@ mod imp {
     pub fn focus_existing() {
         // The floating window's title is set in main_window::open, so a second
         // launch can raise it without an IPC channel.
-        let title = wide("盘伴 PanBan");
+        let title = wide(crate::window::WINDOW_TITLE);
         let window: HWND = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
         if window.is_null() {
             return;

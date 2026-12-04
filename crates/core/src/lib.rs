@@ -34,7 +34,7 @@ pub enum MarketError {
     Unavailable(String),
 }
 
-/// A market-data provider. Implementations live outside `app-core` (Eastmoney,
+/// A market-data provider. Implementations live outside `core` (Eastmoney,
 /// mock) so the UI and business rules never see a transport.
 pub trait MarketData: Send + Sync {
     fn search<'a>(&'a self, query: &'a str) -> MarketFuture<'a, Vec<SearchHit>>;

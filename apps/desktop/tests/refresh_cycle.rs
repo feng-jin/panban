@@ -1,7 +1,7 @@
 //! A quote refresh cycle, exercised through the same types the app composes:
 //! a `MarketData` provider, `QuoteBook` and `FeedHealth`.
 //!
-//! The GPUI task that drives the loop lives in `app-ui`; these tests pin the
+//! The GPUI task that drives the loop lives in `ui`; these tests pin the
 //! semantics it depends on, so a change to the book or the health rules cannot
 //! quietly turn "one symbol failed" into "the whole refresh failed".
 

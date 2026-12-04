@@ -876,14 +876,14 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
     if app.read(cx).detail.symbol.is_none() {
         return Ok(());
     }
-    if let Some(handle) = app.read(cx).detail_window {
+    if let Some(handle) = app.read(cx).detail_window() {
         if handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
             .is_ok()
         {
             return Ok(());
         }
-        app.update(cx, |app, _| app.detail_window = None);
+        app.update(cx, |app, _| app.set_detail_window(None));
     }
 
     let window_size = size(px(WIDTH), px(HEIGHT));
@@ -928,7 +928,7 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
         cx.new(|cx| DetailWindow::new(app_for_window, window, cx))
     })
     .map_err(|error| anyhow::anyhow!("open_window failed: {error}"))?;
-    app.update(cx, |app, _| app.detail_window = Some(handle));
+    app.update(cx, |app, _| app.set_detail_window(Some(handle)));
     let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
     Ok(())
 }

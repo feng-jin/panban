@@ -16,3 +16,8 @@ panban-watchlist.workspace = true
 panban-storage.workspace = true
 panban-updater.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+# The orchestration tests build a real `PanBanApp` against GPUI's headless test
+# platform instead of inventing a second state container.
+gpui-kit = { workspace = true, features = ["test-support"] }

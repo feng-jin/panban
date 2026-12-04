@@ -9,6 +9,14 @@
 use raw_window_handle::{HandleError, HasWindowHandle};
 use thiserror::Error;
 
+/// Title the floating window opens with.
+///
+/// The Windows single-instance path finds the running window by this exact
+/// string (`FindWindowW`), so the definition sits next to the code that reads
+/// it and the view imports it instead of repeating the literal. A title change
+/// that skipped this constant would silently break "focus the running copy".
+pub const WINDOW_TITLE: &str = "盘伴 PanBan";
+
 #[derive(Debug, Error)]
 pub enum WindowError {
     #[error("the platform did not provide a native window handle")]

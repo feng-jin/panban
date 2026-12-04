@@ -43,6 +43,10 @@ jobs:
             echo "::error::rust-toolchain.toml pins $want but $got is installed"
             exit 1
           fi
+      # The layering rules from AGENTS.md, executable: a view that grows an I/O
+      # dependency, or a crate whose directory no longer matches its package
+      # name, fails here in a second instead of in review.
+      - run: ./scripts/arch-guard.sh
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
       - run: cargo test --workspace --locked --profile ci

@@ -10,9 +10,7 @@ use gpui_kit::*;
 use panban_core::{Direction, FeedStatus};
 use panban_watchlist::{Board, Symbol};
 
-use std::collections::HashMap;
-
-use crate::drag::DragState;
+use crate::drag::{self, DragState};
 use crate::format;
 use crate::metrics::MainLayout;
 use crate::rows;
@@ -437,83 +435,38 @@ impl MainWindow {
         .into_any_element()
     }
 
-    /// Maps the pointer to an insertion slot. The list is a normal scrolling
-    /// viewport, so the slot is computed in content coordinates; this is also
-    /// what lets the insertion line sit exactly between two rows.
+    /// Feeds the pointer to [`DragState::track`] and applies what it decides.
+    ///
+    /// The decision (insertion slot, edge auto-scroll) lives in `drag`; this
+    /// only performs the effects GPUI owns.
     fn update_drag_gap(
         &mut self,
         position: Point<Pixels>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drag.source.is_none() {
-            return;
-        }
-        self.drag.position = position;
-        let layout = MainLayout::for_compact(self.app.read(cx).settings.compact);
-        let bounds = self.scroll.bounds();
-        let inside = position.x >= bounds.left()
-            && position.x <= bounds.right()
-            && position.y >= bounds.top()
-            && position.y <= bounds.bottom();
-        if !inside {
-            self.set_autoscroll(None, cx);
-            if self.drag.gap.take().is_some() {
-                cx.notify();
-            }
-            return;
-        }
-
-        // Holding a dragged row near an edge scrolls the viewport, so the
-        // gesture also works for rows that start outside the two-row viewport.
-        let edge = (layout.row * 0.35).max(12.0);
-        let direction = if position.y < bounds.top() + px(edge) {
-            Some(-1.0)
-        } else if position.y > bounds.bottom() - px(edge) {
-            Some(1.0)
-        } else {
-            None
+        let viewport = self.viewport();
+        let (len, compact) = {
+            let app = self.app.read(cx);
+            (app.watchlist.len(), app.settings.compact)
         };
-        self.set_autoscroll(direction, cx);
-
-        let len = self.app.read(cx).watchlist.len();
-        let gap = self.drag_gap_at(position, len, layout);
-        if self.drag.gap != gap {
-            self.drag.gap = gap;
+        let layout = MainLayout::for_compact(compact);
+        let Some(update) = self.drag.track(position, viewport, len, layout) else {
+            return;
+        };
+        self.set_autoscroll(update.autoscroll, cx);
+        if update.gap_changed {
             cx.notify();
         }
     }
 
-    fn drag_gap_at(
-        &self,
-        position: Point<Pixels>,
-        len: usize,
-        layout: MainLayout,
-    ) -> Option<usize> {
-        let bounds = self.scroll.bounds();
-        if position.x < bounds.left()
-            || position.x > bounds.right()
-            || position.y < bounds.top()
-            || position.y > bounds.bottom()
-        {
-            return None;
+    /// The scrolling list's visible rectangle and offset: the frame a drag is
+    /// hit-tested against.
+    fn viewport(&self) -> drag::Viewport {
+        drag::Viewport {
+            bounds: self.scroll.bounds(),
+            offset: self.scroll.offset(),
         }
-        let y = f32::from(position.y - bounds.top() - self.scroll.offset().y);
-        if y <= 0.0 {
-            return Some(0);
-        }
-        let step = layout.row_step();
-        let index = (y / step).floor() as usize;
-        if index >= len {
-            return Some(len);
-        }
-        let within = y - index as f32 * step;
-        let gap = if within > layout.row * 0.5 {
-            index + 1
-        } else {
-            index
-        };
-        Some(gap.min(len))
     }
 
     fn set_autoscroll(&mut self, direction: Option<f32>, cx: &mut Context<Self>) {
@@ -528,7 +481,7 @@ impl MainWindow {
             };
             if at_limit {
                 // Cancel a task started for the opposite edge before returning.
-                self.stop_autoscroll();
+                self.drag.stop_autoscroll();
                 return;
             }
         }
@@ -563,7 +516,7 @@ impl MainWindow {
                         this.scroll.set_offset(point(px(0.0), px(next)));
                         let len = this.app.read(cx).watchlist.len();
                         let layout = MainLayout::for_compact(this.app.read(cx).settings.compact);
-                        let gap = this.drag_gap_at(this.drag.position, len, layout);
+                        let gap = drag::gap_at(this.drag.position, this.viewport(), len, layout);
                         if this.drag.gap != gap {
                             this.drag.gap = gap;
                         }
@@ -579,13 +532,8 @@ impl MainWindow {
         .detach();
     }
 
-    fn stop_autoscroll(&mut self) {
-        self.drag.autoscroll_direction = None;
-        self.drag.autoscroll_generation = self.drag.autoscroll_generation.wrapping_add(1);
-    }
-
     fn finish_drag(&mut self, dragged: &WatchDrag, row_index: usize, cx: &mut Context<Self>) {
-        self.stop_autoscroll();
+        self.drag.stop_autoscroll();
         let was_active = self.drag.source.take().is_some();
         let gap = self.drag.gap.take();
         if !was_active {
@@ -606,7 +554,7 @@ impl MainWindow {
     }
 
     fn cancel_drag(&mut self, cx: &mut Context<Self>) {
-        self.stop_autoscroll();
+        self.drag.stop_autoscroll();
         if self.app.read(cx).drag_active {
             self.app.update(cx, |app, _| app.drag_active = false);
         }
@@ -629,24 +577,8 @@ impl MainWindow {
             .iter()
             .map(|item| item.symbol.clone())
             .collect();
-        let old_positions: HashMap<Symbol, usize> = old_order
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(|(index, symbol)| (symbol, index))
-            .collect();
-
         let step = MainLayout::for_compact(self.app.read(cx).settings.compact).row_step();
-        self.drag.slide.clear();
-        for (new_index, symbol) in new_order.iter().enumerate() {
-            let Some(old_index) = old_positions.get(symbol).copied() else {
-                continue;
-            };
-            let offset = (old_index as f32 - new_index as f32) * step;
-            if offset.abs() > 0.5 {
-                self.drag.slide.insert(symbol.clone(), offset);
-            }
-        }
+        self.drag.slide = drag::slide_offsets(old_order, &new_order, step);
         self.drag.slide_generation = self.drag.slide_generation.wrapping_add(1);
 
         // Drop the offsets once the rows have settled, so ordinary renders do
@@ -930,7 +862,7 @@ impl MainWindow {
             .get(&symbol)
             .map(|item| item.name.clone())
             .unwrap_or_else(|| symbol.code.clone());
-        let frame = self.app.read(cx).last_frame;
+        let frame = self.app.read(cx).last_frame();
         let window_width = frame
             .map(|frame| frame.width as f32)
             .unwrap_or(layout.width);
@@ -1378,7 +1310,7 @@ pub fn open(
     let bounds = requested_bounds.unwrap_or(bounds);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(crate::window_shell::titlebar("盘伴 PanBan")),
+        titlebar: Some(crate::window_shell::titlebar(panban_platform::WINDOW_TITLE)),
         kind: WindowKind::Normal,
         focus,
         show: true,

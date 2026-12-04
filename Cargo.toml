@@ -2,9 +2,9 @@
 resolver = "3"
 members = [
     "apps/desktop",
-    "crates/app-core",
-    "crates/app-ui",
-    "crates/chart-data",
+    "crates/core",
+    "crates/ui",
+    "crates/chart",
     "crates/http",
     "crates/state",
     "crates/eastmoney",
@@ -31,10 +31,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 panban-platform = { path = "crates/platform" }
-panban-ui = { path = "crates/app-ui" }
-panban-core = { path = "crates/app-core" }
+panban-ui = { path = "crates/ui" }
+panban-core = { path = "crates/core" }
 panban-watchlist = { path = "crates/watchlist" }
-panban-chart = { path = "crates/chart-data" }
+panban-chart = { path = "crates/chart" }
 panban-storage = { path = "crates/storage" }
 panban-eastmoney = { path = "crates/eastmoney" }
 panban-http = { path = "crates/http" }

@@ -29,7 +29,7 @@ pub use autostart as login_item;
 pub use events::PlatformEvent;
 pub use hotkey::{Hotkey, HotkeyError, HotkeyHandle, Key, Modifiers};
 pub use tray::{TrayError, TrayHandle};
-pub use window::{NativeWindow, WindowController, WindowError};
+pub use window::{NativeWindow, WINDOW_TITLE, WindowController, WindowError};
 
 #[cfg(test)]
 mod tests {

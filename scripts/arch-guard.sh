@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Structural guards: the layering rules from AGENTS.md, made executable.
+#
+# Every check here looks at *direct* dependencies (cargo tree --depth 1). That
+# is the edge that decides whether a layer can reach a crate at all: panban-ui
+# still gets SQLite transitively through panban-state, but it has no path to
+# `Store::open` from its own code, and that is the constraint that matters.
+#
+# The check runs for the host target only, so it works offline and matches the
+# target the tests run on. A target-gated dependency that breaks a rule is
+# still visible in the manifest at review time.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+failures=0
+pass() { printf '  ok   %s\n' "$1"; }
+fail() { printf '  FAIL %s\n' "$1"; failures=$((failures + 1)); }
+
+# Direct normal dependencies of a package, one package name per line.
+direct_deps() {
+    cargo tree -p "$1" --depth 1 -e normal --prefix none \
+        | awk '{print $1}' | tail -n +2 | sort -u
+}
+
+expect_absent() {
+    local package="$1" label="$2" deps name
+    shift 2
+    if ! deps="$(direct_deps "$package")"; then
+        fail "$package: cargo tree failed (run it by hand to see why)"
+        return
+    fi
+    for name in "$@"; do
+        if grep -qx "$name" <<<"$deps"; then
+            fail "$label ($package depends on $name)"
+            return
+        fi
+    done
+    pass "$label"
+}
+
+echo "Naming: crates/<x> is panban-<x>"
+for dir in crates/*/; do
+    dir="${dir%/}"
+    expected="panban-${dir#crates/}"
+    declared="$(grep -m1 '^name' "$dir/Cargo.toml" | cut -d'"' -f2)"
+    if [ "$declared" = "$expected" ]; then
+        pass "$dir"
+    else
+        fail "$dir declares $declared, expected $expected"
+    fi
+done
+
+echo
+echo "Layering (direct dependencies only)"
+expect_absent panban-core     "core stays transport-free"  reqwest tokio panban-http panban-eastmoney panban-sina
+expect_absent panban-platform "platform stays GPUI-free"   gpui-kit gpui-base gpui-pre panban-state panban-ui
+expect_absent panban-ui       "ui stays free of I/O"       rusqlite reqwest panban-storage panban-updater
+expect_absent panban-state    "state stays transport-free" reqwest panban-http panban-eastmoney panban-sina
+
+echo
+echo "Views stay platform-neutral"
+if grep -rn 'cfg(target_os' crates/ui/src >/dev/null 2>&1; then
+    fail "crates/ui/src contains cfg(target_os = ...)"
+else
+    pass "crates/ui/src has no target_os branches"
+fi
+
+echo
+if [ "$failures" -ne 0 ]; then
+    printf '%d architecture check(s) failed\n' "$failures"
+    exit 1
+fi
+printf 'architecture checks passed\n'

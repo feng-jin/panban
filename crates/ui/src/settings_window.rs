@@ -555,14 +555,14 @@ impl Render for SettingsWindow {
 /// forward itself. Otherwise it is created — or re-ordered — behind the app the
 /// user is looking at, and clicking the gear again changes nothing.
 pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
-    if let Some(handle) = app.read(cx).settings_window {
+    if let Some(handle) = app.read(cx).settings_window() {
         if handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
             .is_ok()
         {
             return Ok(());
         }
-        app.update(cx, |app, _| app.settings_window = None);
+        app.update(cx, |app, _| app.set_settings_window(None));
     }
 
     let window_size = size(px(WIDTH), px(HEIGHT));
@@ -587,7 +587,7 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
         cx.new(|cx| SettingsWindow::new(app_for_window, window, cx))
     })
     .map_err(|error| anyhow::anyhow!("open_window failed: {error}"))?;
-    app.update(cx, |app, _| app.settings_window = Some(handle));
+    app.update(cx, |app, _| app.set_settings_window(Some(handle)));
     // Order the fresh window front explicitly: a first click that arrives while
     // another app owns the screen must still leave the panel visible.
     let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
