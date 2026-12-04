@@ -192,14 +192,6 @@ impl PanBanApp {
         }
     }
 
-    /// Puts the highlight on a row the pointer picked.
-    pub fn select_search_to(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.search.hits.len() && index != self.search.selected {
-            self.search.selected = index;
-            cx.notify();
-        }
-    }
-
     /// Adds or removes the highlighted hit - what Enter and the +/- control do.
     pub fn toggle_selected_search(&mut self, cx: &mut Context<Self>) {
         let Some(hit) = self.search.hits.get(self.search.selected).cloned() else {
@@ -228,7 +220,6 @@ impl PanBanApp {
         let generation = self.search.generation;
         if query.trim().is_empty() {
             self.search.hits.clear();
-            self.search.quotes.clear();
             self.search.selected = 0;
             self.search.loading = false;
             self.search.error = None;
@@ -239,7 +230,6 @@ impl PanBanApp {
         // a click add a stock the user is no longer looking at while the
         // debounce is still running.
         self.search.hits.clear();
-        self.search.quotes.clear();
         self.search.selected = 0;
         self.search.error = None;
         self.search.loading = true;
@@ -266,35 +256,6 @@ impl PanBanApp {
                         this.search.hits = hits;
                         this.search.selected = 0;
                         this.search.error = None;
-                        // Prices make a hit recognisable at a glance, so ask for
-                        // the first screenful while the list is already up.
-                        let symbols: Vec<Symbol> = this
-                            .search
-                            .hits
-                            .iter()
-                            .take(8)
-                            .map(|hit| hit.symbol.clone())
-                            .collect();
-                        if !symbols.is_empty() {
-                            let provider = this.provider.clone();
-                            let generation = this.search.generation;
-                            cx.spawn(async move |this, cx| {
-                                let Ok(quotes) = provider.quotes(&symbols).await else {
-                                    return;
-                                };
-                                let _ = this.update(cx, |this, cx| {
-                                    if this.search.generation != generation {
-                                        return;
-                                    }
-                                    this.search.quotes = quotes
-                                        .into_iter()
-                                        .map(|quote| (quote.symbol.clone(), quote))
-                                        .collect();
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
-                        }
                     }
                     Err(error) => {
                         this.search.hits.clear();

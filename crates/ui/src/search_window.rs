@@ -16,9 +16,8 @@ use crate::theme;
 
 const WIDTH: f32 = 380.0;
 const HEIGHT: f32 = 360.0;
-/// Room for the window's own traffic lights, which a transparent titlebar
-/// draws over the content.
-const TITLE_INSET: f32 = 30.0;
+/// The strip that drags the window and holds its close button.
+const TITLE_INSET: f32 = 26.0;
 
 pub struct SearchWindow {
     app: Entity<PanBanApp>,
@@ -30,6 +29,11 @@ pub struct SearchWindow {
 
 impl SearchWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Same frameless chrome as the detail and settings windows: the system
+        // traffic lights would otherwise be the one thing on screen that does
+        // not match, and they duplicate the × below.
+        let _native = crate::window_shell::adopt(window, theme::RADIUS_PANEL, "search");
+
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("代码、名称或拼音，如 600519 / 茅台 / gzmt")
         });
@@ -126,42 +130,13 @@ impl SearchWindow {
         let app = self.app.read(cx);
         let selected = app.search.selected == index;
         let added = app.watchlist.contains(&hit.symbol);
-        let quote = app.search.quotes.get(&hit.symbol);
-        let style = app.settings.display_style;
 
         let board = hit.board.map(Board::label).unwrap_or("A股");
         let subtitle = format!("{} · {}", hit.symbol.code, board);
 
-        let price = match quote.filter(|quote| quote.has_price()) {
-            Some(quote) => {
-                let direction = quote.direction();
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(1.0))
-                    .child(theme::mono(
-                        crate::format::price(quote.last),
-                        theme::type_size::HEADER,
-                        theme::price_color(style, direction),
-                    ))
-                    .child(theme::mono(
-                        crate::format::percent(quote.change_pct()),
-                        theme::type_size::CAPTION,
-                        theme::change_color(style, direction),
-                    ))
-                    .into_any_element()
-            }
-            None => div()
-                .flex()
-                .items_center()
-                .child(theme::mono("—", theme::type_size::SMALL, theme::TEXT_FAINT))
-                .into_any_element(),
-        };
-
         let symbol = hit.symbol.clone();
+        let symbol_for_open = symbol.clone();
         let symbol_for_button = symbol.clone();
-        let select_index = index;
         div()
             .id(index)
             .relative()
@@ -173,9 +148,15 @@ impl SearchWindow {
             .rounded(px(6.0))
             .when(selected, |this| this.bg(rgba(theme::SURFACE_HOVER)))
             .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
+            // Clicking a stock opens it, exactly like clicking a row in the
+            // floating list. Adding and removing live on the + / − control, so
+            // looking at a stock never changes the watchlist.
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.app
-                    .update(cx, |app, cx| app.select_search_to(select_index, cx));
+                let symbol = symbol_for_open.clone();
+                this.app.update(cx, |app, cx| app.open_detail(symbol, cx));
+                if let Err(error) = crate::detail_window::show(this.app.clone(), cx) {
+                    tracing::warn!(%error, "failed to open detail window");
+                }
             }))
             .child(
                 div()
@@ -195,7 +176,6 @@ impl SearchWindow {
                             .child(subtitle),
                     ),
             )
-            .child(price)
             .child(
                 div()
                     .id(2000 + index)
@@ -307,10 +287,26 @@ impl Render for SearchWindow {
                     .id("search-titlebar")
                     .flex_shrink_0()
                     .h(px(TITLE_INSET))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .px(px(theme::space::S))
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|_, _, window, _| window.start_window_move()),
+                    )
+                    .child(
+                        theme::glyph_button_sized(
+                            "search-close",
+                            "×",
+                            18.0,
+                            theme::type_size::BODY,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.app.update(cx, |app, _| app.set_search_window(None));
+                            window.remove_window();
+                        })),
                     ),
             )
             .child(div().flex_shrink_0().px(px(theme::space::L)).child(field))
@@ -331,7 +327,7 @@ impl Render for SearchWindow {
                     .py(px(theme::space::S))
                     .text_size(px(theme::type_size::CAPTION))
                     .text_color(rgba(theme::TEXT_FAINT))
-                    .child("↑↓ 选择 · ＋/− 或 Enter 添加、移除 · Esc 关闭"),
+                    .child("↑↓ 选择 · Enter 添加/移除 · 点击查看行情 · Esc 关闭"),
             )
     }
 }
