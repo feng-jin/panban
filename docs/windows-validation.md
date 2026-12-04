@@ -1,5 +1,10 @@
 # Windows validation
 
+> Reader: whoever changes `platform`, the tray, the hotkey or the installer.
+> Read it before: claiming a platform capability, or shipping a release that
+> touches platform code.
+> Last verified: 2026-12-04.
+
 AGENTS.md says a platform capability is *supported* only after it runs on real
 hardware. This file turns that rule into something a tester can execute.
 

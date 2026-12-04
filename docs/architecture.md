@@ -1,7 +1,11 @@
 # Architecture
 
+> Reader: anyone changing code under `crates/`.
+> Read it before: adding a crate, a capability, or a module boundary.
+> Last verified: 2026-12-04.
+
 A map of the crates, the invariants that hold them together, and where each one
-is enforced. Read this before adding a crate or a cross-layer call.
+is enforced.
 
 ## Layers
 
@@ -75,8 +79,11 @@ lower layer can be called at all.
 
 ## Where the rest of the documentation lives
 
-- `AGENTS.md` — the rules, in the form a contributor (or an agent) must follow.
-- `docs/eastmoney-api.md` — what the Eastmoney endpoints actually returned.
-- `docs/windows-validation.md` — the checklist that decides when Windows may
-  be called supported.
-- `RELEASING.md` — the one path from a commit to a published build.
+- [AGENTS.md](../AGENTS.md) — the rules, in the form a contributor (or an agent)
+  must follow.
+- [eastmoney-api.md](eastmoney-api.md) — what the Eastmoney endpoints actually
+  returned.
+- [windows-validation.md](windows-validation.md) — the checklist that decides
+  when Windows may be called supported.
+- [RELEASING.md](../RELEASING.md) — the one path from a commit to a published
+  build.

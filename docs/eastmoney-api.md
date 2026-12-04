@@ -1,5 +1,9 @@
 # 东方财富 (Eastmoney) HTTP 行情 API — 实测参考
 
+> 读者：要改 `crates/eastmoney` 解析的人。
+> 什么时候看它：字段含义不明、解析失败、接口返回变了。
+> 最后核实：2026-12-02（下面全部来自当天的实测）。
+
 All statements below come from real `curl` calls made from macOS on **2026-12-02**
 (Asia/Shanghai). Anything not actually observed is marked **NOT VERIFIED** — it is not
 guessed. Response bodies are trimmed to the relevant fields.

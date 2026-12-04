@@ -47,3 +47,36 @@
   called supported. Both targets have been validated on real hardware (Windows
   on 2026-12-04). The Windows in-app installer is still unimplemented, so the
   updater there stays check-only and `supports_in_place_install` stays false.
+
+## Commands
+
+Run these before calling a change done; CI runs the same set.
+
+```bash
+cargo check --workspace --all-targets                 # fast feedback
+cargo test --workspace                                # 142 tests, ~10s
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+./scripts/arch-guard.sh                               # layering rules, ~1s
+```
+
+```bash
+PANBAN_MOCK=1 cargo run                               # deterministic mock data for UI work
+cargo check -p panban-platform --target x86_64-pc-windows-msvc   # Windows code, compile only
+```
+
+CI adds `--locked`; use it when the dependency graph matters.
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md) — the layers, the invariants,
+  where each is enforced.
+- [docs/windows-validation.md](docs/windows-validation.md) — what "supported"
+  means on Windows, and what is still unimplemented.
+- [docs/eastmoney-api.md](docs/eastmoney-api.md) — what the Eastmoney endpoints
+  actually returned.
+- [RELEASING.md](RELEASING.md) — the one path from a commit to a published
+  build.
+
+One fact, one home: if a change needs the same edit in two documents, one of
+them should have been a link.
