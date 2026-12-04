@@ -42,6 +42,7 @@ pub struct DetailWindow {
     applied_opacity: f32,
     applied_topmost: bool,
     _observe: Subscription,
+    _observe_bounds: Subscription,
 }
 
 /// `09:31` style label for an absolute session slot (09:30 is slot 0).
@@ -69,6 +70,13 @@ impl DetailWindow {
                 tracing::warn!(%error, "failed to set detail window topmost");
             }
         }
+        // The user drags this window like any other; remember where they left
+        // it so reopening it for another stock does not move it back.
+        let bounds_app = app.clone();
+        let observe_bounds = cx.observe_window_bounds(window, move |_this, window, cx| {
+            let frame = Frame::from_bounds(window.bounds());
+            bounds_app.update(cx, |app, _| app.remember_detail_frame(frame));
+        });
         let observe = cx.observe(&app, |this, app, cx| {
             let symbol = app.read(cx).detail.symbol.clone();
             if symbol != this.symbol_seen {
@@ -94,6 +102,7 @@ impl DetailWindow {
             dragging: false,
             drag_anchor: 0.0,
             _observe: observe,
+            _observe_bounds: observe_bounds,
         }
     }
 

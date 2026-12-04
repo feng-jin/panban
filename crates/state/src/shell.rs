@@ -37,6 +37,9 @@ pub(crate) struct Shell {
     frame: Option<Frame>,
     /// The frame already written to SQLite.
     saved_frame: Option<Frame>,
+    /// The same bookkeeping for the detail window, which the user also drags.
+    detail_frame: Option<Frame>,
+    saved_detail_frame: Option<Frame>,
     hidden: bool,
     requests: VecDeque<UiRequest>,
 }
@@ -130,6 +133,22 @@ impl Shell {
         Some(frame)
     }
 
+    /// Records where the detail window sits. Persisted by the same tick, so a
+    /// drag does not write SQLite on every pointer move.
+    pub fn remember_detail_frame(&mut self, frame: Frame) {
+        self.detail_frame = Some(frame);
+    }
+
+    /// The detail frame that still has to be written, marked as saved.
+    pub fn take_unsaved_detail_frame(&mut self) -> Option<Frame> {
+        let frame = self.detail_frame?;
+        if self.saved_detail_frame == Some(frame) {
+            return None;
+        }
+        self.saved_detail_frame = Some(frame);
+        Some(frame)
+    }
+
     /// Orders the floating window in or out.
     pub fn set_hidden(&mut self, hidden: bool) {
         if let Some(main) = &self.main {
@@ -159,16 +178,22 @@ impl Shell {
 }
 
 impl PanBanApp {
-    /// Writes the current window frame when it changed since the last save.
+    /// Writes both window frames when they changed since the last save.
     pub fn persist_window_if_changed(&mut self) {
-        let Some(frame) = self.shell.take_unsaved_frame() else {
-            return;
-        };
+        if let Some(frame) = self.shell.take_unsaved_frame() {
+            self.save_window("main", frame);
+        }
+        if let Some(frame) = self.shell.take_unsaved_detail_frame() {
+            self.save_window("detail", frame);
+        }
+    }
+
+    pub(crate) fn save_window(&mut self, name: &str, frame: Frame) {
         let Some(store) = &mut self.store else {
             return;
         };
         if let Err(error) = store.save_window(
-            "main",
+            name,
             StoredWindow {
                 x: frame.x,
                 y: frame.y,
@@ -176,7 +201,7 @@ impl PanBanApp {
                 height: frame.height,
             },
         ) {
-            warn!(%error, "failed to persist window state");
+            warn!(%error, name, "failed to persist window state");
         }
     }
 

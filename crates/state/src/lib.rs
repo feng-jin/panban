@@ -450,19 +450,23 @@ impl PanBanApp {
             .then(|| "快捷键注册失败，请用菜单栏恢复交互".to_string());
     }
 
-    /// Saves the detail window geometry so it reopens where the user left it.
-    pub fn persist_detail_frame(&mut self, frame: Frame) {
-        let Some(store) = &mut self.store else {
-            return;
-        };
-        let window = StoredWindow {
+    /// Records where the detail window sits, in memory, so reopening it for
+    /// another stock keeps the place. The write itself waits for the tick.
+    pub fn remember_detail_frame(&mut self, frame: Frame) {
+        self.stored_detail_window = Some(StoredWindow {
             x: frame.x,
             y: frame.y,
             width: frame.width,
             height: frame.height,
-        };
-        if let Err(error) = store.save_window("detail", window) {
-            warn!(%error, "failed to save detail window state");
+        });
+        self.shell.remember_detail_frame(frame);
+    }
+
+    /// Saves the detail window geometry now, on close.
+    pub fn persist_detail_frame(&mut self, frame: Frame) {
+        self.remember_detail_frame(frame);
+        if let Some(frame) = self.shell.take_unsaved_detail_frame() {
+            self.save_window("detail", frame);
         }
     }
 
