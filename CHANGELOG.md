@@ -3,6 +3,22 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.2.1] - 2026-12-04
+
+### Documentation
+
+- **release**: Note why a tag build is always cold
+
+### Fixed
+
+- **ci**: A real audit job, a patched signature crate, and artifact isolation
+- **ui**: Keep the dragged window height through watchlist changes
+- **window**: Raise the settings panel above the frontmost app
+
+### Reverted
+
+- **ci**: A shared cache cannot reach a tag build
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
