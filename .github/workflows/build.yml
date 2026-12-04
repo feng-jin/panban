@@ -3,7 +3,7 @@ name: build
 on:
   push:
     branches: [main]
-    # A docs-only change cannot break the app; do not spend 30 runner-minutes.
+    # A docs-only change cannot break the app; do not spend the runner minutes.
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -55,50 +55,8 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
-  commits:
-    # git-cliff turns commit subjects into release notes; an unconventionally
-    # named commit would silently disappear from them.
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Conventional commit subjects
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" || true
-          pattern='^(feat|fix|perf|refactor|docs|test|build|ci|chore|revert|style)(\([a-zA-Z0-9._/-]+\))?!?: .+'
-          bad="$(git log --no-merges --format=%s "origin/${BASE_REF}..HEAD" | grep -Ev "$pattern" || true)"
-          if [ -n "$bad" ]; then
-            echo "::error::commit subjects must follow Conventional Commits"
-            printf '%s\n' "$bad"
-            exit 1
-          fi
-
-  macos:
-    needs: checks
-    # Dependency PRs only need the checks job; building the app for every
-    # Dependabot bump would burn macOS minutes for nothing.
-    if: github.actor != 'dependabot[bot]'
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.100.0"
-      - uses: Swatinem/rust-cache@v2
-      - run: ./scripts/bundle-macos.sh
-      - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PanBan-macos
-          path: dist/PanBan-macos.zip
-
   windows:
     needs: checks
-    if: github.actor != 'dependabot[bot]'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -108,16 +66,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       # The tray, hotkey, window and single-instance code is all cfg(windows);
-      # building it without linting it left that code unread.
+      # building it without linting it left that code unread. No release build
+      # here: the release workflow consumes the same source and builds it again.
       - run: cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
       - run: cargo test --workspace --locked --profile ci
-      - run: cargo build --release --locked --bin panban
-      - name: Package
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/panban.exe dist/PanBan.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PanBan-windows
-          path: dist/PanBan.exe

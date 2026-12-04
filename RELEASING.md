@@ -20,9 +20,9 @@ conventional: `type(scope): summary`, where type is one of
 `feat fix perf refactor docs test build ci chore revert style`.
 
 `git-cliff` groups `feat` under *Added*, `fix` under *Fixed*, and so on, and
-drops `build`/`ci`/`test`/`chore` from the notes. A PR check rejects subjects
-that match no type at all, because those commits would silently vanish from the
-notes.
+drops `build`/`ci`/`test`/`chore` from the notes. A subject that matches no type
+at all is dropped silently, so the convention is on you: there is no CI gate for
+it (the repository is maintained by one person pushing to `main`).
 
 ## Cut a release
 
@@ -68,6 +68,14 @@ run in parallel and the release takes roughly as long as the slowest one. A fail
 Re-running without a new tag: **Actions → release → Run workflow → tag**. The
 job is idempotent (`gh release upload --clobber`), so retrying after a transient
 failure is safe.
+
+## Dependencies
+
+Version updates are manual: `cargo update`, then CI verifies the result.
+Dependabot is deliberately not configured — its version-update PRs were noise
+for a single maintainer. Vulnerable dependencies are still caught, because the
+`audit` job runs `cargo audit` on every push; keep repository security alerts
+enabled as well.
 
 ## Required secrets
 
