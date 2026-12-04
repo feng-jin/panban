@@ -57,7 +57,12 @@ Pushing the tag starts `.github/workflows/release.yml`.
    that signature against the public key compiled into `crates/updater` — the
    exact check the app performs.
 4. Creates a **draft** release, uploads every asset, attests build provenance,
-   and only then publishes. A failed upload therefore never leaves a partial
+   and only then publishes.
+
+A tag build always compiles from an empty cache: GitHub scopes caches per ref,
+so a tag cannot restore the cache the `main` build saved (measured — an exact
+key match and a prefix fallback both miss). The three platform builds therefore
+run in parallel and the release takes roughly as long as the slowest one. A failed upload therefore never leaves a partial
    release behind, and re-running only replaces assets.
 
 Re-running without a new tag: **Actions → release → Run workflow → tag**. The
