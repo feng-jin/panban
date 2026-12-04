@@ -145,7 +145,8 @@ impl DetailWindow {
                 panban_core::Direction::Flat,
             ),
         };
-        let color = theme::change_color(direction);
+        let style = app.settings.display_style;
+        let color = theme::change_color(style, direction);
 
         div()
             .h(px(50.0))
@@ -696,7 +697,9 @@ impl DetailWindow {
                 "--".to_string()
             }
         };
-        let pct_color = |change: f64| theme::change_color(panban_core::direction_for(change));
+        let style = app.settings.display_style;
+        let pct_color =
+            |change: f64| theme::change_color(style, panban_core::direction_for(change));
 
         let (first, second) = match tab {
             DetailTab::Intraday => {

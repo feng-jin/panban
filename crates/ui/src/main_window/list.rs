@@ -72,6 +72,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.app.read(cx).detail.symbol.as_ref() == Some(&row.symbol);
+        let style = self.app.read(cx).settings.display_style;
         let symbol = row.symbol.clone();
         // A stable id follows the stock across reorders, so hover/click state
         // does not jump to whichever row happened to occupy this index.
@@ -146,6 +147,7 @@ impl MainWindow {
                     price: drag.price.clone(),
                     change: drag.change.clone(),
                     direction: drag.direction,
+                    style,
                     font_size: row_text.name,
                     width: layout.preview_width,
                 })
@@ -164,7 +166,13 @@ impl MainWindow {
                 Some(row.board),
                 row_text,
             ))
-            .child(rows::values(row.price, row.change, row.direction, row_text));
+            .child(rows::values(
+                row.price,
+                row.change,
+                row.direction,
+                style,
+                row_text,
+            ));
 
         let Some(offset) = self.drag.slide.get(&symbol).copied() else {
             return row.into_any_element();

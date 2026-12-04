@@ -51,6 +51,8 @@ pub struct StoredSettings {
     pub locked: bool,
     /// Quote refresh cadence in seconds.
     pub refresh_secs: u64,
+    /// `standard`, `discreet` or `minimal`; unknown values fall back.
+    pub display_style: String,
     /// Width the user last used in each density profile, so toggling density
     /// does not throw their custom width away.
     pub compact_width: f32,
@@ -71,6 +73,7 @@ impl Default for StoredSettings {
             compact: true,
             locked: false,
             refresh_secs: 3,
+            display_style: "discreet".to_string(),
             compact_width: 150.0,
             standard_width: 248.0,
             launch_at_login: false,
@@ -283,6 +286,7 @@ impl Store {
                 }
                 "compact" => settings.compact = value == "true",
                 "locked" => settings.locked = value == "true",
+                "display_style" => settings.display_style = value,
                 "refresh_secs" => {
                     if let Ok(secs) = value.parse::<u64>() {
                         settings.refresh_secs = secs.clamp(1, 60);
@@ -326,6 +330,7 @@ impl Store {
             ("compact", settings.compact.to_string()),
             ("locked", settings.locked.to_string()),
             ("refresh_secs", settings.refresh_secs.to_string()),
+            ("display_style", settings.display_style.clone()),
             (
                 "compact_width",
                 format!(
@@ -601,6 +606,7 @@ mod tests {
                 compact: false,
                 locked: true,
                 refresh_secs: 10,
+                display_style: "minimal".into(),
                 compact_width: 152.0,
                 standard_width: 260.0,
                 launch_at_login: true,
@@ -612,6 +618,7 @@ mod tests {
         assert!((loaded.opacity - 0.78).abs() < 0.001);
         assert!(loaded.passthrough);
         assert_eq!(loaded.data_source, "sina");
+        assert_eq!(loaded.display_style, "minimal");
         assert!((loaded.detail_opacity - 0.85).abs() < 0.01);
         assert!(!loaded.compact);
         assert!(loaded.locked);

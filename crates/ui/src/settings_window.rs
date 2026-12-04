@@ -16,7 +16,7 @@ use panban_platform::{NativeWindow, WindowController};
 use tracing::warn;
 
 use crate::theme;
-use panban_state::{PanBanApp, REFRESH_CHOICES};
+use panban_state::{DisplayStyle, PanBanApp, REFRESH_CHOICES};
 
 const WIDTH: f32 = 340.0;
 const HEIGHT: f32 = 764.0;
@@ -216,6 +216,7 @@ impl Render for SettingsWindow {
         let source_error = app.source_error.clone();
         let mock_mode = app.is_mock();
         let refresh_secs = settings.refresh_secs;
+        let display_style = settings.display_style;
 
         let always_on_top = settings.always_on_top;
         let passthrough = settings.passthrough;
@@ -324,6 +325,42 @@ impl Render for SettingsWindow {
             })
             .collect();
 
+        let style_chips: Vec<AnyElement> = DisplayStyle::ALL
+            .into_iter()
+            .map(|style| {
+                let selected = style == display_style;
+                // Element ids must be static; these are the only choices.
+                let id: &'static str = match style {
+                    DisplayStyle::Standard => "style-standard",
+                    DisplayStyle::Discreet => "style-discreet",
+                    DisplayStyle::Minimal => "style-minimal",
+                };
+                div()
+                    .id(id)
+                    .px(px(theme::space::M))
+                    .py(px(theme::space::XS))
+                    .rounded(px(6.0))
+                    .text_size(px(theme::type_size::SMALL))
+                    .cursor(CursorStyle::PointingHand)
+                    .bg(rgba(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::SURFACE_HOVER
+                    }))
+                    .text_color(rgba(if selected {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_MUTED
+                    }))
+                    .child(style.label())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.app
+                            .update(cx, |app, cx| app.set_display_style(style, cx));
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
         div()
             .size_full()
             .flex()
@@ -389,6 +426,31 @@ impl Render for SettingsWindow {
                         detail_opacity_percent,
                         &self.detail_opacity,
                     ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(theme::space::XS))
+                            .py(px(theme::space::M))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(theme::text(theme::type_size::BODY).child("显示风格"))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(theme::space::XS))
+                                            .children(style_chips),
+                                    ),
+                            )
+                            .child(
+                                theme::caption(theme::type_size::SMALL)
+                                    .child("低调：价格不染色；极简：只靠正负号"),
+                            ),
+                    )
                     .child(Self::section("启动与刷新"))
                     .child(theme::setting_row(
                         "开机自动启动",

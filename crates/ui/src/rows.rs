@@ -101,16 +101,21 @@ pub fn values(
     price: impl Into<SharedString>,
     change: impl Into<SharedString>,
     direction: Direction,
+    style: panban_state::DisplayStyle,
     text: RowText,
 ) -> Div {
     let price: SharedString = price.into();
     let change: SharedString = change.into();
-    let color = theme::change_color(direction);
+    let color = theme::change_color(style, direction);
     div()
         .flex()
         .flex_col()
         .items_end()
         .gap(px(text.gap))
-        .child(theme::mono(price, text.name, color))
+        .child(theme::mono(
+            price,
+            text.name,
+            theme::price_color(style, direction),
+        ))
         .child(theme::mono(change, text.secondary, color))
 }

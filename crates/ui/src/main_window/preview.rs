@@ -27,13 +27,14 @@ pub(super) struct DragPreview {
     pub(super) price: String,
     pub(super) change: String,
     pub(super) direction: Direction,
+    pub(super) style: panban_state::DisplayStyle,
     pub(super) font_size: f32,
     pub(super) width: f32,
 }
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let color = theme::change_color(self.direction);
+        let color = theme::change_color(self.style, self.direction);
         let font = self.font_size;
         let text = rows::RowText::preview(font);
         div()
@@ -59,6 +60,7 @@ impl Render for DragPreview {
                 self.price.clone(),
                 self.change.clone(),
                 self.direction,
+                self.style,
                 text,
             ))
             // A short fade-in makes the card feel picked up rather than

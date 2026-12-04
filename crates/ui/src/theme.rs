@@ -11,6 +11,8 @@ use std::sync::OnceLock;
 
 use gpui_kit::component::{Colorize, Theme, ThemeMode};
 use gpui_kit::*;
+use panban_core::Direction;
+use panban_state::DisplayStyle;
 
 /// Panel surface. Alpha is deliberate: the window itself is transparent so the
 /// desktop shows through the glass.
@@ -74,12 +76,76 @@ pub fn install(cx: &mut App) {
     let _ = MONO_FAMILY.set(Theme::global(cx).mono_font_family.clone());
 }
 
-/// Colour for a price change, following the A-share convention.
-pub fn change_color(direction: panban_core::Direction) -> u32 {
-    match direction {
-        panban_core::Direction::Up => UP,
-        panban_core::Direction::Down => DOWN,
-        panban_core::Direction::Flat => TEXT_MUTED,
+/// The muted pair the discreet style uses: the same convention, drained of
+/// saturation so the colour reads as a tint rather than a warning.
+pub const UP_MUTED: u32 = 0xC9736BFF;
+pub const DOWN_MUTED: u32 = 0x6FA98BFF;
+
+/// Colour for a price change under the chosen style.
+pub fn change_color(style: DisplayStyle, direction: Direction) -> u32 {
+    match (style, direction) {
+        (DisplayStyle::Standard, Direction::Up) => UP,
+        (DisplayStyle::Standard, Direction::Down) => DOWN,
+        (DisplayStyle::Discreet, Direction::Up) => UP_MUTED,
+        (DisplayStyle::Discreet, Direction::Down) => DOWN_MUTED,
+        // Minimal has no hue at all: the sign in the text says which way.
+        (_, Direction::Flat) => TEXT_MUTED,
+        (DisplayStyle::Minimal, _) => TEXT_MUTED,
+    }
+}
+
+/// Colour for the price itself. Only the standard style colours it; the other
+/// two keep the number neutral, which halves the coloured area on screen.
+pub fn price_color(style: DisplayStyle, direction: Direction) -> u32 {
+    match style {
+        DisplayStyle::Standard => change_color(style, direction),
+        _ => TEXT,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit imports: `use super::*` would pull in gpui's own #[test] macro.
+    use super::{DOWN, DOWN_MUTED, TEXT, TEXT_MUTED, UP, UP_MUTED, change_color, price_color};
+    use panban_core::Direction;
+    use panban_state::DisplayStyle;
+
+    #[test]
+    fn each_style_paints_the_same_move_differently() {
+        // The standard style is the A-share convention at full strength.
+        assert_eq!(change_color(DisplayStyle::Standard, Direction::Up), UP);
+        assert_eq!(change_color(DisplayStyle::Standard, Direction::Down), DOWN);
+        assert_eq!(price_color(DisplayStyle::Standard, Direction::Up), UP);
+
+        // The discreet style keeps the hue and drops the shout, and the price
+        // stops carrying a colour at all.
+        assert_eq!(
+            change_color(DisplayStyle::Discreet, Direction::Up),
+            UP_MUTED
+        );
+        assert_eq!(
+            change_color(DisplayStyle::Discreet, Direction::Down),
+            DOWN_MUTED
+        );
+        assert_eq!(price_color(DisplayStyle::Discreet, Direction::Up), TEXT);
+
+        // The minimal style has no hue: the sign is the only signal.
+        assert_eq!(
+            change_color(DisplayStyle::Minimal, Direction::Up),
+            TEXT_MUTED
+        );
+        assert_eq!(
+            change_color(DisplayStyle::Minimal, Direction::Down),
+            TEXT_MUTED
+        );
+        assert_eq!(price_color(DisplayStyle::Minimal, Direction::Down), TEXT);
+    }
+
+    #[test]
+    fn a_flat_move_never_borrows_a_direction_colour() {
+        for style in DisplayStyle::ALL {
+            assert_eq!(change_color(style, Direction::Flat), TEXT_MUTED);
+        }
     }
 }
 

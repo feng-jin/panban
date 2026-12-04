@@ -49,6 +49,7 @@ impl PanBanApp {
             compact: self.settings.compact,
             locked: self.settings.locked,
             refresh_secs: self.settings.refresh_secs,
+            display_style: self.settings.display_style.id().to_string(),
             compact_width: self.settings.compact_width,
             standard_width: self.settings.standard_width,
             launch_at_login: self.settings.launch_at_login,
@@ -78,6 +79,16 @@ impl PanBanApp {
     /// any settings change.
     pub fn apply_settings(&self) {
         self.shell.apply(&self.settings);
+    }
+
+    /// The watchlist palette. Nothing native to apply: the views repaint.
+    pub fn set_display_style(&mut self, style: crate::DisplayStyle, cx: &mut Context<Self>) {
+        if self.settings.display_style == style {
+            return;
+        }
+        self.settings.display_style = style;
+        self.persist_settings();
+        cx.notify();
     }
 
     pub fn set_always_on_top(&mut self, enabled: bool, cx: &mut Context<Self>) {

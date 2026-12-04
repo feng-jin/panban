@@ -94,6 +94,46 @@ impl Frame {
     }
 }
 
+/// The three looks the watchlist can wear.
+///
+/// A style is a whole palette, not a colour knob: each one answers "how loud is
+/// this widget" differently, and nothing else about the layout changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplayStyle {
+    /// A-share convention at full saturation: red up, green down.
+    Standard,
+    /// The same convention drained of saturation; the price goes neutral.
+    #[default]
+    Discreet,
+    /// No hue at all: the sign carries the direction.
+    Minimal,
+}
+
+impl DisplayStyle {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Discreet, Self::Minimal];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Discreet => "discreet",
+            Self::Minimal => "minimal",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "标准",
+            Self::Discreet => "低调",
+            Self::Minimal => "极简",
+        }
+    }
+
+    /// An unknown id (older or newer build) falls back to the default.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.id() == id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppSettings {
     pub always_on_top: bool,
@@ -105,6 +145,8 @@ pub struct AppSettings {
     pub locked: bool,
     /// Quote refresh cadence, in seconds.
     pub refresh_secs: u64,
+    /// Palette for prices and changes.
+    pub display_style: DisplayStyle,
     /// Width the user last used in the compact and the standard profile.
     pub compact_width: f32,
     pub standard_width: f32,
@@ -121,6 +163,7 @@ impl Default for AppSettings {
             compact: true,
             locked: false,
             refresh_secs: DEFAULT_REFRESH_SECS,
+            display_style: DisplayStyle::default(),
             compact_width: 150.0,
             standard_width: 248.0,
             launch_at_login: false,
@@ -250,6 +293,7 @@ impl PanBanApp {
                 compact: stored.compact,
                 locked: stored.locked,
                 refresh_secs: stored.refresh_secs,
+                display_style: DisplayStyle::from_id(&stored.display_style).unwrap_or_default(),
                 compact_width: stored.compact_width,
                 standard_width: stored.standard_width,
                 launch_at_login: stored.launch_at_login,

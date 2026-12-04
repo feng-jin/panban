@@ -13,8 +13,18 @@ impl MainWindow {
         let app = self.app.read(cx);
         let status = app.feed_status();
         let count = app.watchlist.len();
+        let style = app.settings.display_style;
         let color = match status {
-            FeedStatus::Live => theme::SUCCESS,
+            // A green "live" line is the one colour that would still be on
+            // screen all day; the quieter styles keep it neutral and leave
+            // colour for the states that actually need attention.
+            FeedStatus::Live => {
+                if style == panban_state::DisplayStyle::Standard {
+                    theme::SUCCESS
+                } else {
+                    theme::TEXT_MUTED
+                }
+            }
             FeedStatus::Closed => theme::TEXT_FAINT,
             FeedStatus::Delayed => theme::WARN,
             FeedStatus::Stale | FeedStatus::Offline => theme::DANGER,
