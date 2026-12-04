@@ -878,7 +878,7 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
     }
     if let Some(handle) = app.read(cx).detail_window {
         if handle
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
             .is_ok()
         {
             return Ok(());
@@ -920,11 +920,15 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
         ..Default::default()
     };
 
+    // Same as Settings: activate first so a click that arrives while another app
+    // is frontmost still opens this window in front of it.
+    cx.activate(true);
     let app_for_window = app.clone();
     let (handle, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| DetailWindow::new(app_for_window, window, cx))
     })
     .map_err(|error| anyhow::anyhow!("open_window failed: {error}"))?;
     app.update(cx, |app, _| app.detail_window = Some(handle));
+    let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
     Ok(())
 }

@@ -12,6 +12,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::DataSource;
+use panban_platform::{NativeWindow, WindowController};
+use tracing::warn;
 
 use crate::theme;
 use panban_state::{PanBanApp, REFRESH_CHOICES};
@@ -24,6 +26,10 @@ pub struct SettingsWindow {
     opacity: Entity<SliderState>,
     detail_opacity: Entity<SliderState>,
     scroll: ScrollHandle,
+    /// Native handle of this panel, used to follow the floating window's level.
+    native: Option<NativeWindow>,
+    /// Last always-on-top value applied to this window.
+    floating: bool,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -93,14 +99,38 @@ impl SettingsWindow {
             window.remove_window();
         });
 
-        crate::window_shell::adopt(window, theme::RADIUS_PANEL, "settings");
+        // Settings belongs to the floating widget, so it follows the widget's
+        // always-on-top: a panel opened from a window that floats over other
+        // apps must not end up underneath them.
+        let floating = app.read(cx).settings.always_on_top;
+        let native = crate::window_shell::adopt(window, theme::RADIUS_PANEL, "settings");
+        if let Some(native) = &native
+            && let Err(error) = native.set_always_on_top(floating)
+        {
+            warn!(%error, "failed to pin the settings window on top");
+        }
 
-        let observe = cx.observe(&app, |_, _, cx| cx.notify());
+        let observe = cx.observe(&app, move |this, app, cx| {
+            // The switch can be flipped from this very panel; keep the panel on
+            // the same level as the window it configures.
+            let floating = app.read(cx).settings.always_on_top;
+            if floating != this.floating {
+                this.floating = floating;
+                if let Some(native) = &this.native
+                    && let Err(error) = native.set_always_on_top(floating)
+                {
+                    warn!(%error, "failed to change the settings window level");
+                }
+            }
+            cx.notify();
+        });
         Self {
             app,
             opacity,
             detail_opacity,
             scroll: ScrollHandle::new(),
+            native,
+            floating,
             _observe: observe,
             _subscriptions: vec![subscription, detail_subscription, escape],
         }
@@ -519,10 +549,15 @@ impl Render for SettingsWindow {
 }
 
 /// Focuses the settings window or creates it.
+///
+/// A click on the gear is delivered even while another app is frontmost (the
+/// floating window accepts first mouse), so the panel has to bring PanBan
+/// forward itself. Otherwise it is created — or re-ordered — behind the app the
+/// user is looking at, and clicking the gear again changes nothing.
 pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
     if let Some(handle) = app.read(cx).settings_window {
         if handle
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
             .is_ok()
         {
             return Ok(());
@@ -544,11 +579,17 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
         ..Default::default()
     };
 
+    // `focus: true` only makes the new window key inside PanBan; the app itself
+    // has to be active before macOS orders it in front of the current app.
+    cx.activate(true);
     let app_for_window = app.clone();
     let (handle, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| SettingsWindow::new(app_for_window, window, cx))
     })
     .map_err(|error| anyhow::anyhow!("open_window failed: {error}"))?;
     app.update(cx, |app, _| app.settings_window = Some(handle));
+    // Order the fresh window front explicitly: a first click that arrives while
+    // another app owns the screen must still leave the panel visible.
+    let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
     Ok(())
 }
