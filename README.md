@@ -109,7 +109,7 @@ macOS 在设置底部点「检查更新」，可以直接下载安装。Windows 
 
 ## 反馈与许可
 
-遇到问题或有建议，欢迎到 [GitHub Issues](https://github.com/feng-jin/panban/issues) 反馈；附上系统版本、盘伴版本和日志会更容易定位。
+遇到问题或有建议，欢迎到 [GitHub Issues](https://github.com/feng-jin/panban/issues) 反馈；附上系统版本、盘伴版本和日志会更容易定位。日志在 macOS 的 `~/Library/Logs/PanBan/`、Windows 的 `%LOCALAPPDATA%\PanBan\logs\`，超过 5 MB 自动轮转，最多占两份。
 
 [MIT](LICENSE) 许可。盘伴只用于个人查看行情，不构成投资建议；行情来自第三方公开接口，可能存在延迟、缺失或错误，实际交易请以券商为准，并遵守数据提供方的使用条款。
 

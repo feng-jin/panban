@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use panban_core::clock;
 use panban_core::{DataSource, FeedHealth, FeedStatus, QuoteBook};
-use tracing::{debug, warn};
+use tracing::{debug, trace, warn};
 
 use crate::{DetailState, HIDDEN_REFRESH_SECS, PanBanApp, now_ms};
 
@@ -87,7 +87,9 @@ impl PanBanApp {
                 let updated = self.quotes.apply(quotes);
                 self.health.record_success(now);
                 self.last_update_label = clock::format_clock(now);
-                debug!(updated, "quotes refreshed");
+                // A heartbeat, not an event: at 3 s it would be 99% of the
+                // log. Turning it up is one environment variable away.
+                trace!(updated, "quotes refreshed");
             }
             Err(error) => {
                 warn!(%error, "quote refresh failed");
