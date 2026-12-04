@@ -147,6 +147,17 @@ impl MainWindow {
                         }
                     });
                 }
+                UiRequest::FocusSearch => {
+                    // The tray opened the overlay; nothing else can put the
+                    // caret in its field without borrowing this window.
+                    let handle = self.app.read(cx).main_window_handle();
+                    let focus = self.input.read(cx).focus_handle(cx);
+                    cx.defer(move |cx| {
+                        if let Some(handle) = handle {
+                            let _ = handle.update(cx, |_, window, cx| window.focus(&focus, cx));
+                        }
+                    });
+                }
             }
         }
     }

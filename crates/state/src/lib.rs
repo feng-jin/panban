@@ -59,6 +59,8 @@ pub enum UiRequest {
     RecreateMainWindow,
     /// The tray asked for the settings panel.
     OpenSettings,
+    /// The tray opened the search overlay; only a view can focus its field.
+    FocusSearch,
 }
 
 /// Builds the transport for a data source. Kept as a closure so `core` never
@@ -517,7 +519,13 @@ impl PanBanApp {
                 self.set_locked(locked, cx);
             }
             PlatformEvent::CheckForUpdates => self.check_updates(cx),
-            PlatformEvent::OpenSearch => self.open_search(cx),
+            PlatformEvent::OpenSearch => {
+                self.show_main_window();
+                self.activate_open_window(cx);
+                self.open_search(cx);
+                self.shell.request(UiRequest::FocusSearch);
+                cx.notify();
+            }
             PlatformEvent::OpenSettings => {
                 self.shell.request(UiRequest::OpenSettings);
                 cx.notify();
