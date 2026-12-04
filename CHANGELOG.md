@@ -3,6 +3,34 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.3.2] - 2026-12-04
+
+### Added
+
+- **ui**: The window is a list, and nothing else
+- **ui**: Reach add-stock from the tray
+- **ui**: Adding a stock starts where the pointer already is
+- **ui**: Two menus, one owner each
+- **ui**: Put remove back on the row, and keep the search results after adding
+- **ui**: Make the add-a-stock palette look like a trading app's search
+- **ui**: One palette that matches the app, with + and − on every row
+- **ui**: The palette is a list of actions, not a quote board
+- **ui**: One header for every dialog, and Escape everywhere
+
+### Changed
+
+- **ui**: Name the strip, and build every choice row the same way
+- **ui**: The list has two gestures, and adding has its own window
+
+### Fixed
+
+- **ui**: Keep the chrome out of the way, and fix why it kept vanishing
+- **ui**: Stop the hover chrome from moving the list
+- **ui**: Remember where the detail window sits
+- **state**: The new test clones a Copy value
+- **ui**: Line the search field up with the rows under it
+- **ui**: An empty field says nothing in the results area
+
 ## [0.3.1] - 2026-12-04
 
 ### Added
