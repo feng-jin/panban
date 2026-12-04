@@ -158,3 +158,32 @@ fn frame_rounds_gpui_bounds_to_logical_points() {
         }
     );
 }
+#[test]
+fn the_detail_window_remembers_where_it_was_left() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, Some(memory_store()));
+
+    let moved = Frame {
+        x: 40,
+        y: 60,
+        width: 320,
+        height: 240,
+    };
+    app.update(&mut cx, |app, _| app.remember_detail_frame(moved));
+
+    // Reopening the window for another stock reads this value, not the one
+    // loaded at startup: a drag has to survive the next click.
+    let stored = app.update(&mut cx, |app, _| app.stored_detail_window.clone());
+    assert_eq!(
+        stored,
+        Some(panban_storage::StoredWindow {
+            x: 40,
+            y: 60,
+            width: 320,
+            height: 240,
+        })
+    );
+
+    // Closing writes it immediately instead of waiting for a quote tick.
+    app.update(&mut cx, |app, _| app.persist_detail_frame(moved));
+}
