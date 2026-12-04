@@ -21,6 +21,10 @@ const AFTERNOON_OPEN: (u32, u32) = (13, 0);
 const CLOSING_AUCTION_OPEN: (u32, u32) = (14, 57);
 /// 15:00
 const AFTERNOON_CLOSE: (u32, u32) = (15, 0);
+/// 15:05 — after-hours fixed-price trading opens, at the day's closing price.
+const AFTER_HOURS_OPEN: (u32, u32) = (15, 5);
+/// 15:30
+const AFTER_HOURS_CLOSE: (u32, u32) = (15, 30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
@@ -33,7 +37,11 @@ pub enum SessionState {
     Afternoon,
     /// 14:57–15:00: the closing price is being decided, nothing trades.
     ClosingAuction,
+    /// 15:00–15:30. After 15:05 every A-share also has fixed-price after-hours
+    /// trading, which prints volume at the closing price without moving it.
     AfterHours,
+    /// 15:05–15:30: fixed-price trading, every trade at the day's close.
+    AfterHoursTrading,
 }
 
 impl SessionState {
@@ -53,6 +61,7 @@ impl SessionState {
             SessionState::Afternoon => "交易中",
             SessionState::ClosingAuction => "收盘竞价",
             SessionState::AfterHours => "已收盘",
+            SessionState::AfterHoursTrading => "盘后交易",
         }
     }
 }
@@ -89,6 +98,11 @@ pub fn session_state(ms: i64) -> SessionState {
         SessionState::Afternoon
     } else if minutes < at(AFTERNOON_CLOSE) {
         SessionState::ClosingAuction
+    } else if minutes < at(AFTER_HOURS_OPEN) {
+        // The close is printed; the fixed-price session has not opened yet.
+        SessionState::AfterHours
+    } else if minutes < at(AFTER_HOURS_CLOSE) {
+        SessionState::AfterHoursTrading
     } else {
         SessionState::AfterHours
     }
@@ -140,11 +154,16 @@ mod tests {
         assert_eq!(session_state(at(14, 57)), SessionState::ClosingAuction);
         assert_eq!(session_state(at(14, 59)), SessionState::ClosingAuction);
         assert_eq!(session_state(at(15, 0)), SessionState::AfterHours);
+        assert_eq!(session_state(at(15, 4)), SessionState::AfterHours);
+        // 15:05–15:30 fixed-price trading: every A-share since 2026-07-06.
+        assert_eq!(session_state(at(15, 5)), SessionState::AfterHoursTrading);
+        assert_eq!(session_state(at(15, 29)), SessionState::AfterHoursTrading);
+        assert_eq!(session_state(at(15, 30)), SessionState::AfterHours);
     }
 
     #[test]
     fn only_continuous_trading_counts_as_open() {
-        for (hour, minute) in [(9, 15), (9, 25), (11, 30), (12, 30), (14, 57), (15, 5)] {
+        for (hour, minute) in [(9, 15), (9, 25), (11, 30), (12, 30), (14, 57), (15, 10)] {
             assert!(
                 !is_market_open(at(hour, minute)),
                 "{hour}:{minute:02} is a session, but not continuous trading"
