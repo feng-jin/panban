@@ -29,7 +29,7 @@ PY
 if [ "${PANBAN_SKIP_CI_CHECK:-0}" != "1" ]; then
     if command -v gh >/dev/null 2>&1; then
         HEAD_SHA="$(git rev-parse HEAD)"
-        conclusion="$(gh run list --workflow=build --branch main --limit 30 \
+        conclusion="$(gh run list --workflow=ci --branch main --limit 30 \
             --json headSha,conclusion,event \
             --jq "[.[] | select(.headSha == \"$HEAD_SHA\" and .event == \"push\")][0].conclusion" 2>/dev/null || true)"
         if [ "$conclusion" != "success" ]; then

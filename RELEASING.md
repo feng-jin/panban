@@ -28,14 +28,14 @@ it (the repository is maintained by one person pushing to `main`).
 
 ```bash
 git checkout main && git pull
-# wait for the build workflow on main to be green
+# wait for CI on main to be green
 scripts/bump.sh 0.2.0
 ```
 
 That script:
 
 1. refuses to run on a dirty tree, off `main`, or with an existing tag;
-2. refuses to tag a commit whose `build` run on `main` is not green
+2. refuses to tag a commit whose `CI` run on `main` is not green
    (`PANBAN_SKIP_CI_CHECK=1` overrides). The release workflow itself does not run
    the tests — that would compile the workspace twice — so this preflight is what
    keeps an untested commit from being tagged;
