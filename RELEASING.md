@@ -48,6 +48,11 @@ Pushing the tag starts `.github/workflows/release.yml`.
 
 ## What the release workflow does
 
+0. Waits for the CI run on the tagged commit and stops unless it passed. The tag
+   is pushed seconds after the version commit, so its CI run is usually still
+   queued; the workflow waits for it instead of racing it, and refuses a tag on a
+   red commit or one that never triggered CI. The build jobs declare
+   `needs: verify`, so no artifact is produced before that.
 1. Builds three artifacts: macOS arm64 (cross-built on an Intel runner), macOS
    x64, and the Windows Inno Setup installer.
 2. Generates the release body from the commits between the previous tag and this

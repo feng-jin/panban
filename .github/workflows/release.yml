@@ -27,7 +27,62 @@ env:
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  # CD must not start before CI has passed on the commit being released.
+  #
+  # The version commit is pushed to main and tagged within seconds, so its CI
+  # run is usually still queued when this workflow starts: wait for that run
+  # instead of racing it. A tag on a commit whose CI is red - or that never
+  # triggered CI at all - is refused here, not discovered after publishing.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+      - name: Wait for CI on this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          echo "release target: $sha"
+          missing=0
+          for attempt in $(seq 1 60); do
+            json="$(gh run list --workflow=ci.yml --commit "$sha" --limit 1 \
+              --json status,conclusion 2>/dev/null || echo '[]')"
+            status="$(jq -r '.[0].status // "none"' <<<"$json")"
+            conclusion="$(jq -r '.[0].conclusion // ""' <<<"$json")"
+            echo "attempt $attempt: status=$status conclusion=${conclusion:-pending}"
+
+            if [ "$conclusion" = "success" ]; then
+              echo "CI passed on $sha"
+              exit 0
+            fi
+            if [ "$status" = "completed" ]; then
+              echo "::error::CI concluded '$conclusion' on $sha; refusing to release"
+              exit 1
+            fi
+            if [ "$status" = "none" ]; then
+              missing=$((missing + 1))
+              # Five minutes without a run means this commit never triggered CI
+              # (a docs-only push, which ci.yml ignores, for example).
+              if [ "$missing" -ge 10 ]; then
+                echo "::error::no CI run was triggered for $sha; push it to main and wait for green"
+                exit 1
+              fi
+            fi
+            sleep 30
+          done
+          echo "::error::CI did not pass within 30 minutes for $sha"
+          exit 1
+
   macos-arm64:
+    needs: verify
     # Built on the Intel runner: arm64 macOS runners are not available for this
     # repository, and cross-compiling is reliable for a pure Rust binary.
     runs-on: macos-15-intel
@@ -51,6 +106,7 @@ jobs:
           path: dist/PanBan-macos-arm64.zip
 
   macos-x64:
+    needs: verify
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
@@ -72,6 +128,7 @@ jobs:
           path: dist/PanBan-macos-x64.zip
 
   windows-x64:
+    needs: verify
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
