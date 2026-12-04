@@ -11,7 +11,7 @@ use panban_core::SearchHit;
 use panban_watchlist::{Symbol, WatchItem};
 use tracing::{debug, warn};
 
-use crate::{ContextMenu, DetailState, PanBanApp, now_ms};
+use crate::{DetailState, PanBanApp, UiRequest, now_ms};
 
 impl PanBanApp {
     pub(crate) fn persist_watchlist(&mut self) {
@@ -77,7 +77,6 @@ impl PanBanApp {
         let item = WatchItem::new(hit.symbol.clone(), hit.name.clone(), now_ms() / 1000);
         match self.watchlist.add(item) {
             Ok(()) => {
-                self.search.open = false;
                 self.search.query.clear();
                 self.search.hits.clear();
                 // You add a stock because you want to look at it, so it becomes
@@ -111,7 +110,6 @@ impl PanBanApp {
         }
         if self.watchlist.reorder(from, to as usize) {
             self.persist_watchlist();
-            self.menu = None;
             cx.notify();
         }
     }
@@ -140,7 +138,6 @@ impl PanBanApp {
         if self.watchlist.reorder(from, to) {
             debug!(symbol = %symbol, from, to, "reordered watchlist");
             self.persist_watchlist();
-            self.menu = None;
             cx.notify();
             true
         } else {
@@ -154,7 +151,6 @@ impl PanBanApp {
         }
         self.quotes.remove(symbol);
         self.persist_watchlist();
-        self.menu = None;
         if self.detail.symbol.as_ref() == Some(symbol) {
             self.detail = DetailState::default();
         }
@@ -170,38 +166,13 @@ impl PanBanApp {
         cx.notify();
     }
 
-    /// Right-clicked a row: the actions in this menu are about that stock.
-    pub fn open_stock_menu(&mut self, symbol: Symbol, x: f32, y: f32, cx: &mut Context<Self>) {
-        self.menu = Some(ContextMenu::Stock { symbol, x, y });
-        cx.notify();
-    }
-
-    /// Right-clicked the strip or the empty space under the rows: the actions
-    /// in this menu are about the widget.
-    pub fn open_window_menu(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
-        self.menu = Some(ContextMenu::Window { x, y });
-        cx.notify();
-    }
-
-    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
-            cx.notify();
-        }
-    }
-
+    /// Opens the add-a-stock palette. The window belongs to a view, so this
+    /// only clears the field and asks for it.
     pub fn open_search(&mut self, cx: &mut Context<Self>) {
-        self.search.open = true;
-        self.search.hits.clear();
-        self.search.error = None;
-        self.menu = None;
-        cx.notify();
-    }
-
-    pub fn close_search(&mut self, cx: &mut Context<Self>) {
-        self.search.open = false;
         self.search.query.clear();
         self.search.hits.clear();
         self.search.error = None;
+        self.shell.request(UiRequest::OpenSearch);
         cx.notify();
     }
 

@@ -77,7 +77,6 @@ impl MainWindow {
         // A stable id follows the stock across reorders, so hover/click state
         // does not jump to whichever row happened to occupy this index.
         let row_id = SharedString::from(format!("watch-row-{}-{:?}", symbol.code, symbol.market));
-        let menu_symbol = symbol.clone();
         let click_symbol = symbol.clone();
         let drag = WatchDrag {
             symbol: row.symbol.clone(),
@@ -112,17 +111,6 @@ impl MainWindow {
                     tracing::warn!(%error, "failed to open detail window");
                 }
             }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    let x = f32::from(event.position.x);
-                    let y = f32::from(event.position.y);
-                    this.app.update(cx, |app, cx| {
-                        cx.stop_propagation();
-                        app.open_stock_menu(menu_symbol.clone(), x, y, cx)
-                    });
-                }),
-            )
             .on_drag(drag, move |drag, _, _, cx| {
                 // Capture the order before anything moves: the drop animation
                 // interpolates every row from here to its new slot.
@@ -212,15 +200,11 @@ impl MainWindow {
                 )
                 .child(
                     Button::new("empty-add")
-                        .label("搜索股票")
+                        .label("添加自选")
                         .small()
                         .primary()
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(move |_this, _, _, cx| {
                             app.update(cx, |app, cx| app.open_search(cx));
-                            this.input
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            let handle = this.input.read(cx).focus_handle(cx);
-                            window.focus(&handle, cx);
                         })),
                 )
                 .into_any_element();

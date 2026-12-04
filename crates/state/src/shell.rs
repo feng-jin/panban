@@ -33,6 +33,7 @@ pub(crate) struct Shell {
     main: Option<MainWindow>,
     detail: Option<AnyWindowHandle>,
     settings: Option<AnyWindowHandle>,
+    search: Option<AnyWindowHandle>,
     /// Last observed frame, in logical points.
     frame: Option<Frame>,
     /// The frame already written to SQLite.
@@ -95,6 +96,14 @@ impl Shell {
 
     pub fn set_settings(&mut self, handle: Option<AnyWindowHandle>) {
         self.settings = handle;
+    }
+
+    pub fn search(&self) -> Option<AnyWindowHandle> {
+        self.search
+    }
+
+    pub fn set_search(&mut self, handle: Option<AnyWindowHandle>) {
+        self.search = handle;
     }
 
     /// Applies the OS-level window attributes this platform exposes.
@@ -287,6 +296,15 @@ impl PanBanApp {
 
     pub fn set_settings_window(&mut self, handle: Option<AnyWindowHandle>) {
         self.shell.set_settings(handle);
+    }
+
+    /// The add-a-stock palette; it owns nothing but its own input.
+    pub fn search_window(&self) -> Option<AnyWindowHandle> {
+        self.shell.search()
+    }
+
+    pub fn set_search_window(&mut self, handle: Option<AnyWindowHandle>) {
+        self.shell.set_search(handle);
     }
 }
 

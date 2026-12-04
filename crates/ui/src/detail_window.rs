@@ -168,6 +168,10 @@ impl DetailWindow {
                 div()
                     .id("detail-titlebar")
                     .flex_1()
+                    // Without this the identity refuses to shrink and pushes the
+                    // close button off the window.
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .h_full()
                     .flex()
                     .flex_col()
@@ -209,6 +213,28 @@ impl DetailWindow {
                     .gap(px(1.0))
                     .child(theme::mono(price_text, theme::type_size::HERO, color))
                     .child(theme::mono(change_text, theme::type_size::SMALL, color)),
+            )
+            // The floating list is down to click and drag, so the one
+            // destructive action lives here, next to the stock it applies to.
+            .child(
+                div()
+                    .id("detail-remove")
+                    .px(px(theme::space::S))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(theme::type_size::CAPTION))
+                    .text_color(rgba(theme::TEXT_FAINT))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|style| style.text_color(rgba(theme::UP)))
+                    .child("移除自选")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let symbol = this.app.read(cx).detail.symbol.clone();
+                        if let Some(symbol) = symbol {
+                            this.app
+                                .update(cx, |app, cx| app.remove_symbol(&symbol, cx));
+                        }
+                        window.remove_window();
+                    })),
             )
             .child(
                 theme::glyph_button("detail-close", "×").on_click(cx.listener(

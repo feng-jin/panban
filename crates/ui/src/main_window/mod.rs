@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_state::{PanBanApp, UiRequest};
@@ -11,18 +10,17 @@ use crate::drag::DragState;
 use crate::metrics::MainLayout;
 use crate::theme;
 
-mod chrome;
 mod gesture;
 mod list;
-mod menu;
 mod preview;
+mod strip;
 
 /// How long a row takes to slide into its new slot after a drop.
 pub(super) const REORDER_ANIMATION: Duration = Duration::from_millis(180);
 
 pub struct MainWindow {
     app: Entity<PanBanApp>,
-    input: Entity<InputState>,
+
     /// Tracks the watchlist scroll offset so the insertion line and the drop
     /// index are computed in content coordinates.
     scroll: ScrollHandle,
@@ -39,23 +37,6 @@ pub struct MainWindow {
 
 impl MainWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx
-            .new(|cx| InputState::new(window, cx).placeholder("输入名称或代码，如 茅台 / 600519"));
-        let subscription =
-            cx.subscribe(&input, |this, state, event: &InputEvent, cx| match event {
-                InputEvent::Change => {
-                    let query = state.read(cx).value().to_string();
-                    this.app.update(cx, |app, cx| app.search(query, cx));
-                }
-                InputEvent::PressEnter { .. } => {
-                    let first = this.app.read(cx).search.hits.first().cloned();
-                    if let Some(hit) = first {
-                        this.app.update(cx, |app, cx| app.add_symbol(&hit, cx));
-                    }
-                }
-                InputEvent::Focus | InputEvent::Blur => {}
-            });
-
         // Adopt the native window and apply the persisted settings. The handle
         // is keyed to this GPUI window and dropped when the window closes.
         let layout = MainLayout::for_compact(app.read(cx).settings.compact);
@@ -108,13 +89,12 @@ impl MainWindow {
         let row_count = app.read(cx).watchlist.len();
         Self {
             app,
-            input,
             scroll: ScrollHandle::new(),
             drag: DragState::default(),
             drag_cancel_seen,
             row_count,
             _observe: observe,
-            _subscriptions: vec![subscription, bounds],
+            _subscriptions: vec![bounds],
         }
     }
 }
@@ -161,14 +141,11 @@ impl MainWindow {
                         }
                     });
                 }
-                UiRequest::FocusSearch => {
-                    // The tray opened the overlay; nothing else can put the
-                    // caret in its field without borrowing this window.
-                    let handle = self.app.read(cx).main_window_handle();
-                    let focus = self.input.read(cx).focus_handle(cx);
+                UiRequest::OpenSearch => {
+                    let app = self.app.clone();
                     cx.defer(move |cx| {
-                        if let Some(handle) = handle {
-                            let _ = handle.update(cx, |_, window, cx| window.focus(&focus, cx));
+                        if let Err(error) = crate::search_window::show(app, cx) {
+                            tracing::warn!(%error, "failed to open the search window");
                         }
                     });
                 }
@@ -276,8 +253,6 @@ impl Render for MainWindow {
         let passthrough = self.app.read(cx).settings.passthrough;
         let hotkey_label = self.app.read(cx).hotkey_label.clone();
         let hotkey_error = self.app.read(cx).hotkey_error.clone();
-        let search_open = self.app.read(cx).search.open;
-        let context_menu = self.context_menu(layout, cx);
 
         let mut body = div()
             .relative()
@@ -331,38 +306,10 @@ impl Render for MainWindow {
             .rounded(px(layout.radius))
             .bg(rgba(theme::PANEL))
             .overflow_hidden()
-            // Rows stop right-clicks themselves, so anything that reaches the
-            // panel is either the strip or the space under the last row: the
-            // widget's own menu.
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    let x = f32::from(event.position.x);
-                    let y = f32::from(event.position.y);
-                    this.app
-                        .update(cx, |app, cx| app.open_window_menu(x, y, cx));
-                }),
-            )
             .child(self.drag_strip(layout, cx))
             .child(body);
 
-        // Search replaces the whole panel: no overlay, so a click can never slip
-        // through to the list or the header buttons underneath.
-        let panel = if search_open {
-            self.search_overlay(layout, cx).into_any_element()
-        } else {
-            main_panel.into_any_element()
-        };
-
-        let panel = match context_menu {
-            Some(menu) => div()
-                .size_full()
-                .relative()
-                .child(panel)
-                .child(menu)
-                .into_any_element(),
-            None => panel,
-        };
+        let panel = main_panel.into_any_element();
 
         div()
             .id("main-root")

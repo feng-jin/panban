@@ -25,7 +25,7 @@ use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
 use panban_platform::tray::TrayHandle;
 use panban_storage::{Store, StoredWindow};
-use panban_watchlist::{Symbol, Watchlist};
+use panban_watchlist::Watchlist;
 use tracing::warn;
 
 mod detail;
@@ -59,8 +59,8 @@ pub enum UiRequest {
     RecreateMainWindow,
     /// The tray asked for the settings panel.
     OpenSettings,
-    /// The tray opened the search overlay; only a view can focus its field.
-    FocusSearch,
+    /// Something asked for the add-a-stock palette; only a view can open it.
+    OpenSearch,
 }
 
 /// Builds the transport for a data source. Kept as a closure so `core` never
@@ -175,39 +175,12 @@ impl Default for AppSettings {
 
 #[derive(Debug, Default)]
 pub struct SearchState {
-    pub open: bool,
     pub query: String,
     pub hits: Vec<SearchHit>,
     pub loading: bool,
     pub error: Option<String>,
     /// Drops out-of-order responses.
     pub generation: u64,
-}
-
-/// Which context menu is open, and where.
-///
-/// Two menus, two owners: a row's menu only ever talks about that stock and the
-/// list, a window menu only ever talks about the widget. Mixing them is what
-/// makes a five-item menu in a 129-point window feel crowded.
-#[derive(Debug, Clone)]
-pub enum ContextMenu {
-    /// Right-clicked a row.
-    Stock {
-        symbol: Symbol,
-        /// Position inside the window, in logical pixels.
-        x: f32,
-        y: f32,
-    },
-    /// Right-clicked the drag strip or the space under the rows.
-    Window { x: f32, y: f32 },
-}
-
-impl ContextMenu {
-    pub fn position(&self) -> (f32, f32) {
-        match self {
-            Self::Stock { x, y, .. } | Self::Window { x, y } => (*x, *y),
-        }
-    }
 }
 
 pub struct PanBanApp {
@@ -227,7 +200,6 @@ pub struct PanBanApp {
     pub update: UpdateStatus,
     pub search: SearchState,
     pub detail: DetailState,
-    pub menu: Option<ContextMenu>,
     /// True while a watchlist row drag is in flight. Escape must cancel the
     /// drag instead of hiding the window: hiding during GPUI's drag session
     /// leaves the preview and hit-testing stuck.
@@ -352,14 +324,10 @@ impl PanBanApp {
                     app.hide_main_window();
                     return true;
                 }
-                let (search_open, menu_open) = (app.search.open, app.menu.is_some());
-                if search_open {
-                    app.close_search(cx);
-                } else if menu_open {
-                    app.close_menu(cx);
-                } else {
-                    app.hide_main_window();
-                }
+                // Nothing in this window is modal any more: the search palette
+                // and the settings panel are their own windows and handle their
+                // own Escape.
+                app.hide_main_window();
                 true
             });
             if handled {
@@ -388,7 +356,6 @@ impl PanBanApp {
                 .unwrap_or(1.0),
             search: SearchState::default(),
             detail: DetailState::default(),
-            menu: None,
             drag_active: false,
             drag_cancel: 0,
             shell: Shell::default(),
@@ -544,8 +511,6 @@ impl PanBanApp {
                 self.show_main_window();
                 self.activate_open_window(cx);
                 self.open_search(cx);
-                self.shell.request(UiRequest::FocusSearch);
-                cx.notify();
             }
             PlatformEvent::OpenSettings => {
                 self.shell.request(UiRequest::OpenSettings);
