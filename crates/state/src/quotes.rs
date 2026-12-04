@@ -7,11 +7,62 @@
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
-use panban_core::clock;
+use panban_core::clock::{self, SessionState};
 use panban_core::{DataSource, FeedHealth, FeedStatus, QuoteBook};
 use tracing::{debug, warn};
 
 use crate::{DetailState, HIDDEN_REFRESH_SECS, PanBanApp, now_ms};
+
+/// A closed market still needs a heartbeat: it is how the loop notices the open.
+/// One request every two minutes instead of twenty-one thousand a night.
+const CLOSED_REFRESH_SECS: u64 = 120;
+/// After-hours fixed-price trading moves volume, not price.
+const AFTER_HOURS_REFRESH_SECS: u64 = 10;
+/// Even a failing provider is retried this often, so recovery is quick.
+const MAX_BACKOFF_SECS: u64 = 300;
+
+/// How long to wait before the next poll.
+///
+/// The loop exists to show a price that moves. When nothing can move - before
+/// the open, over lunch, after the close, on a weekend - a slow heartbeat is
+/// enough, and it is what keeps a 3 s setting from becoming 21,000 requests
+/// overnight against a public endpoint.
+///
+/// Repeated failures back off instead of hammering a provider that is already
+/// unhappy; the cap keeps recovery to a few minutes.
+pub fn poll_interval(
+    chosen: Duration,
+    hidden: bool,
+    session: SessionState,
+    failures: u32,
+) -> Duration {
+    let mut interval = if hidden {
+        chosen.max(Duration::from_secs(HIDDEN_REFRESH_SECS))
+    } else {
+        chosen
+    };
+    interval = match session {
+        // Prices move.
+        SessionState::Morning | SessionState::Afternoon => interval,
+        // An auction can print at any moment.
+        SessionState::CallAuction | SessionState::ClosingAuction => interval,
+        // Volume moves, the price does not.
+        SessionState::AfterHoursTrading => {
+            interval.max(Duration::from_secs(AFTER_HOURS_REFRESH_SECS))
+        }
+        // Nothing moves.
+        SessionState::Weekend
+        | SessionState::PreOpen
+        | SessionState::Lunch
+        | SessionState::AfterHours => interval.max(Duration::from_secs(CLOSED_REFRESH_SECS)),
+    };
+    let factor = match failures {
+        0..=1 => 1,
+        2..=3 => 3,
+        _ => 10,
+    };
+    (interval * factor).min(Duration::from_secs(MAX_BACKOFF_SECS))
+}
 
 impl PanBanApp {
     pub fn feed_status(&self) -> FeedStatus {
@@ -73,13 +124,19 @@ impl PanBanApp {
         cx.spawn(async move |this, cx| {
             let mut detail_tick = 0u32;
             loop {
-                let Some((provider, symbols, hidden, interval)) = this
+                let Some((provider, symbols, interval, trading)) = this
                     .update(cx, |this, _| {
+                        let session = clock::session_state(now_ms());
                         (
                             this.provider.clone(),
                             this.symbols(),
-                            this.shell.is_hidden(),
-                            this.refresh_interval(),
+                            poll_interval(
+                                this.refresh_interval(),
+                                this.shell.is_hidden(),
+                                session,
+                                this.health.consecutive_failures,
+                            ),
+                            session.is_open(),
                         )
                     })
                     .ok()
@@ -88,12 +145,6 @@ impl PanBanApp {
                 };
                 cx.background_executor().timer(interval).await;
                 detail_tick += 1;
-                // A hidden widget has nothing to repaint: poll at most every
-                // HIDDEN_REFRESH_SECS to stay a good citizen of a public API.
-                let hidden_every = (HIDDEN_REFRESH_SECS / interval.as_secs().max(1)).max(1);
-                if hidden && !detail_tick.is_multiple_of(hidden_every as u32) {
-                    continue;
-                }
                 if !symbols.is_empty() {
                     let result = provider.quotes(&symbols).await;
                     let alive = this
@@ -107,7 +158,9 @@ impl PanBanApp {
                     .update(cx, |this, cx| {
                         this.persist_window_if_changed();
                         this.sync_menu();
-                        if detail_tick.is_multiple_of(2) {
+                        // The intraday series only moves during continuous
+                        // trading, so there is nothing to refresh otherwise.
+                        if trading && detail_tick.is_multiple_of(2) {
                             this.refresh_intraday_if_open(cx);
                         }
                         cx.notify();
@@ -151,5 +204,120 @@ impl PanBanApp {
         self.persist_settings();
         self.request_quotes_now(cx);
         cx.notify();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::poll_interval;
+    use panban_core::clock::SessionState;
+    use std::time::Duration;
+
+    fn secs(interval: Duration) -> u64 {
+        interval.as_secs()
+    }
+
+    #[test]
+    fn a_live_market_polls_at_the_chosen_cadence() {
+        for session in [
+            SessionState::Morning,
+            SessionState::Afternoon,
+            SessionState::CallAuction,
+            SessionState::ClosingAuction,
+        ] {
+            assert_eq!(
+                secs(poll_interval(Duration::from_secs(3), false, session, 0)),
+                3,
+                "{session:?} must keep the chosen cadence"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_moves_outside_the_session() {
+        for session in [
+            SessionState::PreOpen,
+            SessionState::Lunch,
+            SessionState::AfterHours,
+            SessionState::Weekend,
+        ] {
+            assert_eq!(
+                secs(poll_interval(Duration::from_secs(3), false, session, 0)),
+                120,
+                "{session:?} must fall back to the heartbeat"
+            );
+        }
+    }
+
+    #[test]
+    fn after_hours_keeps_a_short_interval() {
+        assert_eq!(
+            secs(poll_interval(
+                Duration::from_secs(3),
+                false,
+                SessionState::AfterHoursTrading,
+                0
+            )),
+            10
+        );
+        // A slow setting is not sped up by it.
+        assert_eq!(
+            secs(poll_interval(
+                Duration::from_secs(30),
+                false,
+                SessionState::AfterHoursTrading,
+                0
+            )),
+            30
+        );
+    }
+
+    #[test]
+    fn a_hidden_window_keeps_its_floor() {
+        assert_eq!(
+            secs(poll_interval(
+                Duration::from_secs(3),
+                true,
+                SessionState::Morning,
+                0
+            )),
+            15
+        );
+        // Already slower than the floor.
+        assert_eq!(
+            secs(poll_interval(
+                Duration::from_secs(30),
+                true,
+                SessionState::Morning,
+                0
+            )),
+            30
+        );
+    }
+
+    #[test]
+    fn repeated_failures_back_off_and_recover() {
+        let chosen = Duration::from_secs(3);
+        assert_eq!(
+            secs(poll_interval(chosen, false, SessionState::Morning, 1)),
+            3
+        );
+        assert_eq!(
+            secs(poll_interval(chosen, false, SessionState::Morning, 2)),
+            9
+        );
+        assert_eq!(
+            secs(poll_interval(chosen, false, SessionState::Morning, 5)),
+            30
+        );
+        // Capped, so a provider that comes back is noticed within minutes.
+        assert_eq!(
+            secs(poll_interval(
+                Duration::from_secs(60),
+                false,
+                SessionState::Weekend,
+                9
+            )),
+            300
+        );
     }
 }
