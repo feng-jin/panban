@@ -36,7 +36,9 @@ impl SearchWindow {
         let _native = crate::window_shell::adopt(window, theme::RADIUS_PANEL, "search");
 
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("代码、名称或拼音，如 600519 / 茅台 / gzmt")
+            // Short enough to survive the 320-point window: the examples were
+            // being cut in half, and a truncated hint is worse than a small one.
+            InputState::new(window, cx).placeholder("代码、名称或拼音")
         });
 
         let observe = cx.observe(&app, |_this, _, cx| cx.notify());
@@ -221,19 +223,24 @@ impl SearchWindow {
                 .into_any_element();
         }
         if hits.is_empty() {
+            // An empty field needs no message: the placeholder says what to
+            // type and the footer says what the keys do.
             let message = if loading {
-                "搜索中…"
+                Some("搜索中…")
             } else if query.trim().is_empty() {
-                "输入代码、名称或拼音首字母"
+                None
             } else {
-                "没有找到匹配的股票"
+                Some("没有找到匹配的股票")
             };
-            return div()
-                .p(px(theme::space::XL))
-                .text_size(px(theme::type_size::SMALL))
-                .text_color(rgba(theme::TEXT_FAINT))
-                .child(message)
-                .into_any_element();
+            return match message {
+                Some(message) => div()
+                    .p(px(theme::space::XL))
+                    .text_size(px(theme::type_size::SMALL))
+                    .text_color(rgba(theme::TEXT_FAINT))
+                    .child(message)
+                    .into_any_element(),
+                None => div().into_any_element(),
+            };
         }
 
         div()
