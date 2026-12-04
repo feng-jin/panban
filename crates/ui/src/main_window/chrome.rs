@@ -1,4 +1,7 @@
-//! The floating window's header and its search overlay.
+//! The floating window's drag strip and its search overlay.
+//!
+//! There is no title bar any more: the strip is empty, and everything the
+//! chrome used to do lives in the tray menu.
 
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
@@ -26,12 +29,12 @@ impl MainWindow {
         let is_mock = self.app.read(cx).is_mock();
         div()
             .id("titlebar-drag")
-            .h(px(layout.header))
+            .h(px(layout.strip))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_end()
-            .px(px(layout.header_pad_tight))
+            .px(px(layout.strip_pad))
             .when(!locked, |this| {
                 this.window_control_area(WindowControlArea::Drag)
             })
@@ -47,7 +50,7 @@ impl MainWindow {
             .when(is_mock, |this| {
                 this.child(
                     div()
-                        .px(px(layout.header_pad_tight))
+                        .px(px(layout.strip_pad))
                         .rounded(px(3.0))
                         .bg(rgba(theme::WARN_TINT))
                         .text_size(px(layout.badge_font))

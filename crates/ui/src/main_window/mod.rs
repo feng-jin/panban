@@ -11,8 +11,8 @@ use crate::drag::DragState;
 use crate::metrics::MainLayout;
 use crate::theme;
 
+mod chrome;
 mod gesture;
-mod header;
 mod list;
 mod menu;
 mod preview;

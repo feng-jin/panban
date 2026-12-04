@@ -16,7 +16,8 @@ pub struct MainLayout {
     pub width: f32,
     pub min_width: f32,
     pub min_height: f32,
-    pub header: f32,
+    /// Height of the drag strip.
+    pub strip: f32,
     pub row: f32,
     pub gap: f32,
     pub body_side: f32,
@@ -29,7 +30,7 @@ pub struct MainLayout {
     pub badge_font: f32,
     pub control: f32,
     pub glyph_font: f32,
-    pub header_pad_tight: f32,
+    pub strip_pad: f32,
     pub row_pad: f32,
     pub menu_width: f32,
     pub menu_height: f32,
@@ -49,7 +50,7 @@ impl MainLayout {
         min_width: 176.0,
         min_height: 96.0,
         // Just tall enough to grab and to hold the mock badge.
-        header: 14.0,
+        strip: 14.0,
         row: 46.0,
         gap: 1.0,
         body_side: 6.0,
@@ -62,7 +63,7 @@ impl MainLayout {
         badge_font: 8.5,
         control: 22.0,
         glyph_font: 14.0,
-        header_pad_tight: 4.0,
+        strip_pad: 4.0,
         row_pad: 8.0,
         menu_width: 150.0,
         menu_height: 132.0,
@@ -80,7 +81,7 @@ impl MainLayout {
         width: 150.0,
         min_width: 140.0,
         min_height: 84.0,
-        header: 12.0,
+        strip: 12.0,
         row: 36.0,
         gap: 1.0,
         body_side: 4.0,
@@ -93,7 +94,7 @@ impl MainLayout {
         badge_font: 7.0,
         control: 19.0,
         glyph_font: 12.5,
-        header_pad_tight: 3.0,
+        strip_pad: 3.0,
         row_pad: 6.0,
         menu_width: 128.0,
         menu_height: 108.0,
@@ -114,7 +115,7 @@ impl MainLayout {
         }
     }
 
-    /// Default window height: header + two rows + one inter-row gap + body
+    /// Default window height: strip + two rows + one inter-row gap + body
     /// bottom padding + footer. The extra point is the same rounding margin
     /// the standard window has always used.
     ///
@@ -123,7 +124,7 @@ impl MainLayout {
     /// restored. Watchlist changes must scroll inside the window, never resize
     /// it back to this default.
     pub fn window_height(&self) -> u32 {
-        (self.header
+        (self.strip
             + self.row * VISIBLE_ROWS as f32
             + self.gap * VISIBLE_ROWS.saturating_sub(1) as f32
             + self.body_bottom

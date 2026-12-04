@@ -5,6 +5,8 @@
 //! window's footer, and the version/update row lives here as a single About
 //! line, so this panel stays a list of controls and nothing else.
 
+use std::rc::Rc;
+
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -203,6 +205,46 @@ impl SettingsWindow {
             )
             .child(Slider::new(state).w_full())
     }
+
+    /// A row of choice pills.
+    ///
+    /// Every small enumerated setting uses the same shape - source, cadence and
+    /// display style differ only in their values - so the look, the hit area
+    /// and the selected state are defined once.
+    fn chips<T: Copy + 'static>(
+        &self,
+        choices: Vec<(T, &'static str, String, bool)>,
+        pick: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let pick = Rc::new(pick);
+        choices
+            .into_iter()
+            .map(|(value, id, label, selected)| {
+                let pick = pick.clone();
+                div()
+                    .id(id)
+                    .px(px(theme::space::M))
+                    .py(px(theme::space::XS))
+                    .rounded(px(6.0))
+                    .text_size(px(theme::type_size::SMALL))
+                    .cursor(CursorStyle::PointingHand)
+                    .bg(rgba(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::SURFACE_HOVER
+                    }))
+                    .text_color(rgba(if selected {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_MUTED
+                    }))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| pick(this, value, cx)))
+                    .into_any_element()
+            })
+            .collect()
+    }
 }
 
 impl Render for SettingsWindow {
@@ -254,112 +296,64 @@ impl Render for SettingsWindow {
             panban_state::UpdateStatus::Failed(error) => (error.clone(), theme::WARN),
         };
 
-        let source_chips: Vec<AnyElement> = DataSource::ALL
-            .into_iter()
-            .map(|source| {
-                let selected = source == data_source && !mock_mode;
-                let id: &'static str = match source {
-                    DataSource::Eastmoney => "source-eastmoney",
-                    DataSource::Sina => "source-sina",
-                };
-                div()
-                    .id(id)
-                    .px(px(theme::space::L))
-                    .py(px(theme::space::XS))
-                    .rounded(px(6.0))
-                    .text_size(px(theme::type_size::SMALL))
-                    .cursor(CursorStyle::PointingHand)
-                    .bg(rgba(if selected {
-                        theme::ACCENT
-                    } else {
-                        theme::SURFACE_HOVER
-                    }))
-                    .text_color(rgba(if selected {
-                        theme::TEXT
-                    } else {
-                        theme::TEXT_MUTED
-                    }))
-                    .child(source.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.app
-                            .update(cx, |app, cx| app.set_data_source(source, cx));
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+        let source_chips = self.chips(
+            DataSource::ALL
+                .into_iter()
+                .map(|source| {
+                    let id: &'static str = match source {
+                        DataSource::Eastmoney => "source-eastmoney",
+                        DataSource::Sina => "source-sina",
+                    };
+                    let selected = source == data_source && !mock_mode;
+                    (source, id, source.label().to_string(), selected)
+                })
+                .collect(),
+            |this, source, cx| {
+                this.app
+                    .update(cx, |app, cx| app.set_data_source(source, cx));
+            },
+            cx,
+        );
 
-        let refresh_chips: Vec<AnyElement> = REFRESH_CHOICES
-            .into_iter()
-            .map(|secs| {
-                let selected = secs == refresh_secs;
-                // Element ids must be static; these are the only choices.
-                let id: &'static str = match secs {
-                    3 => "refresh-3",
-                    5 => "refresh-5",
-                    10 => "refresh-10",
-                    _ => "refresh-30",
-                };
-                div()
-                    .id(id)
-                    .px(px(theme::space::M))
-                    .py(px(theme::space::XS))
-                    .rounded(px(6.0))
-                    .text_size(px(theme::type_size::SMALL))
-                    .cursor(CursorStyle::PointingHand)
-                    .bg(rgba(if selected {
-                        theme::ACCENT
-                    } else {
-                        theme::SURFACE_HOVER
-                    }))
-                    .text_color(rgba(if selected {
-                        theme::TEXT
-                    } else {
-                        theme::TEXT_MUTED
-                    }))
-                    .child(format!("{secs} 秒"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.app
-                            .update(cx, |app, cx| app.set_refresh_secs(secs, cx));
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+        let refresh_chips = self.chips(
+            REFRESH_CHOICES
+                .into_iter()
+                .map(|secs| {
+                    // Element ids must be static; these are the only choices.
+                    let id: &'static str = match secs {
+                        3 => "refresh-3",
+                        5 => "refresh-5",
+                        10 => "refresh-10",
+                        _ => "refresh-30",
+                    };
+                    (secs, id, format!("{secs} 秒"), secs == refresh_secs)
+                })
+                .collect(),
+            |this, secs, cx| {
+                this.app
+                    .update(cx, |app, cx| app.set_refresh_secs(secs, cx));
+            },
+            cx,
+        );
 
-        let style_chips: Vec<AnyElement> = DisplayStyle::ALL
-            .into_iter()
-            .map(|style| {
-                let selected = style == display_style;
-                // Element ids must be static; these are the only choices.
-                let id: &'static str = match style {
-                    DisplayStyle::Standard => "style-standard",
-                    DisplayStyle::Discreet => "style-discreet",
-                    DisplayStyle::Minimal => "style-minimal",
-                };
-                div()
-                    .id(id)
-                    .px(px(theme::space::M))
-                    .py(px(theme::space::XS))
-                    .rounded(px(6.0))
-                    .text_size(px(theme::type_size::SMALL))
-                    .cursor(CursorStyle::PointingHand)
-                    .bg(rgba(if selected {
-                        theme::ACCENT
-                    } else {
-                        theme::SURFACE_HOVER
-                    }))
-                    .text_color(rgba(if selected {
-                        theme::TEXT
-                    } else {
-                        theme::TEXT_MUTED
-                    }))
-                    .child(style.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.app
-                            .update(cx, |app, cx| app.set_display_style(style, cx));
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+        let style_chips = self.chips(
+            DisplayStyle::ALL
+                .into_iter()
+                .map(|style| {
+                    let id: &'static str = match style {
+                        DisplayStyle::Standard => "style-standard",
+                        DisplayStyle::Discreet => "style-discreet",
+                        DisplayStyle::Minimal => "style-minimal",
+                    };
+                    (style, id, style.label().to_string(), style == display_style)
+                })
+                .collect(),
+            |this, style, cx| {
+                this.app
+                    .update(cx, |app, cx| app.set_display_style(style, cx));
+            },
+            cx,
+        );
 
         div()
             .size_full()
