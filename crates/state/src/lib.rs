@@ -517,6 +517,7 @@ impl PanBanApp {
                 self.set_locked(locked, cx);
             }
             PlatformEvent::CheckForUpdates => self.check_updates(cx),
+            PlatformEvent::OpenSearch => self.open_search(cx),
             PlatformEvent::OpenSettings => {
                 self.shell.request(UiRequest::OpenSettings);
                 cx.notify();

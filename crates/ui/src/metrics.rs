@@ -17,7 +17,6 @@ pub struct MainLayout {
     pub min_width: f32,
     pub min_height: f32,
     pub header: f32,
-    pub footer: f32,
     pub row: f32,
     pub gap: f32,
     pub body_side: f32,
@@ -28,13 +27,11 @@ pub struct MainLayout {
     pub secondary_font: f32,
     pub board_font: f32,
     pub badge_font: f32,
-    pub footer_font: f32,
     pub control: f32,
     pub glyph_font: f32,
     pub header_pad: f32,
     pub header_pad_tight: f32,
     pub row_pad: f32,
-    pub footer_pad: f32,
     pub menu_width: f32,
     pub menu_height: f32,
     pub menu_font: f32,
@@ -52,8 +49,8 @@ impl MainLayout {
         width: 248.0,
         min_width: 176.0,
         min_height: 96.0,
-        header: 30.0,
-        footer: 26.0,
+        // Just tall enough to grab and to hold the mock badge.
+        header: 14.0,
         row: 46.0,
         gap: 1.0,
         body_side: 6.0,
@@ -64,13 +61,11 @@ impl MainLayout {
         secondary_font: 8.8,
         board_font: 7.8,
         badge_font: 8.5,
-        footer_font: 10.0,
         control: 22.0,
         glyph_font: 14.0,
         header_pad: 10.0,
         header_pad_tight: 4.0,
         row_pad: 8.0,
-        footer_pad: 10.0,
         menu_width: 150.0,
         menu_height: 132.0,
         menu_font: 11.0,
@@ -87,8 +82,7 @@ impl MainLayout {
         width: 150.0,
         min_width: 140.0,
         min_height: 84.0,
-        header: 24.0,
-        footer: 20.0,
+        header: 12.0,
         row: 36.0,
         gap: 1.0,
         body_side: 4.0,
@@ -99,13 +93,11 @@ impl MainLayout {
         secondary_font: 8.0,
         board_font: 7.0,
         badge_font: 7.0,
-        footer_font: 9.0,
         control: 19.0,
         glyph_font: 12.5,
         header_pad: 7.0,
         header_pad_tight: 3.0,
         row_pad: 6.0,
-        footer_pad: 7.0,
         menu_width: 128.0,
         menu_height: 108.0,
         menu_font: 10.0,
@@ -138,7 +130,6 @@ impl MainLayout {
             + self.row * VISIBLE_ROWS as f32
             + self.gap * VISIBLE_ROWS.saturating_sub(1) as f32
             + self.body_bottom
-            + self.footer
             + 1.0)
             .round() as u32
     }
@@ -157,12 +148,12 @@ mod tests {
         // The literal heights are the chrome plus exactly VISIBLE_ROWS rows;
         // they move only when the chrome does, which is why this test exists.
         let standard = MainLayout::STANDARD;
-        assert_eq!(standard.window_height(), 156);
+        assert_eq!(standard.window_height(), 114);
         assert_eq!(standard.row_step(), 47.0);
         assert!(!standard.compact);
 
         let compact = MainLayout::COMPACT;
-        assert_eq!(compact.window_height(), 122);
+        assert_eq!(compact.window_height(), 90);
         assert_eq!(compact.row_step(), 37.0);
         assert!(compact.compact);
         assert!(compact.width < standard.width);

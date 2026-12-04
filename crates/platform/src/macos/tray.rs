@@ -17,6 +17,7 @@ const TAG_LOCKED: isize = 4;
 const TAG_SETTINGS: isize = 5;
 const TAG_UPDATE: isize = 6;
 const TAG_QUIT: isize = 7;
+const TAG_SEARCH: isize = 8;
 /// Disabled first row that mirrors the floating window's status line.
 const TAG_SUMMARY: isize = 10;
 
@@ -52,6 +53,7 @@ define_class!(
                 TAG_ALWAYS_ON_TOP => push(PlatformEvent::ToggleAlwaysOnTop),
                 TAG_PASSTHROUGH => push(PlatformEvent::TogglePassthrough),
                 TAG_LOCKED => push(PlatformEvent::ToggleLocked),
+                TAG_SEARCH => push(PlatformEvent::OpenSearch),
                 TAG_SETTINGS => push(PlatformEvent::OpenSettings),
                 TAG_UPDATE => push(PlatformEvent::CheckForUpdates),
                 TAG_QUIT => push(PlatformEvent::Quit),
@@ -174,6 +176,7 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
     menu.addItem(&menu_item(mtm, &target, "点击穿透", TAG_PASSTHROUGH));
     menu.addItem(&menu_item(mtm, &target, "锁定位置", TAG_LOCKED));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
+    menu.addItem(&menu_item(mtm, &target, "添加股票…", TAG_SEARCH));
     menu.addItem(&menu_item(mtm, &target, "设置…", TAG_SETTINGS));
     menu.addItem(&menu_item(mtm, &target, "检查更新…", TAG_UPDATE));
     menu.addItem(&NSMenuItem::separatorItem(mtm));

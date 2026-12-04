@@ -36,6 +36,8 @@ pub enum PlatformEvent {
     CheckForUpdates,
     /// Tray asked for the settings window.
     OpenSettings,
+    /// Tray asked to add a stock: the floating window has no buttons left.
+    OpenSearch,
     /// Tray asked to quit the application.
     Quit,
 }

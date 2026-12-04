@@ -11,22 +11,27 @@ use crate::rows;
 use crate::theme;
 
 impl MainWindow {
-    pub(super) fn header(&self, layout: MainLayout, cx: &mut Context<Self>) -> impl IntoElement {
-        let app = self.app.clone();
-        let is_mock = self.app.read(cx).is_mock();
-        // Windows drags through `WindowControlArea::Drag` (the OS answers
-        // HTCAPTION and moves the window before GPUI sees the click), while
-        // macOS uses `start_window_move` below. Registering the native region
-        // only when the window is unlocked is therefore the only way the drag
-        // lock can hold on Windows without a second geometry API.
+    /// A thin strip that exists only to be grabbed.
+    ///
+    /// The window has no title bar, no buttons and no footer: everything the
+    /// chrome used to do lives in the tray menu, which costs no pixels. What
+    /// is left here is the drag handle, plus a "模拟" badge when the mock
+    /// source is in use.
+    pub(super) fn drag_strip(
+        &self,
+        layout: MainLayout,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let locked = self.app.read(cx).settings.locked;
-        let drag_area = div()
+        let is_mock = self.app.read(cx).is_mock();
+        div()
             .id("titlebar-drag")
-            .flex_1()
-            .h_full()
+            .h(px(layout.header))
+            .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px((layout.header * 0.06).max(1.0)))
+            .justify_end()
+            .px(px(layout.header_pad_tight))
             .when(!locked, |this| {
                 this.window_control_area(WindowControlArea::Drag)
             })
@@ -43,62 +48,15 @@ impl MainWindow {
                 this.child(
                     div()
                         .px(px(layout.header_pad_tight))
-                        .py(px(1.0))
                         .rounded(px(3.0))
                         .bg(rgba(theme::WARN_TINT))
                         .text_size(px(layout.badge_font))
                         .text_color(rgba(theme::WARN))
                         .child("模拟"),
                 )
-            });
-
-        let mut bar = div()
-            .h(px(layout.header))
-            .flex_shrink_0()
-            .pr(px(layout.header_pad_tight))
-            .flex()
-            .items_center()
-            .child(drag_area);
-
-        // Chrome is for the pointer, not for the eye: the buttons appear while
-        // the window is hovered, so an idle widget is nothing but rows. The
-        // header itself is only a drag handle now - no dot, no name; the feed
-        // state is answered once, in the footer.
-        if self.hovering {
-            bar = bar
-                .child(
-                    theme::glyph_button_sized("add-stock", "+", layout.control, layout.glyph_font)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            app.update(cx, |app, cx| app.open_search(cx));
-                            // Every entry starts from a clean field.
-                            this.input
-                                .update(cx, |state, cx| state.set_value("", window, cx));
-                            let handle = this.input.read(cx).focus_handle(cx);
-                            window.focus(&handle, cx);
-                        })),
-                )
-                .child(
-                    theme::glyph_button_sized("settings", "⚙", layout.control, layout.glyph_font)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Err(error) = crate::settings_window::show(this.app.clone(), cx) {
-                                tracing::warn!(%error, "failed to open settings window");
-                            }
-                        })),
-                )
-                .child(
-                    theme::glyph_button_sized(
-                        "hide-to-tray",
-                        "×",
-                        layout.control,
-                        layout.glyph_font,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.app.update(cx, |app, _| app.hide_main_window());
-                    })),
-                );
-        }
-        bar
+            })
     }
+
     pub(super) fn search_overlay(
         &self,
         layout: MainLayout,

@@ -11,7 +11,6 @@ use crate::drag::DragState;
 use crate::metrics::MainLayout;
 use crate::theme;
 
-mod footer;
 mod gesture;
 mod header;
 mod list;
@@ -31,9 +30,6 @@ pub struct MainWindow {
     /// insertion line, auto-scroll and the FLIP slide stay in step.
     drag: DragState,
     drag_cancel_seen: u64,
-    /// Whether the pointer is over the window. Chrome (add, settings, hide)
-    /// only shows while it is, so an idle widget is just the watchlist.
-    hovering: bool,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -103,7 +99,6 @@ impl MainWindow {
             scroll: ScrollHandle::new(),
             drag: DragState::default(),
             drag_cancel_seen,
-            hovering: false,
             _observe: observe,
             _subscriptions: vec![subscription, bounds],
         }
@@ -300,11 +295,9 @@ impl Render for MainWindow {
 
         body = body.child(self.list(layout, rows, cx));
 
-        // Both strips stay in the layout and only their contents are hovered.
-        // Hiding the strips themselves moved 44 of this window's 129 points -
-        // a third of what you are looking at - every time the pointer crossed
-        // the edge, which reads as the list jumping rather than the chrome
-        // appearing.
+        // Nothing but the drag strip and the list. Every action the header and
+        // footer used to carry lives in the tray menu, so there is no chrome to
+        // appear, disappear or move the list under the pointer.
         let main_panel = div()
             .relative()
             .size_full()
@@ -313,9 +306,8 @@ impl Render for MainWindow {
             .rounded(px(layout.radius))
             .bg(rgba(theme::PANEL))
             .overflow_hidden()
-            .child(self.header(layout, cx))
-            .child(body)
-            .child(self.footer(layout, cx));
+            .child(self.drag_strip(layout, cx))
+            .child(body);
 
         // Search replaces the whole panel: no overlay, so a click can never slip
         // through to the list or the header buttons underneath.
@@ -338,17 +330,6 @@ impl Render for MainWindow {
         div()
             .id("main-root")
             .size_full()
-            // Keyboard input suppresses hover by default, which used to leave
-            // the chrome hidden after any keystroke until the mouse moved
-            // again. The pointer's position is what matters here, not what was
-            // typed last.
-            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-            .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
-                if this.hovering != *hovering {
-                    this.hovering = *hovering;
-                    cx.notify();
-                }
-            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.cancel_drag(cx)),

@@ -43,6 +43,7 @@ const CMD_LOCKED: usize = 4;
 const CMD_SETTINGS: usize = 5;
 const CMD_UPDATE: usize = 6;
 const CMD_QUIT: usize = 7;
+const CMD_SEARCH: usize = 8;
 /// Not a command: marks a separator in the builder below.
 const CMD_SEPARATOR: usize = 0;
 /// Disabled status row; never dispatched.
@@ -99,6 +100,7 @@ unsafe fn show_menu(hwnd: HWND) {
     add("点击穿透", CMD_PASSTHROUGH, state.passthrough);
     add("锁定位置", CMD_LOCKED, state.locked);
     add("", CMD_SEPARATOR, false);
+    add("添加股票…", CMD_SEARCH, false);
     add("设置…", CMD_SETTINGS, false);
     add("检查更新…", CMD_UPDATE, false);
     add("", CMD_SEPARATOR, false);
@@ -131,6 +133,7 @@ unsafe fn show_menu(hwnd: HWND) {
         CMD_ALWAYS_ON_TOP => push(PlatformEvent::ToggleAlwaysOnTop),
         CMD_PASSTHROUGH => push(PlatformEvent::TogglePassthrough),
         CMD_LOCKED => push(PlatformEvent::ToggleLocked),
+        CMD_SEARCH => push(PlatformEvent::OpenSearch),
         CMD_SETTINGS => push(PlatformEvent::OpenSettings),
         CMD_UPDATE => push(PlatformEvent::CheckForUpdates),
         CMD_QUIT => push(PlatformEvent::Quit),
