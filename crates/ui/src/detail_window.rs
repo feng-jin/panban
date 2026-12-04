@@ -43,6 +43,7 @@ pub struct DetailWindow {
     applied_topmost: bool,
     _observe: Subscription,
     _observe_bounds: Subscription,
+    _escape: Subscription,
 }
 
 /// `09:31` style label for an absolute session slot (09:30 is slot 0).
@@ -70,6 +71,20 @@ impl DetailWindow {
                 tracing::warn!(%error, "failed to set detail window topmost");
             }
         }
+        // Escape closes this window, like the settings panel and the palette.
+        // The floating window is the exception: there it hides, because the
+        // tray and the hotkey are how you get it back.
+        let detail_id = window.window_handle().window_id();
+        let escape = cx.intercept_keystrokes(move |event, window, _cx| {
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            if window.window_handle().window_id() != detail_id {
+                return;
+            }
+            window.remove_window();
+        });
+
         // The user drags this window like any other; remember where they left
         // it so reopening it for another stock does not move it back.
         let bounds_app = app.clone();
@@ -103,6 +118,7 @@ impl DetailWindow {
             drag_anchor: 0.0,
             _observe: observe,
             _observe_bounds: observe_bounds,
+            _escape: escape,
         }
     }
 

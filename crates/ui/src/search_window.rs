@@ -16,8 +16,9 @@ use crate::theme;
 
 const WIDTH: f32 = 320.0;
 const HEIGHT: f32 = 360.0;
-/// The strip that drags the window and holds its close button.
-const TITLE_INSET: f32 = 26.0;
+/// The header every dialog in this app draws: same height as the settings
+/// window's, so switching between them does not move the close button.
+const HEADER_HEIGHT: f32 = 40.0;
 
 pub struct SearchWindow {
     app: Entity<PanBanApp>,
@@ -288,36 +289,45 @@ impl Render for SearchWindow {
             .overflow_hidden()
             .child(
                 div()
-                    .id("search-titlebar")
+                    .h(px(HEADER_HEIGHT))
+                    .pl(px(theme::space::XL))
+                    .pr(px(theme::space::M))
                     .flex_shrink_0()
-                    .h(px(TITLE_INSET))
                     .flex()
                     .items_center()
-                    .justify_end()
-                    .px(px(theme::space::S))
-                    .window_control_area(WindowControlArea::Drag)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, window, _| window.start_window_move()),
+                    .justify_between()
+                    .child(
+                        div()
+                            .id("search-titlebar")
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .window_control_area(WindowControlArea::Drag)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, window, _| window.start_window_move()),
+                            )
+                            .child(
+                                theme::text(theme::type_size::TITLE)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("添加自选"),
+                            ),
                     )
                     .child(
-                        theme::glyph_button_sized(
-                            "search-close",
-                            "×",
-                            18.0,
-                            theme::type_size::BODY,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.app.update(cx, |app, _| app.set_search_window(None));
-                            window.remove_window();
-                        })),
+                        theme::glyph_button("search-close", "×").on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.app.update(cx, |app, _| app.set_search_window(None));
+                                window.remove_window();
+                            },
+                        )),
                     ),
             )
             .child(
                 div()
                     .flex_shrink_0()
-                    .px(px(theme::space::S))
-                    .pb(px(theme::space::S))
+                    .px(px(theme::space::XXL))
+                    .pb(px(theme::space::M))
                     .child(field),
             )
             .child(
@@ -326,15 +336,15 @@ impl Render for SearchWindow {
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_y_scroll()
-                    .px(px(theme::space::S))
+                    .px(px(theme::space::XXL))
                     .pb(px(theme::space::S))
                     .child(results),
             )
             .child(
                 div()
                     .flex_shrink_0()
-                    .px(px(theme::space::M))
-                    .py(px(theme::space::S))
+                    .px(px(theme::space::XXL))
+                    .py(px(theme::space::M))
                     .text_size(px(theme::type_size::CAPTION))
                     .text_color(rgba(theme::TEXT_FAINT))
                     .child("↑↓ 选择 · Enter 添加/移除 · 点击查看行情 · Esc 关闭"),
