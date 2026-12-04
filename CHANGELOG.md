@@ -3,6 +3,29 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.3.0] - 2026-12-04
+
+### Added
+
+- **core**: Name the opening and closing call auctions
+
+### Changed
+
+- Split state into modules and guard the crate layering
+- **ui**: Split the floating window into its surfaces
+
+### Documentation
+
+- Point the README at the released version
+- Add an architecture map
+- Record the Windows validation
+- Trim the README to intro, install and features
+- Give each document a reader and a way in
+
+### Fixed
+
+- **chart**: Keep a lunch-break sample on the 11:30 slot
+
 ## [0.2.1] - 2026-12-04
 
 ### Documentation
