@@ -30,6 +30,9 @@ pub struct MainWindow {
     /// insertion line, auto-scroll and the FLIP slide stay in step.
     drag: DragState,
     drag_cancel_seen: u64,
+    /// Row count at the last frame, so a stock that was just added can be
+    /// scrolled into view without the state telling the view to.
+    row_count: usize,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -85,6 +88,14 @@ impl MainWindow {
                 this.drag_cancel_seen = cancel;
                 this.cancel_drag(cx);
             }
+            // A stock that was just added is appended to the list, so bring it
+            // into view; otherwise adding to a long list looks like nothing
+            // happened.
+            let count = app.read(cx).watchlist.len();
+            if count > this.row_count {
+                this.scroll.scroll_to_item(count - 1);
+            }
+            this.row_count = count;
             // The state cannot open a window, so it queues requests; a hidden
             // window does not render, hence the deferred drain as well.
             let entity = cx.entity().downgrade();
@@ -93,12 +104,15 @@ impl MainWindow {
             });
             cx.notify();
         });
+        // Read before the entity is moved into the struct.
+        let row_count = app.read(cx).watchlist.len();
         Self {
             app,
             input,
             scroll: ScrollHandle::new(),
             drag: DragState::default(),
             drag_cancel_seen,
+            row_count,
             _observe: observe,
             _subscriptions: vec![subscription, bounds],
         }

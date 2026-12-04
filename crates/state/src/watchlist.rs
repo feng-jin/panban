@@ -80,6 +80,9 @@ impl PanBanApp {
                 self.search.open = false;
                 self.search.query.clear();
                 self.search.hits.clear();
+                // You add a stock because you want to look at it, so it becomes
+                // the selected row (and the list scrolls it into view).
+                self.detail.symbol = Some(hit.symbol.clone());
                 debug!(symbol = %hit.symbol, "added to watchlist");
                 self.persist_watchlist();
                 self.ensure_selection(cx);

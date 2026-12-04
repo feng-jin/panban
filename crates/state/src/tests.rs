@@ -187,3 +187,24 @@ fn the_detail_window_remembers_where_it_was_left() {
     // Closing writes it immediately instead of waiting for a quote tick.
     app.update(&mut cx, |app, _| app.persist_detail_frame(moved));
 }
+#[test]
+fn a_stock_that_was_just_added_is_the_selected_one() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, Some(memory_store()));
+
+    let hit = panban_core::SearchHit {
+        symbol: Symbol::new("600519", panban_watchlist::Market::Shanghai),
+        name: "贵州茅台".to_string(),
+        board: None,
+    };
+    app.update(&mut cx, |app, cx| app.add_symbol(&hit, cx));
+
+    // You add a stock because you want to look at it: the new row is selected,
+    // which is also what makes the list scroll it into view.
+    let selected = app.update(&mut cx, |app, _| app.detail.symbol.clone());
+    assert_eq!(selected, Some(hit.symbol.clone()));
+    let found = app.update(&mut cx, |app, _| {
+        app.symbols().into_iter().any(|symbol| symbol == hit.symbol)
+    });
+    assert!(found);
+}

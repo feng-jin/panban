@@ -80,6 +80,28 @@ impl MainWindow {
                                 .child(name),
                         )
                         .child(
+                            // The window has no buttons, so the menu that a
+                            // right-click already opens is where "add" belongs:
+                            // no trip to the menu bar for the common case.
+                            div()
+                                .id("menu-add")
+                                .px(px(layout.menu_pad + 2.0))
+                                .py(px(layout.menu_item_pad))
+                                .rounded(px((layout.row_radius - 1.0).max(3.0)))
+                                .text_size(px(layout.menu_font))
+                                .text_color(rgba(theme::TEXT))
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
+                                .child("添加自选…")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.app.update(cx, |app, cx| app.open_search(cx));
+                                    }),
+                                ),
+                        )
+                        .child(
                             div()
                                 .id("menu-open")
                                 .px(px(layout.menu_pad + 2.0))
