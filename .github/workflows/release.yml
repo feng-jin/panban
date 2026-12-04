@@ -62,16 +62,45 @@ jobs:
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
           echo "release target: $sha"
+
+          # A release commit is version-only and ci.yml ignores markdown, so the
+          # tagged commit may legitimately have no CI run. Walk back to the newest
+          # ancestor that has one, but only while the commits in between touch
+          # release files; anything else is an untested code change and is refused.
+          gate="$sha"
+          for hop in 1 2 3; do
+            if gh run list --workflow=ci.yml --commit "$gate" --limit 1 \
+                 --json databaseId \
+                 --jq 'if length > 0 then "yes" else empty end' | grep -q yes; then
+              break
+            fi
+            parent="$(git rev-parse "$gate^" 2>/dev/null)" || {
+              echo "::error::$gate has no parent commit"; exit 1;
+            }
+            changed="$(git diff --name-only "$parent" "$gate")"
+            if printf '%s\n' "$changed" | \
+                 grep -qvE '^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|docs/.*|[^/]*\.md)$'; then
+              echo "::error::$gate has no CI run and changed more than release files: $changed"
+              exit 1
+            fi
+            echo "no CI run for $gate; it only changes $changed - checking $parent"
+            gate="$parent"
+            if [ "$hop" = 3 ]; then
+              echo "::error::no CI run within three commits of $sha"
+              exit 1
+            fi
+          done
+          echo "gating on $gate"
           missing=0
           for attempt in $(seq 1 60); do
-            json="$(gh run list --workflow=ci.yml --commit "$sha" --limit 1 \
+            json="$(gh run list --workflow=ci.yml --commit "$gate" --limit 1 \
               --json status,conclusion 2>/dev/null || echo '[]')"
             status="$(jq -r '.[0].status // "none"' <<<"$json")"
             conclusion="$(jq -r '.[0].conclusion // ""' <<<"$json")"
             echo "attempt $attempt: status=$status conclusion=${conclusion:-pending}"
 
             if [ "$conclusion" = "success" ]; then
-              echo "CI passed on $sha"
+              echo "CI passed on $gate"
               exit 0
             fi
             if [ "$status" = "completed" ]; then
@@ -83,13 +112,13 @@ jobs:
               # Five minutes without a run means this commit never triggered CI
               # (a docs-only push, which ci.yml ignores, for example).
               if [ "$missing" -ge 10 ]; then
-                echo "::error::no CI run was triggered for $sha; push it to main and wait for green"
+                echo "::error::no CI run was ever created for $gate; push it to main and wait for green"
                 exit 1
               fi
             fi
             sleep 30
           done
-          echo "::error::CI did not pass within 30 minutes for $sha"
+          echo "::error::CI did not pass within 30 minutes for $gate"
           exit 1
 
   macos-arm64:
@@ -212,7 +241,10 @@ jobs:
 
   publish:
     needs: [macos-arm64, macos-x64, windows-x64]
-    if: ${{ !cancelled() && github.event.inputs.dry_run != 'true' }}
+    if: ${{ !cancelled() && github.event.inputs.dry_run != 'true'
+      && needs.macos-arm64.result == 'success'
+      && needs.macos-x64.result == 'success'
+      && needs.windows-x64.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
