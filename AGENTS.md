@@ -54,7 +54,7 @@ Run these before calling a change done; CI runs the same set.
 
 ```bash
 cargo check --workspace --all-targets                 # fast feedback
-cargo test --workspace                                # 142 tests, ~10s
+cargo test --workspace                                # 149 tests, ~10s
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ./scripts/arch-guard.sh                               # layering rules, ~1s

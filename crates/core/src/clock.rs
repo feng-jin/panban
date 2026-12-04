@@ -112,6 +112,58 @@ pub fn is_market_open(ms: i64) -> bool {
     session_state(ms).is_open()
 }
 
+/// Whether the exchange is taking orders right now: 09:15–11:30 and 13:00–15:00
+/// on a weekday. This is the window the quote loop polls in; everything outside
+/// it gets a single refresh at the edge instead.
+pub fn in_trading_window(ms: i64) -> bool {
+    let Some(now) = shanghai(ms) else {
+        return false;
+    };
+    if matches!(now.weekday(), Weekday::Sat | Weekday::Sun) {
+        return false;
+    }
+    let minutes = now.hour() * 60 + now.minute();
+    let at = |(hour, minute): (u32, u32)| hour * 60 + minute;
+    (minutes >= at(CALL_AUCTION_OPEN) && minutes < at(MORNING_CLOSE))
+        || (minutes >= at(AFTERNOON_OPEN) && minutes < at(AFTERNOON_CLOSE))
+}
+
+/// The next instant a trading window opens or closes, strictly after `ms`.
+///
+/// The caller wakes there and refreshes once. That is what gets the closing
+/// price: it is determined at 15:00, so the last tick of the day has to land
+/// just after 15:00 and not before.
+pub fn next_window_edge(ms: i64) -> i64 {
+    let Some(now) = shanghai(ms) else {
+        return ms + 60_000;
+    };
+    let offset = now.timezone();
+    let today = now.date_naive();
+    for day_offset in 0..8u64 {
+        let date = today + chrono::Days::new(day_offset);
+        if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+            continue;
+        }
+        for (hour, minute) in [
+            CALL_AUCTION_OPEN,
+            MORNING_CLOSE,
+            AFTERNOON_OPEN,
+            AFTERNOON_CLOSE,
+        ] {
+            let Some(edge) = offset
+                .with_ymd_and_hms(date.year(), date.month(), date.day(), hour, minute, 0)
+                .single()
+            else {
+                continue;
+            };
+            if edge.timestamp_millis() > ms {
+                return edge.timestamp_millis();
+            }
+        }
+    }
+    ms + 60_000
+}
+
 /// `2026-12-02 15:04:05` in market time, used for the "last updated" label.
 pub fn format_clock(ms: i64) -> String {
     shanghai(ms)
@@ -159,6 +211,37 @@ mod tests {
         assert_eq!(session_state(at(15, 5)), SessionState::AfterHoursTrading);
         assert_eq!(session_state(at(15, 29)), SessionState::AfterHoursTrading);
         assert_eq!(session_state(at(15, 30)), SessionState::AfterHours);
+    }
+
+    #[test]
+    fn the_trading_window_excludes_the_lunch_break() {
+        assert!(!in_trading_window(at(9, 14)));
+        assert!(in_trading_window(at(9, 15)));
+        assert!(in_trading_window(at(11, 29)));
+        assert!(!in_trading_window(at(11, 30)));
+        assert!(!in_trading_window(at(12, 59)));
+        assert!(in_trading_window(at(13, 0)));
+        assert!(in_trading_window(at(14, 59)));
+        assert!(!in_trading_window(at(15, 0)));
+    }
+
+    #[test]
+    fn the_next_edge_closes_or_opens_a_window() {
+        // at() is a Wednesday. 09:30 is inside the morning window.
+        assert_eq!(next_window_edge(at(9, 30)), at(11, 30));
+        assert_eq!(next_window_edge(at(12, 0)), at(13, 0));
+        assert_eq!(next_window_edge(at(14, 0)), at(15, 0));
+        // After the close, the next edge is tomorrow's opening auction.
+        assert_eq!(next_window_edge(at(15, 1)), at(9, 15) + 24 * 3600 * 1000);
+    }
+
+    #[test]
+    fn a_friday_close_waits_for_monday() {
+        let friday_after_close = at(15, 1) + 2 * 24 * 3600 * 1000;
+        let next = next_window_edge(friday_after_close);
+        let local = shanghai(next).expect("market time");
+        assert_eq!(local.weekday(), Weekday::Mon);
+        assert_eq!((local.hour(), local.minute()), (9, 15));
     }
 
     #[test]

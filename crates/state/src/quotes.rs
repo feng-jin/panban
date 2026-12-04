@@ -7,54 +7,34 @@
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
-use panban_core::clock::{self, SessionState};
+use panban_core::clock;
 use panban_core::{DataSource, FeedHealth, FeedStatus, QuoteBook};
 use tracing::{debug, warn};
 
 use crate::{DetailState, HIDDEN_REFRESH_SECS, PanBanApp, now_ms};
 
-/// A closed market still needs a heartbeat: it is how the loop notices the open.
-/// One request every two minutes instead of twenty-one thousand a night.
-const CLOSED_REFRESH_SECS: u64 = 120;
-/// After-hours fixed-price trading moves volume, not price.
-const AFTER_HOURS_REFRESH_SECS: u64 = 10;
+/// Wake this long after a session edge, so a print published at the edge is
+/// actually in the response. The closing price is set at 15:00; a tick at
+/// 15:00:00 would still see 14:59.
+const SETTLE_MS: u64 = 3_000;
+/// The longest an idle loop sleeps. It sends no request on these wake-ups; the
+/// cap only stops a clock change or a resumed machine from parking the loop
+/// outside the next session.
+const IDLE_WAKE_MS: u64 = 600_000;
 /// Even a failing provider is retried this often, so recovery is quick.
 const MAX_BACKOFF_SECS: u64 = 300;
 
-/// How long to wait before the next poll.
+/// How long between polls while a trading window is open.
 ///
-/// The loop exists to show a price that moves. When nothing can move - before
-/// the open, over lunch, after the close, on a weekend - a slow heartbeat is
-/// enough, and it is what keeps a 3 s setting from becoming 21,000 requests
-/// overnight against a public endpoint.
-///
-/// Repeated failures back off instead of hammering a provider that is already
-/// unhappy; the cap keeps recovery to a few minutes.
-pub fn poll_interval(
-    chosen: Duration,
-    hidden: bool,
-    session: SessionState,
-    failures: u32,
-) -> Duration {
-    let mut interval = if hidden {
+/// A hidden window has nothing to repaint, so it keeps a floor; repeated
+/// failures back off instead of hammering a provider that is already unhappy.
+/// Outside a trading window this is not used at all - the loop sleeps to the
+/// next session edge and sends nothing.
+pub fn poll_interval(chosen: Duration, hidden: bool, failures: u32) -> Duration {
+    let interval = if hidden {
         chosen.max(Duration::from_secs(HIDDEN_REFRESH_SECS))
     } else {
         chosen
-    };
-    interval = match session {
-        // Prices move.
-        SessionState::Morning | SessionState::Afternoon => interval,
-        // An auction can print at any moment.
-        SessionState::CallAuction | SessionState::ClosingAuction => interval,
-        // Volume moves, the price does not.
-        SessionState::AfterHoursTrading => {
-            interval.max(Duration::from_secs(AFTER_HOURS_REFRESH_SECS))
-        }
-        // Nothing moves.
-        SessionState::Weekend
-        | SessionState::PreOpen
-        | SessionState::Lunch
-        | SessionState::AfterHours => interval.max(Duration::from_secs(CLOSED_REFRESH_SECS)),
     };
     let factor = match failures {
         0..=1 => 1,
@@ -123,29 +103,46 @@ impl PanBanApp {
     pub(crate) fn start_quote_loop(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut detail_tick = 0u32;
+            // The session of the previous tick. A change means the market has
+            // just opened or closed, which is worth one refresh on its own:
+            // the closing price is published at the edge, not before it.
+            let mut last_session: Option<clock::SessionState> = None;
             loop {
-                let Some((provider, symbols, interval, trading)) = this
+                let Some((provider, symbols, wait, should_poll, trading)) = this
                     .update(cx, |this, _| {
-                        let session = clock::session_state(now_ms());
+                        let now = now_ms();
+                        let session = clock::session_state(now);
+                        let trading = clock::in_trading_window(now);
+                        let edge_in = (clock::next_window_edge(now) - now).max(0) as u64;
+                        let wait = if trading {
+                            let cadence = poll_interval(
+                                this.refresh_interval(),
+                                this.shell.is_hidden(),
+                                this.health.consecutive_failures,
+                            );
+                            // Never sleep past the edge: the last tick of the
+                            // window has to land just after it.
+                            (cadence.as_millis() as u64).min(edge_in + SETTLE_MS)
+                        } else {
+                            // Nothing to fetch between windows; sleep to the
+                            // next edge and send nothing in between.
+                            (edge_in + SETTLE_MS).min(IDLE_WAKE_MS)
+                        };
+                        let should_poll = trading || last_session != Some(session);
+                        last_session = Some(session);
                         (
                             this.provider.clone(),
                             this.symbols(),
-                            poll_interval(
-                                this.refresh_interval(),
-                                this.shell.is_hidden(),
-                                session,
-                                this.health.consecutive_failures,
-                            ),
-                            session.is_open(),
+                            Duration::from_millis(wait),
+                            should_poll,
+                            trading,
                         )
                     })
                     .ok()
                 else {
                     break;
                 };
-                cx.background_executor().timer(interval).await;
-                detail_tick += 1;
-                if !symbols.is_empty() {
+                if should_poll && !symbols.is_empty() {
                     let result = provider.quotes(&symbols).await;
                     let alive = this
                         .update(cx, |this, cx| this.apply_quote_result(result, cx))
@@ -153,6 +150,9 @@ impl PanBanApp {
                     if !alive {
                         break;
                     }
+                }
+                if trading {
+                    detail_tick += 1;
                 }
                 let refreshed = this
                     .update(cx, |this, cx| {
@@ -169,6 +169,7 @@ impl PanBanApp {
                 if !refreshed {
                     break;
                 }
+                cx.background_executor().timer(wait).await;
             }
         })
         .detach();
@@ -209,7 +210,6 @@ impl PanBanApp {
 #[cfg(test)]
 mod tests {
     use super::poll_interval;
-    use panban_core::clock::SessionState;
     use std::time::Duration;
 
     fn secs(interval: Duration) -> u64 {
@@ -217,107 +217,31 @@ mod tests {
     }
 
     #[test]
-    fn a_live_market_polls_at_the_chosen_cadence() {
-        for session in [
-            SessionState::Morning,
-            SessionState::Afternoon,
-            SessionState::CallAuction,
-            SessionState::ClosingAuction,
-        ] {
+    fn a_visible_window_uses_the_chosen_cadence() {
+        for chosen in [3u64, 5, 10, 30] {
             assert_eq!(
-                secs(poll_interval(Duration::from_secs(3), false, session, 0)),
-                3,
-                "{session:?} must keep the chosen cadence"
+                secs(poll_interval(Duration::from_secs(chosen), false, 0)),
+                chosen
             );
         }
-    }
-
-    #[test]
-    fn nothing_moves_outside_the_session() {
-        for session in [
-            SessionState::PreOpen,
-            SessionState::Lunch,
-            SessionState::AfterHours,
-            SessionState::Weekend,
-        ] {
-            assert_eq!(
-                secs(poll_interval(Duration::from_secs(3), false, session, 0)),
-                120,
-                "{session:?} must fall back to the heartbeat"
-            );
-        }
-    }
-
-    #[test]
-    fn after_hours_keeps_a_short_interval() {
-        assert_eq!(
-            secs(poll_interval(
-                Duration::from_secs(3),
-                false,
-                SessionState::AfterHoursTrading,
-                0
-            )),
-            10
-        );
-        // A slow setting is not sped up by it.
-        assert_eq!(
-            secs(poll_interval(
-                Duration::from_secs(30),
-                false,
-                SessionState::AfterHoursTrading,
-                0
-            )),
-            30
-        );
     }
 
     #[test]
     fn a_hidden_window_keeps_its_floor() {
-        assert_eq!(
-            secs(poll_interval(
-                Duration::from_secs(3),
-                true,
-                SessionState::Morning,
-                0
-            )),
-            15
-        );
+        assert_eq!(secs(poll_interval(Duration::from_secs(3), true, 0)), 15);
         // Already slower than the floor.
-        assert_eq!(
-            secs(poll_interval(
-                Duration::from_secs(30),
-                true,
-                SessionState::Morning,
-                0
-            )),
-            30
-        );
+        assert_eq!(secs(poll_interval(Duration::from_secs(30), true, 0)), 30);
     }
 
     #[test]
     fn repeated_failures_back_off_and_recover() {
         let chosen = Duration::from_secs(3);
-        assert_eq!(
-            secs(poll_interval(chosen, false, SessionState::Morning, 1)),
-            3
-        );
-        assert_eq!(
-            secs(poll_interval(chosen, false, SessionState::Morning, 2)),
-            9
-        );
-        assert_eq!(
-            secs(poll_interval(chosen, false, SessionState::Morning, 5)),
-            30
-        );
+        assert_eq!(secs(poll_interval(chosen, false, 1)), 3);
+        assert_eq!(secs(poll_interval(chosen, false, 2)), 9);
+        assert_eq!(secs(poll_interval(chosen, false, 5)), 30);
         // Capped, so a provider that comes back is noticed within minutes.
-        assert_eq!(
-            secs(poll_interval(
-                Duration::from_secs(60),
-                false,
-                SessionState::Weekend,
-                9
-            )),
-            300
-        );
+        assert_eq!(secs(poll_interval(Duration::from_secs(60), false, 9)), 300);
+        // Backing off does not outlast the cap.
+        assert_eq!(secs(poll_interval(Duration::from_secs(30), false, 9)), 300);
     }
 }
