@@ -14,7 +14,7 @@ use panban_watchlist::Board;
 
 use crate::theme;
 
-const WIDTH: f32 = 380.0;
+const WIDTH: f32 = 320.0;
 const HEIGHT: f32 = 360.0;
 /// The strip that drags the window and holds its close button.
 const TITLE_INSET: f32 = 26.0;
@@ -146,7 +146,9 @@ impl SearchWindow {
             .px(px(theme::space::S))
             .py(px(5.0))
             .rounded(px(6.0))
-            .when(selected, |this| this.bg(rgba(theme::SURFACE_HOVER)))
+            // Selected (keyboard) is tinted with the accent; hover is plain
+            // grey, so the two never look like the same thing.
+            .when(selected, |this| this.bg(rgba(theme::ACCENT_TINT)))
             .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
             // Clicking a stock opens it, exactly like clicking a row in the
             // floating list. Adding and removing live on the + / − control, so
@@ -251,7 +253,9 @@ impl SearchWindow {
             .flex()
             .items_center()
             .px(px(theme::space::S))
-            .rounded(px(7.0))
+            // Same radius and inset as a result row: the field is the first
+            // row of the same column, not a different widget above it.
+            .rounded(px(6.0))
             .bg(rgba(theme::SURFACE))
             .border_1()
             .border_color(rgba(theme::HAIRLINE))
@@ -309,7 +313,13 @@ impl Render for SearchWindow {
                         })),
                     ),
             )
-            .child(div().flex_shrink_0().px(px(theme::space::L)).child(field))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(theme::space::S))
+                    .pb(px(theme::space::S))
+                    .child(field),
+            )
             .child(
                 div()
                     .id("search-results")
@@ -317,13 +327,13 @@ impl Render for SearchWindow {
                     .min_h(px(0.0))
                     .overflow_y_scroll()
                     .px(px(theme::space::S))
-                    .py(px(theme::space::S))
+                    .pb(px(theme::space::S))
                     .child(results),
             )
             .child(
                 div()
                     .flex_shrink_0()
-                    .px(px(theme::space::L))
+                    .px(px(theme::space::M))
                     .py(px(theme::space::S))
                     .text_size(px(theme::type_size::CAPTION))
                     .text_color(rgba(theme::TEXT_FAINT))

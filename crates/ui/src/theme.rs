@@ -30,6 +30,9 @@ pub const TEXT: u32 = 0xEDEFF3FF;
 pub const TEXT_MUTED: u32 = 0x8C93A0FF;
 pub const TEXT_FAINT: u32 = 0x656C78FF;
 pub const ACCENT: u32 = 0x6F87F5FF;
+/// Accent at 18%: the background of a selected row, quiet enough to sit under
+/// text and strong enough to differ from a plain hover.
+pub const ACCENT_TINT: u32 = 0x6F87F52E;
 /// A-share convention: rising is red.
 pub const UP: u32 = 0xF0564AFF;
 /// A-share convention: falling is green.
