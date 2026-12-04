@@ -34,8 +34,6 @@ pub const ACCENT: u32 = 0x6F87F5FF;
 pub const UP: u32 = 0xF0564AFF;
 /// A-share convention: falling is green.
 pub const DOWN: u32 = 0x30C27CFF;
-/// Alerts read better as danger than as a price direction; same colour.
-pub const DANGER: u32 = UP;
 pub const WARN: u32 = 0xE8B15CFF;
 /// Chart grid and crosshair.
 pub const GRID: u32 = 0xFFFFFF10;
