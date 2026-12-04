@@ -118,7 +118,8 @@ impl MainWindow {
                     let x = f32::from(event.position.x);
                     let y = f32::from(event.position.y);
                     this.app.update(cx, |app, cx| {
-                        app.open_row_menu(menu_symbol.clone(), x, y, cx)
+                        cx.stop_propagation();
+                        app.open_stock_menu(menu_symbol.clone(), x, y, cx)
                     });
                 }),
             )

@@ -171,12 +171,14 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
     menu.addItem(&menu_item(mtm, &target, "", TAG_SUMMARY));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     menu.addItem(&menu_item(mtm, &target, "隐藏悬浮窗", TAG_SHOW_HIDE));
+    // Adding a stock is the other thing you do from here, so it sits next to
+    // show/hide rather than below the toggles.
+    menu.addItem(&menu_item(mtm, &target, "添加自选…", TAG_SEARCH));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     menu.addItem(&menu_item(mtm, &target, "始终置顶", TAG_ALWAYS_ON_TOP));
     menu.addItem(&menu_item(mtm, &target, "点击穿透", TAG_PASSTHROUGH));
     menu.addItem(&menu_item(mtm, &target, "锁定位置", TAG_LOCKED));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&menu_item(mtm, &target, "添加股票…", TAG_SEARCH));
     menu.addItem(&menu_item(mtm, &target, "设置…", TAG_SETTINGS));
     menu.addItem(&menu_item(mtm, &target, "检查更新…", TAG_UPDATE));
     menu.addItem(&NSMenuItem::separatorItem(mtm));

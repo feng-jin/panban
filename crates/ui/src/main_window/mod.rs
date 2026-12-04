@@ -277,7 +277,7 @@ impl Render for MainWindow {
         let hotkey_label = self.app.read(cx).hotkey_label.clone();
         let hotkey_error = self.app.read(cx).hotkey_error.clone();
         let search_open = self.app.read(cx).search.open;
-        let row_menu = self.row_menu(layout, cx);
+        let context_menu = self.context_menu(layout, cx);
 
         let mut body = div()
             .relative()
@@ -331,6 +331,18 @@ impl Render for MainWindow {
             .rounded(px(layout.radius))
             .bg(rgba(theme::PANEL))
             .overflow_hidden()
+            // Rows stop right-clicks themselves, so anything that reaches the
+            // panel is either the strip or the space under the last row: the
+            // widget's own menu.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    let x = f32::from(event.position.x);
+                    let y = f32::from(event.position.y);
+                    this.app
+                        .update(cx, |app, cx| app.open_window_menu(x, y, cx));
+                }),
+            )
             .child(self.drag_strip(layout, cx))
             .child(body);
 
@@ -342,7 +354,7 @@ impl Render for MainWindow {
             main_panel.into_any_element()
         };
 
-        let panel = match row_menu {
+        let panel = match context_menu {
             Some(menu) => div()
                 .size_full()
                 .relative()

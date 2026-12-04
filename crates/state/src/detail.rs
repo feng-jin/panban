@@ -76,7 +76,7 @@ impl PanBanApp {
     }
 
     pub fn open_detail(&mut self, symbol: Symbol, cx: &mut Context<Self>) {
-        self.row_menu = None;
+        self.menu = None;
         let changed = self.detail.symbol.as_ref() != Some(&symbol);
         self.detail.symbol = Some(symbol);
         if changed {

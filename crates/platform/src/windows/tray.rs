@@ -95,12 +95,12 @@ unsafe fn show_menu(hwnd: HWND) {
         CMD_TOGGLE_WINDOW,
         false,
     );
+    add("添加自选…", CMD_SEARCH, false);
     add("", CMD_SEPARATOR, false);
     add("始终置顶", CMD_ALWAYS_ON_TOP, state.always_on_top);
     add("点击穿透", CMD_PASSTHROUGH, state.passthrough);
     add("锁定位置", CMD_LOCKED, state.locked);
     add("", CMD_SEPARATOR, false);
-    add("添加股票…", CMD_SEARCH, false);
     add("设置…", CMD_SETTINGS, false);
     add("检查更新…", CMD_UPDATE, false);
     add("", CMD_SEPARATOR, false);

@@ -184,13 +184,30 @@ pub struct SearchState {
     pub generation: u64,
 }
 
-/// Right-click menu on a watchlist row.
+/// Which context menu is open, and where.
+///
+/// Two menus, two owners: a row's menu only ever talks about that stock and the
+/// list, a window menu only ever talks about the widget. Mixing them is what
+/// makes a five-item menu in a 129-point window feel crowded.
 #[derive(Debug, Clone)]
-pub struct RowMenu {
-    pub symbol: Symbol,
-    /// Position inside the window, in logical pixels.
-    pub x: f32,
-    pub y: f32,
+pub enum ContextMenu {
+    /// Right-clicked a row.
+    Stock {
+        symbol: Symbol,
+        /// Position inside the window, in logical pixels.
+        x: f32,
+        y: f32,
+    },
+    /// Right-clicked the drag strip or the space under the rows.
+    Window { x: f32, y: f32 },
+}
+
+impl ContextMenu {
+    pub fn position(&self) -> (f32, f32) {
+        match self {
+            Self::Stock { x, y, .. } | Self::Window { x, y } => (*x, *y),
+        }
+    }
 }
 
 pub struct PanBanApp {
@@ -210,7 +227,7 @@ pub struct PanBanApp {
     pub update: UpdateStatus,
     pub search: SearchState,
     pub detail: DetailState,
-    pub row_menu: Option<RowMenu>,
+    pub menu: Option<ContextMenu>,
     /// True while a watchlist row drag is in flight. Escape must cancel the
     /// drag instead of hiding the window: hiding during GPUI's drag session
     /// leaves the preview and hit-testing stuck.
@@ -335,11 +352,11 @@ impl PanBanApp {
                     app.hide_main_window();
                     return true;
                 }
-                let (search_open, menu_open) = (app.search.open, app.row_menu.is_some());
+                let (search_open, menu_open) = (app.search.open, app.menu.is_some());
                 if search_open {
                     app.close_search(cx);
                 } else if menu_open {
-                    app.close_row_menu(cx);
+                    app.close_menu(cx);
                 } else {
                     app.hide_main_window();
                 }
@@ -371,7 +388,7 @@ impl PanBanApp {
                 .unwrap_or(1.0),
             search: SearchState::default(),
             detail: DetailState::default(),
-            row_menu: None,
+            menu: None,
             drag_active: false,
             drag_cancel: 0,
             shell: Shell::default(),

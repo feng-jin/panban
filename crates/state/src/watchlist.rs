@@ -11,7 +11,7 @@ use panban_core::SearchHit;
 use panban_watchlist::{Symbol, WatchItem};
 use tracing::{debug, warn};
 
-use crate::{DetailState, PanBanApp, RowMenu, now_ms};
+use crate::{ContextMenu, DetailState, PanBanApp, now_ms};
 
 impl PanBanApp {
     pub(crate) fn persist_watchlist(&mut self) {
@@ -111,7 +111,7 @@ impl PanBanApp {
         }
         if self.watchlist.reorder(from, to as usize) {
             self.persist_watchlist();
-            self.row_menu = None;
+            self.menu = None;
             cx.notify();
         }
     }
@@ -140,7 +140,7 @@ impl PanBanApp {
         if self.watchlist.reorder(from, to) {
             debug!(symbol = %symbol, from, to, "reordered watchlist");
             self.persist_watchlist();
-            self.row_menu = None;
+            self.menu = None;
             cx.notify();
             true
         } else {
@@ -154,7 +154,7 @@ impl PanBanApp {
         }
         self.quotes.remove(symbol);
         self.persist_watchlist();
-        self.row_menu = None;
+        self.menu = None;
         if self.detail.symbol.as_ref() == Some(symbol) {
             self.detail = DetailState::default();
         }
@@ -170,13 +170,21 @@ impl PanBanApp {
         cx.notify();
     }
 
-    pub fn open_row_menu(&mut self, symbol: Symbol, x: f32, y: f32, cx: &mut Context<Self>) {
-        self.row_menu = Some(RowMenu { symbol, x, y });
+    /// Right-clicked a row: the actions in this menu are about that stock.
+    pub fn open_stock_menu(&mut self, symbol: Symbol, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.menu = Some(ContextMenu::Stock { symbol, x, y });
         cx.notify();
     }
 
-    pub fn close_row_menu(&mut self, cx: &mut Context<Self>) {
-        if self.row_menu.take().is_some() {
+    /// Right-clicked the strip or the empty space under the rows: the actions
+    /// in this menu are about the widget.
+    pub fn open_window_menu(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.menu = Some(ContextMenu::Window { x, y });
+        cx.notify();
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
             cx.notify();
         }
     }
@@ -185,7 +193,7 @@ impl PanBanApp {
         self.search.open = true;
         self.search.hits.clear();
         self.search.error = None;
-        self.row_menu = None;
+        self.menu = None;
         cx.notify();
     }
 
