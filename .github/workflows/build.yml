@@ -91,7 +91,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/bundle-macos.sh
       - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: PanBan-macos
           path: dist/PanBan-macos.zip
@@ -117,7 +117,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/panban.exe dist/PanBan.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: PanBan-windows
           path: dist/PanBan.exe
