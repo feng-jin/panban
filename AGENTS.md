@@ -17,6 +17,11 @@
   transport. All SQLite, HTTP and update work lives in `state`; a view that
   needs a window-level action (rebuild the floating window, open settings) asks
   for it with `UiRequest` and lets the view perform it.
+- Prefer GPUI Kit's semantic controls over clickable `div`s: its menus, tabs,
+  button groups and command palette own focus, keyboard navigation, dismissal
+  and virtualization. Reserve custom elements for domain behavior such as the
+  watchlist drag interaction and financial charts. Keep `render` declarative;
+  apply native window changes from lifecycle observers or explicit requests.
 - `state` may apply OS-level window attributes (always-on-top, opacity,
   click-through) through the `NativeWindow` its `shell` module owns. The
   adopted window is one value there (native handle + GPUI handle + id), so the
@@ -43,6 +48,10 @@
   this with a periodic timer or frame polling.
 - No silent error swallowing: log with `tracing` and surface user-visible state
   in the UI. Never log credentials or full response bodies.
+- A failed storage read is not empty data: make that session read-only rather
+  than seeding or overwriting older data. Window saved checkpoints advance only
+  after SQLite succeeds; user changes use preview-versus-commit writes so slider
+  movement does not write a transaction per pointer event.
 - Every platform capability must be demonstrated on real hardware before it is
   called supported. Both targets have been validated on real hardware (Windows
   on 2026-12-04). The Windows in-app installer is still unimplemented, so the
@@ -54,7 +63,7 @@ Run these before calling a change done; CI runs the same set.
 
 ```bash
 cargo check --workspace --all-targets                 # fast feedback
-cargo test --workspace                                # 149 tests, ~10s
+cargo test --workspace                                # 162 tests, ~10s
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ./scripts/arch-guard.sh                               # layering rules, ~1s

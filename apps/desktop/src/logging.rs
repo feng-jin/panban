@@ -21,12 +21,16 @@ const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 /// keeping more only costs the user disk.
 const ROTATED_LOG_NAME: &str = "panban.1.log";
 
-/// Default filter: everything at info, PanBan's own crates at debug.
+/// Default filter: dependencies at info, with PanBan debug logging enabled only
+/// for development builds. `RUST_LOG` can override either default.
 ///
 /// The bare crate names (`info,`) matter: without a default directive,
 /// `EnvFilter` disables targets that match no directive, which would hide
 /// warnings from dependencies such as reqwest or gpui.
+#[cfg(debug_assertions)]
 const DEFAULT_FILTER: &str = "info,panban=debug";
+#[cfg(not(debug_assertions))]
+const DEFAULT_FILTER: &str = "info";
 
 #[derive(Clone)]
 struct Tee(Arc<Mutex<RotatingFile>>);

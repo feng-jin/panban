@@ -7,7 +7,7 @@
 use gpui_kit::prelude::*;
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_watchlist::Symbol;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{PanBanApp, now_ms};
 
@@ -109,23 +109,41 @@ impl PanBanApp {
     /// immediately; the network refresh still runs afterwards.
     fn cached_intraday(&self, symbol: &Symbol) -> Option<IntradayData> {
         let store = self.store.as_ref()?;
-        store.load_intraday(symbol, 60_000, now_ms()).ok().flatten()
+        match store.load_intraday(symbol, 60_000, now_ms()) {
+            Ok(data) => data,
+            Err(error) => {
+                warn!(%error, %symbol, "failed to load cached intraday data");
+                None
+            }
+        }
     }
 
     fn cached_kline(&self, symbol: &Symbol) -> Option<KlineData> {
         let store = self.store.as_ref()?;
-        store
-            .load_kline(symbol, self.detail.adjustment, 6 * 3600 * 1000, now_ms())
-            .ok()
-            .flatten()
+        match store.load_kline(symbol, self.detail.adjustment, 6 * 3600 * 1000, now_ms()) {
+            Ok(data) => data,
+            Err(error) => {
+                warn!(%error, %symbol, "failed to load cached kline data");
+                None
+            }
+        }
     }
 
     fn cache_intraday(&mut self, data: &IntradayData) {
+        let now = now_ms();
+        if self
+            .last_intraday_cache
+            .as_ref()
+            .is_some_and(|(symbol, at)| symbol == &data.symbol && now.saturating_sub(*at) < 30_000)
+        {
+            return;
+        }
         let Some(store) = &mut self.store else {
             return;
         };
-        if let Err(error) = store.save_intraday(data, now_ms()) {
-            warn!(%error, "failed to cache intraday data");
+        match store.save_intraday(data, now) {
+            Ok(()) => self.last_intraday_cache = Some((data.symbol.clone(), now)),
+            Err(error) => warn!(%error, "failed to cache intraday data"),
         }
     }
 
@@ -173,7 +191,14 @@ impl PanBanApp {
                         this.cache_intraday(&data);
                         LoadState::Ready(data)
                     }
-                    Err(error) => LoadState::Failed(error.to_string()),
+                    Err(error) => {
+                        if let Some(data) = this.detail.intraday.ready().cloned() {
+                            debug!(%error, "intraday refresh failed; keeping existing data");
+                            LoadState::Ready(data)
+                        } else {
+                            LoadState::Failed(error.to_string())
+                        }
+                    }
                 };
                 if let Some(kline) = kline {
                     this.detail.kline = match kline {
@@ -182,7 +207,14 @@ impl PanBanApp {
                             this.cache_kline(&data);
                             LoadState::Ready(data)
                         }
-                        Err(error) => LoadState::Failed(error.to_string()),
+                        Err(error) => {
+                            if let Some(data) = this.detail.kline.ready().cloned() {
+                                debug!(%error, "kline refresh failed; keeping existing data");
+                                LoadState::Ready(data)
+                            } else {
+                                LoadState::Failed(error.to_string())
+                            }
+                        }
                     };
                 }
                 cx.notify();
@@ -221,7 +253,10 @@ impl PanBanApp {
     }
 
     pub(crate) fn refresh_intraday_if_open(&mut self, cx: &mut Context<Self>) {
-        if self.detail.tab != DetailTab::Intraday || self.detail.symbol.is_none() {
+        if self.shell.detail().is_none()
+            || self.detail.tab != DetailTab::Intraday
+            || self.detail.symbol.is_none()
+        {
             return;
         }
         if self.detail.intraday.is_loading() {
@@ -238,11 +273,16 @@ impl PanBanApp {
                 if this.detail.generation != generation || this.detail.tab != DetailTab::Intraday {
                     return;
                 }
-                if let Ok(data) = result {
-                    let data = data.sanitize();
-                    this.cache_intraday(&data);
-                    this.detail.intraday = LoadState::Ready(data);
-                    cx.notify();
+                match result {
+                    Ok(data) => {
+                        let data = data.sanitize();
+                        this.cache_intraday(&data);
+                        this.detail.intraday = LoadState::Ready(data);
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        debug!(%error, "background intraday refresh failed");
+                    }
                 }
             });
         })

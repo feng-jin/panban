@@ -177,21 +177,10 @@ impl Default for AppSettings {
 pub struct SearchState {
     pub query: String,
     pub hits: Vec<SearchHit>,
-    /// Row highlighted by the arrow keys, added by Enter.
-    pub selected: usize,
     pub loading: bool,
     pub error: Option<String>,
     /// Drops out-of-order responses.
     pub generation: u64,
-}
-
-/// The row menu: one destructive action, so it fits in this window.
-#[derive(Debug, Clone)]
-pub struct RowMenu {
-    pub symbol: Symbol,
-    /// Position inside the window, in logical pixels.
-    pub x: f32,
-    pub y: f32,
 }
 
 pub struct PanBanApp {
@@ -210,7 +199,6 @@ pub struct PanBanApp {
     pub detail_opacity: f32,
     pub update: UpdateStatus,
     pub search: SearchState,
-    pub row_menu: Option<RowMenu>,
     pub detail: DetailState,
     /// True while a watchlist row drag is in flight. Escape must cancel the
     /// drag instead of hiding the window: hiding during GPUI's drag session
@@ -221,6 +209,9 @@ pub struct PanBanApp {
     /// The adopted windows, the remembered frame and the requests the view has
     /// to perform. One value, so a native handle cannot outlive its GPUI window.
     shell: Shell,
+    /// Last local-storage failure. Kept visible because later successful writes
+    /// cannot prove that earlier user changes were not lost.
+    pub storage_error: Option<String>,
     pub hotkey_label: String,
     pub hotkey_error: Option<String>,
     /// Last launch-at-login failure, surfaced in settings.
@@ -230,9 +221,14 @@ pub struct PanBanApp {
     pub stored_main_window: Option<StoredWindow>,
     pub stored_detail_window: Option<StoredWindow>,
     store: Option<Store>,
+    storage_write_blocked: bool,
+    profile_initialized: bool,
+    window_save_task: Option<Task<()>>,
+    last_intraday_cache: Option<(Symbol, i64)>,
     _hotkey: Option<HotkeyHandle>,
     _tray: Option<TrayHandle>,
     _window_closed: Subscription,
+    _on_quit: Subscription,
     _escape: Subscription,
 }
 
@@ -259,12 +255,18 @@ impl PanBanApp {
         store: Option<Store>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut storage_error = store
+            .is_none()
+            .then(|| "本地数据库不可用，本次运行不会保存自选股与设置".to_string());
+        let mut storage_write_blocked = false;
         let stored_settings = store
             .as_ref()
             .and_then(|store| match store.load_settings() {
                 Ok(settings) => Some(settings),
                 Err(error) => {
                     warn!(%error, "failed to load settings");
+                    storage_error = Some(format!("读取本地设置失败：{error}"));
+                    storage_write_blocked = true;
                     None
                 }
             });
@@ -308,6 +310,10 @@ impl PanBanApp {
         let weak = cx.weak_entity();
         let window_closed = cx.on_window_closed(move |cx, window_id| {
             let _ = weak.update(cx, |app, _| app.window_closed(window_id));
+        });
+        let on_quit = cx.on_app_quit(|app, _| {
+            app.persist_window_if_changed();
+            async move {}
         });
 
         // A window-wide interceptor, not an element key listener: Escape must
@@ -367,7 +373,6 @@ impl PanBanApp {
                 .map(|stored| stored.detail_opacity)
                 .unwrap_or(1.0),
             search: SearchState::default(),
-            row_menu: None,
             detail: DetailState::default(),
             drag_active: false,
             drag_cancel: 0,
@@ -380,12 +385,32 @@ impl PanBanApp {
             stored_main_window: None,
             stored_detail_window: None,
             store,
+            storage_write_blocked,
+            profile_initialized: stored_settings
+                .as_ref()
+                .is_some_and(|stored| stored.profile_initialized),
+            window_save_task: None,
+            last_intraday_cache: None,
+            storage_error,
             _hotkey: None,
             _tray: None,
             _window_closed: window_closed,
+            _on_quit: on_quit,
             _escape: escape,
         };
-        app.restore_persisted_state();
+        let restored = app.restore_persisted_state();
+        if restored && app.storage_error.is_none() && !app.profile_initialized {
+            let watchlist_ready = if app.watchlist.is_empty() && app.stored_main_window.is_none() {
+                app.seed_demo_watchlist();
+                app.persist_watchlist()
+            } else {
+                true
+            };
+            if watchlist_ready {
+                app.profile_initialized = true;
+                app.persist_settings();
+            }
+        }
         // The login item on disk is the truth, so a registration removed by
         // hand cannot leave the switch lying.
         let registered = panban_platform::autostart::is_enabled();
@@ -402,12 +427,6 @@ impl PanBanApp {
         {
             app.settings.passthrough = false;
             app.persist_settings();
-        }
-        if app.watchlist.is_empty() && app.stored_main_window.is_none() {
-            // A brand-new profile: seed a short list so the first launch is not
-            // an empty box. Deleting them all is persisted and not re-seeded.
-            app.seed_demo_watchlist();
-            app.persist_watchlist();
         }
         // The chart pane is always visible, so start on the first stock.
         if app.detail.symbol.is_none()
@@ -459,11 +478,27 @@ impl PanBanApp {
         self.shell.remember_detail_frame(frame);
     }
 
+    fn schedule_window_save(&mut self, cx: &mut Context<Self>) {
+        self.window_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(750))
+                .await;
+            let _ = this.update(cx, |app, _| app.persist_window_if_changed());
+        }));
+    }
+
+    pub fn record_detail_frame(&mut self, frame: Frame, cx: &mut Context<Self>) {
+        self.remember_detail_frame(frame);
+        self.schedule_window_save(cx);
+    }
+
     /// Saves the detail window geometry now, on close.
     pub fn persist_detail_frame(&mut self, frame: Frame) {
         self.remember_detail_frame(frame);
-        if let Some(frame) = self.shell.take_unsaved_detail_frame() {
-            self.save_window("detail", frame);
+        if let Some(frame) = self.shell.unsaved_detail_frame()
+            && self.save_window("detail", frame)
+        {
+            self.shell.mark_detail_frame_saved(frame);
         }
     }
 

@@ -14,12 +14,26 @@ use tracing::{debug, warn};
 use crate::{DetailState, PanBanApp, UiRequest, now_ms};
 
 impl PanBanApp {
-    pub(crate) fn persist_watchlist(&mut self) {
+    pub(crate) fn persist_watchlist(&mut self) -> bool {
+        if self.storage_write_blocked {
+            self.storage_error.get_or_insert_with(|| {
+                "本地数据读取失败，本次运行已停止写入以避免覆盖旧数据".to_string()
+            });
+            return false;
+        }
         let Some(store) = &mut self.store else {
-            return;
+            self.storage_error.get_or_insert_with(|| {
+                "本地数据库不可用，本次运行不会保存自选股与设置".to_string()
+            });
+            return false;
         };
-        if let Err(error) = store.save_watchlist(self.watchlist.items()) {
-            warn!(%error, "failed to persist the watchlist");
+        match store.save_watchlist(self.watchlist.items()) {
+            Ok(()) => true,
+            Err(error) => {
+                warn!(%error, "failed to persist the watchlist");
+                self.storage_error = Some(format!("保存本地自选股失败：{error}"));
+                false
+            }
         }
     }
 
@@ -167,34 +181,9 @@ impl PanBanApp {
         cx.notify();
     }
 
-    pub fn open_row_menu(&mut self, symbol: Symbol, x: f32, y: f32, cx: &mut Context<Self>) {
-        self.row_menu = Some(crate::RowMenu { symbol, x, y });
-        cx.notify();
-    }
-
-    pub fn close_row_menu(&mut self, cx: &mut Context<Self>) {
-        if self.row_menu.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    /// Moves the palette's highlight, wrapping at both ends.
-    pub fn select_search(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.search.hits.len();
-        if len == 0 {
-            return;
-        }
-        let current = self.search.selected.min(len - 1) as isize;
-        let next = (current + delta).rem_euclid(len as isize) as usize;
-        if next != self.search.selected {
-            self.search.selected = next;
-            cx.notify();
-        }
-    }
-
-    /// Adds or removes the highlighted hit - what Enter and the +/- control do.
-    pub fn toggle_selected_search(&mut self, cx: &mut Context<Self>) {
-        let Some(hit) = self.search.hits.get(self.search.selected).cloned() else {
+    /// Adds or removes a hit confirmed by the palette or its +/- control.
+    pub fn toggle_search_hit(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.search.hits.get(index).cloned() else {
             return;
         };
         if self.watchlist.contains(&hit.symbol) {
@@ -220,7 +209,6 @@ impl PanBanApp {
         let generation = self.search.generation;
         if query.trim().is_empty() {
             self.search.hits.clear();
-            self.search.selected = 0;
             self.search.loading = false;
             self.search.error = None;
             cx.notify();
@@ -230,7 +218,6 @@ impl PanBanApp {
         // a click add a stock the user is no longer looking at while the
         // debounce is still running.
         self.search.hits.clear();
-        self.search.selected = 0;
         self.search.error = None;
         self.search.loading = true;
         let provider = self.provider.clone();
@@ -254,7 +241,6 @@ impl PanBanApp {
                 match result {
                     Ok(hits) => {
                         this.search.hits = hits;
-                        this.search.selected = 0;
                         this.search.error = None;
                     }
                     Err(error) => {

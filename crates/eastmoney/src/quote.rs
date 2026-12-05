@@ -77,7 +77,7 @@ async fn fetch_many(
             match fetch_single(client, &symbol).await {
                 Ok(quote) => collected.push(quote),
                 Err(error) => {
-                    tracing::debug!(%symbol, %error, "single quote unavailable");
+                    tracing::trace!(%symbol, %error, "single quote unavailable");
                     failures.push(error);
                 }
             }
@@ -88,7 +88,7 @@ async fn fetch_many(
         return Err(failures.into_iter().next().unwrap_or(EastmoneyError::Empty));
     }
     if !failures.is_empty() {
-        tracing::warn!(
+        tracing::debug!(
             failed = failures.len(),
             total = symbols.len(),
             "some symbols returned no quote"

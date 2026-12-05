@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{DetailState, Frame, PanBanApp, ProviderFactory};
 use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, point, px, size};
-use panban_core::{DataSource, MarketData};
+use panban_core::{DataSource, MarketData, SearchHit};
 use panban_storage::{Store, StoredSettings};
 use panban_watchlist::{Symbol, WatchItem};
 
@@ -35,6 +35,14 @@ fn a_new_profile_seeds_a_demo_watchlist() {
     let mut cx = TestAppContext::single();
     let app = headless(&mut cx, Some(memory_store()));
     assert_eq!(app.update(&mut cx, |app, _| app.symbols().len()), 4);
+    assert!(app.update(&mut cx, |app, _| {
+        app.store
+            .as_ref()
+            .expect("store")
+            .load_settings()
+            .expect("settings")
+            .profile_initialized
+    }));
 }
 
 #[test]
@@ -184,7 +192,7 @@ fn the_detail_window_remembers_where_it_was_left() {
         })
     );
 
-    // Closing writes it immediately instead of waiting for a quote tick.
+    // Closing writes it immediately instead of waiting for the debounce task.
     app.update(&mut cx, |app, _| app.persist_detail_frame(moved));
 }
 #[test]
@@ -207,4 +215,60 @@ fn a_stock_that_was_just_added_is_the_selected_one() {
         app.symbols().into_iter().any(|symbol| symbol == hit.symbol)
     });
     assert!(found);
+}
+
+#[test]
+fn confirming_a_search_hit_toggles_that_exact_symbol() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, None);
+    let first = SearchHit {
+        symbol: Symbol::new("000001", panban_watchlist::Market::Shenzhen),
+        name: "平安银行".to_string(),
+        board: None,
+    };
+    let second = SearchHit {
+        symbol: Symbol::new("600519", panban_watchlist::Market::Shanghai),
+        name: "贵州茅台".to_string(),
+        board: None,
+    };
+    app.update(&mut cx, |app, cx| {
+        for symbol in app.symbols() {
+            app.remove_symbol(&symbol, cx);
+        }
+        app.search.hits = vec![first, second.clone()]
+    });
+
+    app.update(&mut cx, |app, cx| app.toggle_search_hit(1, cx));
+    assert_eq!(
+        app.update(&mut cx, |app, _| app.symbols()),
+        vec![second.symbol]
+    );
+
+    app.update(&mut cx, |app, cx| app.toggle_search_hit(1, cx));
+    assert!(app.update(&mut cx, |app, _| app.symbols()).is_empty());
+
+    app.update(&mut cx, |app, cx| app.toggle_search_hit(99, cx));
+    assert!(app.update(&mut cx, |app, _| app.symbols()).is_empty());
+}
+
+#[test]
+fn an_intentionally_empty_profile_is_not_seeded_again() {
+    let mut store = memory_store();
+    store
+        .save_settings(&StoredSettings {
+            profile_initialized: true,
+            ..StoredSettings::default()
+        })
+        .expect("initialized profile");
+
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, Some(store));
+    assert!(app.update(&mut cx, |app, _| app.symbols()).is_empty());
+}
+
+#[test]
+fn unavailable_storage_is_visible_to_the_settings_view() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, None);
+    assert!(app.update(&mut cx, |app, _| app.storage_error.is_some()));
 }

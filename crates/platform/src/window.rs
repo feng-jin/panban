@@ -69,12 +69,9 @@ impl NativeWindow {
         })
     }
 
-    /// Hides the standard title-bar buttons and makes the chrome transparent so
-    /// the GPUI-drawn shell is the only visible frame.
-    ///
-    /// GPUI already configures a transparent, frameless title bar through
-    /// `TitlebarOptions`; this only removes the AppKit buttons that GPUI keeps
-    /// visible for windows that draw their own controls.
+    /// Hides the standard title-bar buttons so the GPUI-drawn shell is the only
+    /// visible frame. GPUI's window options already configure transparency,
+    /// title visibility and movability.
     pub fn make_frameless(&self) -> Result<(), WindowError> {
         self.inner.make_frameless()
     }

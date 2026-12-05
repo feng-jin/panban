@@ -42,52 +42,54 @@ fn main() {
         }
     };
 
-    gpui_kit::application().run(|cx| {
-        gpui_kit::init(cx);
-        panban_ui::init(cx);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            panban_ui::init(cx);
 
-        // One factory builds either transport; the settings window swaps the
-        // active one at runtime. `PANBAN_MOCK=1` forces the deterministic mock
-        // for UI work (the factory then returns None for every source).
-        let force_mock = std::env::var("PANBAN_MOCK").is_ok_and(|value| value != "0");
-        let factory: panban_state::ProviderFactory = Arc::new(move |source: DataSource| {
-            if force_mock {
-                return None;
+            // One factory builds either transport; the settings window swaps the
+            // active one at runtime. `PANBAN_MOCK=1` forces the deterministic mock
+            // for UI work (the factory then returns None for every source).
+            let force_mock = std::env::var("PANBAN_MOCK").is_ok_and(|value| value != "0");
+            let factory: panban_state::ProviderFactory = Arc::new(move |source: DataSource| {
+                if force_mock {
+                    return None;
+                }
+                match source {
+                    DataSource::Eastmoney => match EastmoneyClient::new() {
+                        Ok(client) => Some(Arc::new(client) as Arc<dyn MarketData>),
+                        Err(error) => {
+                            error!(%error, "东方财富客户端初始化失败");
+                            None
+                        }
+                    },
+                    DataSource::Sina => match SinaClient::new() {
+                        Ok(client) => Some(Arc::new(client) as Arc<dyn MarketData>),
+                        Err(error) => {
+                            error!(%error, "新浪财经客户端初始化失败");
+                            None
+                        }
+                    },
+                }
+            });
+            let store = match Store::open_default() {
+                Ok(store) => Some(store),
+                Err(error) => {
+                    error!(%error, "本地数据库不可用，本次运行不会保存自选与设置");
+                    None
+                }
+            };
+            info!("building application state");
+            let app = cx.new(|cx| panban_state::PanBanApp::new(factory, store, cx));
+            info!("opening the main window");
+            match panban_ui::main_window::open(app, None, true, cx) {
+                Ok(()) => info!("main window opened"),
+                Err(error) => error!(%error, "failed to open the main window"),
             }
-            match source {
-                DataSource::Eastmoney => match EastmoneyClient::new() {
-                    Ok(client) => Some(Arc::new(client) as Arc<dyn MarketData>),
-                    Err(error) => {
-                        error!(%error, "东方财富客户端初始化失败");
-                        None
-                    }
-                },
-                DataSource::Sina => match SinaClient::new() {
-                    Ok(client) => Some(Arc::new(client) as Arc<dyn MarketData>),
-                    Err(error) => {
-                        error!(%error, "新浪财经客户端初始化失败");
-                        None
-                    }
-                },
-            }
+            // After the window exists: GPUI sets the activation policy during
+            // start-up, which resets the Dock tile.
+            panban_platform::app_icon::install();
+            cx.activate(true);
         });
-        let store = match Store::open_default() {
-            Ok(store) => Some(store),
-            Err(error) => {
-                error!(%error, "本地数据库不可用，本次运行不会保存自选与设置");
-                None
-            }
-        };
-        info!("building application state");
-        let app = cx.new(|cx| panban_state::PanBanApp::new(factory, store, cx));
-        info!("opening the main window");
-        match panban_ui::main_window::open(app, None, true, cx) {
-            Ok(()) => info!("main window opened"),
-            Err(error) => error!(%error, "failed to open the main window"),
-        }
-        // After the window exists: GPUI sets the activation policy during
-        // start-up, which resets the Dock tile.
-        panban_platform::app_icon::install();
-        cx.activate(true);
-    });
 }

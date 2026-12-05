@@ -1,9 +1,8 @@
 //! Settings, persistence and the tray snapshot: everything the user can change
 //! and everything that has to survive a restart.
 //!
-//! The settings window calls the setters; each one applies the change to the
-//! live window, writes SQLite and republishes the tray snapshot, so no caller
-//! has to remember that sequence.
+//! The settings window calls the setters; they keep live state, native window
+//! attributes, SQLite and the tray snapshot in sync where each applies.
 
 use gpui_kit::prelude::*;
 use panban_platform::tray::{MenuState, set_menu_state};
@@ -14,32 +13,58 @@ use tracing::warn;
 use crate::{PanBanApp, UiRequest};
 
 impl PanBanApp {
-    /// Loads the watchlist and the main window frame from SQLite. Settings are
-    /// read before construction because they decide which provider to build.
-    pub(crate) fn restore_persisted_state(&mut self) {
+    /// Loads persistent state and reports whether first-run initialization may
+    /// safely write defaults. A failed read must never be treated as empty data.
+    pub(crate) fn restore_persisted_state(&mut self) -> bool {
         let Some(store) = &self.store else {
-            return;
+            return false;
         };
+        let mut complete = true;
         match store.load_watchlist() {
             Ok(items) if !items.is_empty() => {
                 self.watchlist = Watchlist::new(items);
             }
             Ok(_) => {}
-            Err(error) => warn!(%error, "failed to load the watchlist"),
+            Err(error) => {
+                warn!(%error, "failed to load the watchlist");
+                self.storage_error = Some(format!("读取本地自选股失败：{error}"));
+                self.storage_write_blocked = true;
+                complete = false;
+            }
         }
         match store.load_window("main") {
             Ok(window) => self.stored_main_window = window,
-            Err(error) => warn!(%error, "failed to load window state"),
+            Err(error) => {
+                warn!(%error, "failed to load window state");
+                self.storage_error = Some(format!("读取窗口位置失败：{error}"));
+                self.storage_write_blocked = true;
+                complete = false;
+            }
         }
         match store.load_window("detail") {
             Ok(window) => self.stored_detail_window = window,
-            Err(error) => warn!(%error, "failed to load detail window state"),
+            Err(error) => {
+                warn!(%error, "failed to load detail window state");
+                self.storage_error = Some(format!("读取详情窗口位置失败：{error}"));
+                self.storage_write_blocked = true;
+                complete = false;
+            }
         }
+        complete
     }
 
-    pub fn persist_settings(&mut self) {
+    pub fn persist_settings(&mut self) -> bool {
+        if self.storage_write_blocked {
+            self.storage_error.get_or_insert_with(|| {
+                "本地数据读取失败，本次运行已停止写入以避免覆盖旧数据".to_string()
+            });
+            return false;
+        }
         let Some(store) = &mut self.store else {
-            return;
+            self.storage_error.get_or_insert_with(|| {
+                "本地数据库不可用，本次运行不会保存自选股与设置".to_string()
+            });
+            return false;
         };
         let settings = StoredSettings {
             always_on_top: self.settings.always_on_top,
@@ -53,10 +78,16 @@ impl PanBanApp {
             compact_width: self.settings.compact_width,
             standard_width: self.settings.standard_width,
             launch_at_login: self.settings.launch_at_login,
+            profile_initialized: self.profile_initialized,
             data_source: self.data_source.id().to_string(),
         };
-        if let Err(error) = store.save_settings(&settings) {
-            warn!(%error, "failed to persist settings");
+        match store.save_settings(&settings) {
+            Ok(()) => true,
+            Err(error) => {
+                warn!(%error, "failed to persist settings");
+                self.storage_error = Some(format!("保存本地设置失败：{error}"));
+                false
+            }
         }
     }
 
@@ -75,9 +106,8 @@ impl PanBanApp {
         });
     }
 
-    /// Applies always-on-top and opacity to the floating window. Called after
-    /// any settings change.
-    pub fn apply_settings(&self) {
+    /// Applies changed native window attributes. Called after relevant settings change.
+    pub fn apply_settings(&mut self) {
         self.shell.apply(&self.settings);
     }
 
@@ -99,7 +129,6 @@ impl PanBanApp {
         cx.notify();
     }
 
-    /// Runs the update check on a background thread and reports back here.
     /// Legible opacity range, so a view never needs the storage crate for it.
     pub fn opacity_bounds() -> (f32, f32) {
         (MIN_OPACITY, MAX_OPACITY)
@@ -109,6 +138,9 @@ impl PanBanApp {
     /// not touch SQLite, which would otherwise be one transaction per pointer
     /// move.
     pub fn preview_detail_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        if !opacity.is_finite() {
+            return;
+        }
         self.detail_opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
         cx.notify();
     }
@@ -119,6 +151,9 @@ impl PanBanApp {
     }
 
     pub fn preview_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        if !opacity.is_finite() {
+            return;
+        }
         self.settings.opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
         self.apply_settings();
         cx.notify();
@@ -131,8 +166,8 @@ impl PanBanApp {
 
     /// Switches between the compact and standard floating-window profiles.
     ///
-    /// GPUI cannot resize a window's layout profile in place, so the view
-    /// rebuilds the window; the state only records the request.
+    /// `Window::resize` cannot also preserve the right-edge anchor because this
+    /// GPUI version has no public origin setter, so the view rebuilds the window.
     pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
         if self.settings.compact == compact {
             return;

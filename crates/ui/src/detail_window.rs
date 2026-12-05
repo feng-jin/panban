@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use panban_chart::{PriceRange, Viewport};
+use panban_chart::{MA_PERIODS, PriceRange, Viewport, moving_averages};
 use panban_platform::{NativeWindow, WindowController};
 use panban_watchlist::Board;
 
@@ -21,7 +22,7 @@ const WIDTH: f32 = 320.0;
 const HEIGHT: f32 = 282.0;
 const MIN_WIDTH: f32 = 280.0;
 const MIN_HEIGHT: f32 = 220.0;
-const DEFAULT_KLINE_BARS: usize = 120;
+const DEFAULT_KLINE_BARS: usize = 60;
 
 pub struct DetailWindow {
     app: Entity<PanBanApp>,
@@ -71,9 +72,9 @@ impl DetailWindow {
                 tracing::warn!(%error, "failed to set detail window topmost");
             }
         }
-        // Escape closes this window, like the settings panel and the palette.
-        // The floating window is the exception: there it hides, because the
-        // tray and the hotkey are how you get it back.
+        // Escape closes this window and Settings. The search palette's Command
+        // owns its clear-then-close behavior; the floating window hides instead
+        // so the tray and global hotkey can bring it back.
         let detail_id = window.window_handle().window_id();
         let escape = cx.intercept_keystrokes(move |event, window, _cx| {
             if event.keystroke.key != "escape" {
@@ -90,13 +91,18 @@ impl DetailWindow {
         let bounds_app = app.clone();
         let observe_bounds = cx.observe_window_bounds(window, move |_this, window, cx| {
             let frame = Frame::from_bounds(window.bounds());
-            bounds_app.update(cx, |app, _| app.remember_detail_frame(frame));
+            bounds_app.update(cx, |app, cx| app.record_detail_frame(frame, cx));
         });
         let observe = cx.observe(&app, |this, app, cx| {
+            let (opacity, topmost) = {
+                let app = app.read(cx);
+                (app.detail_opacity, app.settings.always_on_top)
+            };
+            this.apply_native_settings(opacity, topmost);
             let symbol = app.read(cx).detail.symbol.clone();
             if symbol != this.symbol_seen {
                 this.symbol_seen = symbol;
-                // A new stock starts at the full session / latest 120 bars.
+                // A new stock starts at the full session / default daily-K window.
                 this.intraday_view = Viewport::full(charts::SESSION_SLOTS);
                 this.kline_view = Viewport::full(0);
                 this.hover = None;
@@ -119,6 +125,23 @@ impl DetailWindow {
             _observe: observe,
             _observe_bounds: observe_bounds,
             _escape: escape,
+        }
+    }
+
+    fn apply_native_settings(&mut self, opacity: f32, topmost: bool) {
+        if let Some(native) = &self.native {
+            if (opacity - self.applied_opacity).abs() > 0.001 {
+                if let Err(error) = native.set_opacity(opacity) {
+                    tracing::warn!(%error, "failed to set detail window opacity");
+                }
+                self.applied_opacity = opacity;
+            }
+            if topmost != self.applied_topmost {
+                if let Err(error) = native.set_always_on_top(topmost) {
+                    tracing::warn!(%error, "failed to set detail window topmost");
+                }
+                self.applied_topmost = topmost;
+            }
         }
     }
 
@@ -230,50 +253,18 @@ impl DetailWindow {
                     .child(theme::mono(price_text, theme::type_size::HERO, color))
                     .child(theme::mono(change_text, theme::type_size::SMALL, color)),
             )
-            .child(
-                theme::glyph_button("detail-close", "×").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        let frame = Frame::from_bounds(window.bounds());
-                        this.app
-                            .update(cx, |app, _| app.persist_detail_frame(frame));
-                        window.remove_window();
-                    },
-                )),
-            )
+            .child(theme::close_button("detail-close").on_click(cx.listener(
+                |this, _, window, cx| {
+                    let frame = Frame::from_bounds(window.bounds());
+                    this.app
+                        .update(cx, |app, _| app.persist_detail_frame(frame));
+                    window.remove_window();
+                },
+            )))
             .into_any_element()
     }
 
     fn tabs(&self, tab: DetailTab, cx: &mut Context<Self>) -> AnyElement {
-        let tab_button = |id: &'static str,
-                          label: &'static str,
-                          selected: bool,
-                          tab: DetailTab,
-                          cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .px(px(theme::space::L))
-                .py(px(theme::space::XS))
-                .rounded(px(6.0))
-                .text_size(px(theme::type_size::LABEL))
-                .cursor(CursorStyle::PointingHand)
-                .text_color(rgba(if selected {
-                    theme::TEXT
-                } else {
-                    theme::TEXT_MUTED
-                }))
-                .bg(rgba(if selected {
-                    theme::SURFACE_HOVER
-                } else {
-                    0x00000000
-                }))
-                .hover(|style| style.text_color(rgba(theme::TEXT)))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.app
-                        .update(cx, |app, cx| app.select_detail_tab(tab, cx));
-                }))
-        };
-
         let (volume_text, adjustment) = {
             let app = self.app.read(cx);
             // Day-to-date volume, matching the list; a single bar's volume was
@@ -299,24 +290,23 @@ impl DetailWindow {
             .items_center()
             .justify_between()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme::space::XXS))
-                    .child(tab_button(
-                        "tab-intraday",
-                        "分时",
-                        tab == DetailTab::Intraday,
-                        DetailTab::Intraday,
-                        cx,
-                    ))
-                    .child(tab_button(
-                        "tab-kline",
-                        "日K",
-                        tab == DetailTab::Kline,
-                        DetailTab::Kline,
-                        cx,
-                    )),
+                TabBar::new("detail-tabs")
+                    .pill()
+                    .xsmall()
+                    .selected_index(match tab {
+                        DetailTab::Intraday => 0,
+                        DetailTab::Kline => 1,
+                    })
+                    .on_click(cx.listener(|this, index, _, cx| {
+                        let tab = match *index {
+                            0 => DetailTab::Intraday,
+                            _ => DetailTab::Kline,
+                        };
+                        this.app
+                            .update(cx, |app, cx| app.select_detail_tab(tab, cx));
+                    }))
+                    .child(Tab::new().label("分时"))
+                    .child(Tab::new().label("日K")),
             )
             .child(
                 div()
@@ -334,6 +324,95 @@ impl DetailWindow {
                             .child(adjustment.unwrap_or_default()),
                     ),
             )
+            .into_any_element()
+    }
+
+    fn kline_selection(&self, bar_count: usize) -> usize {
+        self.hover
+            .and_then(|hover| {
+                charts::kline_index_at(
+                    self.chart_bounds.get(),
+                    self.kline_view.len(),
+                    self.kline_view.start,
+                    hover.x,
+                )
+            })
+            .unwrap_or_else(|| {
+                if self.kline_view.is_empty() {
+                    bar_count.saturating_sub(1)
+                } else {
+                    self.kline_view.end.saturating_sub(1)
+                }
+            })
+            .min(bar_count.saturating_sub(1))
+    }
+
+    fn chart_legend(&self, cx: &mut Context<Self>) -> AnyElement {
+        let app = self.app.read(cx);
+        let value =
+            |value: Option<f64>| value.map(format::price).unwrap_or_else(|| "--".to_string());
+        let items: Vec<Div> = match app.detail.tab {
+            DetailTab::Intraday => {
+                let data = app.detail.intraday.ready();
+                let last = data.and_then(|data| data.last());
+                vec![
+                    theme::mono(
+                        format!("价格 {}", value(last.map(|point| point.price))),
+                        theme::type_size::CAPTION,
+                        theme::TEXT,
+                    ),
+                    theme::mono(
+                        format!("均价 {}", value(last.map(|point| point.avg_price))),
+                        theme::type_size::CAPTION,
+                        theme::AVG_LINE,
+                    ),
+                    theme::mono(
+                        format!(
+                            "昨收 {}",
+                            value(data.map(|data| data.pre_close).filter(|price| *price > 0.0))
+                        ),
+                        theme::type_size::CAPTION,
+                        theme::TEXT_MUTED,
+                    ),
+                ]
+            }
+            DetailTab::Kline => {
+                let selected = self
+                    .kline_selection(app.detail.kline.ready().map_or(0, |data| data.bars.len()));
+                let averages = app
+                    .detail
+                    .kline
+                    .ready()
+                    .map(|data| moving_averages(&data.bars));
+                MA_PERIODS
+                    .iter()
+                    .zip(theme::MA_COLORS)
+                    .enumerate()
+                    .map(|(series, (period, color))| {
+                        let average = averages
+                            .as_ref()
+                            .and_then(|values| values[series].get(selected))
+                            .copied()
+                            .flatten();
+                        theme::mono(
+                            format!("MA{period} {}", value(average)),
+                            theme::type_size::CAPTION,
+                            color,
+                        )
+                    })
+                    .collect()
+            }
+        };
+
+        div()
+            .h(px(18.0))
+            .mx(px(10.0))
+            .px(px(theme::space::XS))
+            .flex()
+            .items_center()
+            .gap(px(theme::space::XS))
+            .overflow_hidden()
+            .children(items.into_iter().map(|item| item.flex_shrink_0()))
             .into_any_element()
     }
 
@@ -377,31 +456,41 @@ impl DetailWindow {
             .into_any_element()
     }
 
-    fn price_axis(&self, price: PriceRange) -> impl IntoElement {
-        let labels: Vec<String> = (0..5)
+    fn price_axis(&self, price: PriceRange, reference: Option<f64>) -> impl IntoElement {
+        let labels: Vec<(String, u32)> = (0..5)
             .map(|index| {
                 let ratio = 1.0 - index as f64 / 4.0;
                 let value = price.min + price.span() * ratio;
-                format!("{value:.2}")
+                let color = reference.map_or(theme::TEXT_FAINT, |reference| {
+                    if (value - reference).abs() < 1e-8 {
+                        theme::TEXT_MUTED
+                    } else if value > reference {
+                        theme::UP
+                    } else {
+                        theme::DOWN
+                    }
+                });
+                (format!("{value:.2}"), color)
             })
             .collect();
         div()
             .absolute()
             .top(px(0.0))
             .right(px(0.0))
-            .bottom(px(charts::TIME_AXIS_HEIGHT))
+            .bottom(relative(charts::VOLUME_FRACTION))
             .w(px(charts::AXIS_WIDTH))
             .flex()
             .flex_col()
             .justify_between()
             .items_end()
             .pr(px(theme::space::S))
-            .py(px(theme::space::XXS))
-            .children(
-                labels
-                    .into_iter()
-                    .map(|label| theme::mono(label, theme::type_size::CAPTION, theme::TEXT_FAINT)),
-            )
+            .pt(px(theme::space::XXS))
+            .pb(px(charts::TIME_AXIS_HEIGHT
+                + charts::VOLUME_GAP
+                + theme::space::XXS))
+            .children(labels.into_iter().map(|(label, color)| {
+                theme::mono(label, theme::type_size::CAPTION, color).whitespace_nowrap()
+            }))
     }
 
     fn time_axis(&self, labels: Vec<String>) -> impl IntoElement {
@@ -431,6 +520,10 @@ impl DetailWindow {
             )
         };
 
+        let axis_reference = match tab {
+            DetailTab::Intraday => intraday.as_ref().map(|data| data.pre_close),
+            DetailTab::Kline => None,
+        };
         let (price, body): (PriceRange, AnyElement) = match tab {
             DetailTab::Intraday => {
                 let state_error = self
@@ -509,7 +602,20 @@ impl DetailWindow {
                         }
                         self.kline_view.clamp(total);
                         let visible: Range<usize> = self.kline_view.start..self.kline_view.end;
-                        let price = PriceRange::from_bars(&data.bars[visible.clone()]).padded(0.06);
+                        let averages = moving_averages(&data.bars);
+                        let mut range = PriceRange::from_bars(&data.bars[visible.clone()]);
+                        for values in averages {
+                            for average in values
+                                .into_iter()
+                                .skip(visible.start)
+                                .take(visible.len())
+                                .flatten()
+                            {
+                                range.min = range.min.min(average);
+                                range.max = range.max.max(average);
+                            }
+                        }
+                        let price = range.padded(0.06);
                         let chart = charts::kline_chart(
                             data.clone(),
                             visible,
@@ -537,7 +643,7 @@ impl DetailWindow {
         };
 
         let time_labels = self.time_labels(cx);
-        let axis = self.price_axis(price);
+        let axis = self.price_axis(price, axis_reference);
         let time_axis = self.time_axis(time_labels);
 
         div()
@@ -773,7 +879,7 @@ impl DetailWindow {
                     vec![
                         row("时间", time, theme::TEXT_MUTED),
                         row("价", price(last), pct_color(change)),
-                        row("均", price(avg), theme::ACCENT),
+                        row("均", price(avg), theme::AVG_LINE),
                         row("涨跌", format::percent(change), pct_color(change)),
                     ],
                     vec![
@@ -785,18 +891,7 @@ impl DetailWindow {
             }
             DetailTab::Kline => {
                 let data = app.detail.kline.ready();
-                let index = data.map(|data| {
-                    hover
-                        .and_then(|hover| {
-                            charts::kline_index_at(
-                                bounds,
-                                self.kline_view.len(),
-                                self.kline_view.start,
-                                hover.x,
-                            )
-                        })
-                        .unwrap_or_else(|| data.bars.len().saturating_sub(1))
-                });
+                let index = data.map(|data| self.kline_selection(data.bars.len()));
                 let bar = data
                     .zip(index)
                     .and_then(|(data, index)| data.bars.get(index));
@@ -849,14 +944,14 @@ impl DetailWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(theme::space::XL))
+                    .gap(px(theme::space::M))
                     .children(first),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(theme::space::XL))
+                    .gap(px(theme::space::M))
                     .children(second),
             )
             .into_any_element()
@@ -865,27 +960,10 @@ impl DetailWindow {
 
 impl Render for DetailWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (wanted_opacity, wanted_topmost) = {
-            let app = self.app.read(cx);
-            (app.detail_opacity, app.settings.always_on_top)
-        };
-        if let Some(native) = &self.native {
-            if (wanted_opacity - self.applied_opacity).abs() > 0.001 {
-                if let Err(error) = native.set_opacity(wanted_opacity) {
-                    tracing::warn!(%error, "failed to set detail window opacity");
-                }
-                self.applied_opacity = wanted_opacity;
-            }
-            if wanted_topmost != self.applied_topmost {
-                if let Err(error) = native.set_always_on_top(wanted_topmost) {
-                    tracing::warn!(%error, "failed to set detail window topmost");
-                }
-                self.applied_topmost = wanted_topmost;
-            }
-        }
         let tab = self.app.read(cx).detail.tab;
         let header = self.header(cx);
         let tabs = self.tabs(tab, cx);
+        let legend = self.chart_legend(cx);
         let chart = self.chart(cx);
         let footer = self.footer(cx);
 
@@ -898,6 +976,7 @@ impl Render for DetailWindow {
             .overflow_hidden()
             .child(header)
             .child(tabs)
+            .child(legend)
             .child(chart)
             .child(footer)
     }

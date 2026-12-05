@@ -2,7 +2,7 @@
 
 > Reader: anyone changing code under `crates/`.
 > Read it before: adding a crate, a capability, or a module boundary.
-> Last verified: 2026-12-04.
+> Last verified: 2026-12-05.
 
 A map of the crates, the invariants that hold them together, and where each one
 is enforced.
@@ -13,7 +13,7 @@ is enforced.
 apps/desktop          entry: logging, single instance, provider factory, run()
   |
 panban-ui            GPUI views. No storage, no transport, no updater.
-  |                  3 windows + one shared shell (window_shell.rs) + drag policy
+  |                  4 windows + Kit standard controls + custom charts/drag policy
 panban-state          the only mutable state, split by domain:
   |                    quotes    poll loop, feed health, data-source switch
   |                    watchlist rows, ordering, selection, search
@@ -47,10 +47,29 @@ panban-sina      --+--> panban-http   one throttled, retrying client
 | The state cannot open a window | `Shell` has no `open`; window-level actions are `UiRequest`s the view performs |
 | A slow refresh cannot erase good quotes | `QuoteBook::apply` merges and keeps rows a refresh did not return |
 | Stale async responses are dropped | a `generation` counter per search and per detail load |
+| Window geometry survives close and quit | a 750ms coalescing task plus close/quit flushes; saved checkpoints advance only after SQLite succeeds |
+| First-run defaults cannot overwrite unreadable data | any persistent-read failure makes the session read-only; seeding also requires persisted `profile_initialized` to be false |
+| Persistence failures are visible | `PanBanApp::storage_error` is rendered in the settings window |
 
 `scripts/arch-guard.sh` checks the structural rows; it runs in CI and reads
 *direct* dependencies only, because that is the edge that decides whether a
 lower layer can be called at all.
+
+## UI capability ownership
+
+| Module | GPUI Kit owns | PanBan owns |
+| ------ | ------------- | ----------- |
+| `main_window/list.rs` | Context-menu positioning, focus, keyboard and dismissal | Quote rows, reorder drag/drop and FLIP animation |
+| `detail_window.rs` | Tab focus, navigation and selection | Financial Canvas, crosshair, zoom and pan |
+| `settings_window.rs` | Buttons, single-choice groups, switches and sliders | Controlled settings mutations and persistence requests |
+| `search_window.rs` | Query input, remote-result selection, confirmation and virtual scrolling | Remote search, stale-response rejection and watchlist changes |
+| `window_shell.rs` | Application/window activation and title-bar options | The narrow native chrome adapter |
+
+The search palette uses `Command.filterable(false)`: `CommandState` owns
+transient interaction state, while `PanBanApp` remains the only owner of search
+results. Whole-window level, alpha, click-through, non-destructive hide and the
+blurred native backdrop stay in `platform`; presenting a window and all window
+geometry use GPUI's public API.
 
 ## Adding something
 

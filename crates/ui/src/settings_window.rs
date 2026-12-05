@@ -7,10 +7,10 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::Sizable;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Selectable as _, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::DataSource;
@@ -166,7 +166,7 @@ impl SettingsWindow {
                     ),
             )
             .child(
-                theme::glyph_button("settings-close", "×")
+                theme::close_button("settings-close")
                     .on_click(|_, window, _| window.remove_window()),
             )
     }
@@ -206,44 +206,31 @@ impl SettingsWindow {
             .child(Slider::new(state).w_full())
     }
 
-    /// A row of choice pills.
-    ///
-    /// Every small enumerated setting uses the same shape - source, cadence and
-    /// display style differ only in their values - so the look, the hit area
-    /// and the selected state are defined once.
+    /// A single-choice group. Each Button keeps its own callback so pointer and
+    /// keyboard activation perform the same controlled settings update.
     fn chips<T: Copy + 'static>(
         &self,
+        id: &'static str,
         choices: Vec<(T, &'static str, String, bool)>,
         pick: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> ButtonGroup {
         let pick = Rc::new(pick);
-        choices
+        let buttons = choices
             .into_iter()
             .map(|(value, id, label, selected)| {
                 let pick = pick.clone();
-                div()
-                    .id(id)
-                    .px(px(theme::space::M))
-                    .py(px(theme::space::XS))
-                    .rounded(px(6.0))
-                    .text_size(px(theme::type_size::SMALL))
-                    .cursor(CursorStyle::PointingHand)
-                    .bg(rgba(if selected {
-                        theme::ACCENT
-                    } else {
-                        theme::SURFACE_HOVER
-                    }))
-                    .text_color(rgba(if selected {
-                        theme::TEXT
-                    } else {
-                        theme::TEXT_MUTED
-                    }))
-                    .child(label)
+                Button::new(id)
+                    .label(label)
+                    .selected(selected)
                     .on_click(cx.listener(move |this, _, _, cx| pick(this, value, cx)))
-                    .into_any_element()
             })
-            .collect()
+            .collect::<Vec<_>>();
+        ButtonGroup::new(id)
+            .ghost()
+            .small()
+            .compact()
+            .children(buttons)
     }
 }
 
@@ -254,6 +241,7 @@ impl Render for SettingsWindow {
         let hotkey = app.hotkey_label.clone();
         let hotkey_error = app.hotkey_error.clone();
         let autostart_error = app.autostart_error.clone();
+        let storage_error = app.storage_error.clone();
         let data_source = app.data_source;
         let source_error = app.source_error.clone();
         let mock_mode = app.is_mock();
@@ -297,6 +285,7 @@ impl Render for SettingsWindow {
         };
 
         let source_chips = self.chips(
+            "source-options",
             DataSource::ALL
                 .into_iter()
                 .map(|source| {
@@ -316,6 +305,7 @@ impl Render for SettingsWindow {
         );
 
         let refresh_chips = self.chips(
+            "refresh-options",
             REFRESH_CHOICES
                 .into_iter()
                 .map(|secs| {
@@ -337,6 +327,7 @@ impl Render for SettingsWindow {
         );
 
         let style_chips = self.chips(
+            "style-options",
             DisplayStyle::ALL
                 .into_iter()
                 .map(|style| {
@@ -371,6 +362,19 @@ impl Render for SettingsWindow {
                     .track_scroll(&self.scroll)
                     .px(px(theme::space::XXL))
                     .pb(px(theme::space::L))
+                    .when_some(storage_error, |this, error| {
+                        this.child(
+                            div()
+                                .mb(px(theme::space::S))
+                                .px(px(theme::space::M))
+                                .py(px(theme::space::M))
+                                .rounded(px(6.0))
+                                .bg(rgba(theme::WARN_TINT))
+                                .text_size(px(theme::type_size::CAPTION))
+                                .text_color(rgba(theme::WARN))
+                                .child(format!("本地存储异常：{error}；部分更改可能未保存")),
+                        )
+                    })
                     .child(Self::section("窗口"))
                     .child(theme::setting_row(
                         "始终置顶",
@@ -437,7 +441,7 @@ impl Render for SettingsWindow {
                                             .flex()
                                             .items_center()
                                             .gap(px(theme::space::XS))
-                                            .children(style_chips),
+                                            .child(style_chips),
                                     ),
                             )
                             .child(
@@ -487,7 +491,7 @@ impl Render for SettingsWindow {
                                     .flex()
                                     .items_center()
                                     .gap(px(theme::space::XS))
-                                    .children(refresh_chips),
+                                    .child(refresh_chips),
                             ),
                     )
                     .child(Self::section("行情"))
@@ -508,7 +512,7 @@ impl Render for SettingsWindow {
                                             .flex()
                                             .items_center()
                                             .gap(px(theme::space::XS))
-                                            .children(source_chips),
+                                            .child(source_chips),
                                     ),
                             )
                             .child(

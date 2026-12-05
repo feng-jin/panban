@@ -1,11 +1,12 @@
 //! The add-a-stock palette.
 //!
-//! Modelled on a trading app's search box: one field, a list of hits that
-//! carries each stock's live price, arrow keys to move, a +/- control on every
-//! row to put the stock in the watchlist or take it out again. Everything that
-//! needs a field happens here, so the floating list stays click-and-drag.
+//! GPUI Kit owns the query field, keyboard navigation and virtualized results.
+//! PanBanApp owns the remote search and the watchlist; custom rows only add the
+//! stock-specific presentation and the open-detail / add-remove actions.
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::command::{Command, CommandItem, CommandState};
+use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::SearchHit;
@@ -16,81 +17,19 @@ use crate::theme;
 
 const WIDTH: f32 = 320.0;
 const HEIGHT: f32 = 360.0;
-/// The header every dialog in this app draws: same height as the settings
-/// window's, so switching between them does not move the close button.
 const HEADER_HEIGHT: f32 = 40.0;
 
 pub struct SearchWindow {
     app: Entity<PanBanApp>,
-    input: Entity<InputState>,
+    command: Entity<CommandState>,
     _observe: Subscription,
-    _input: Subscription,
-    _keys: Subscription,
 }
 
 impl SearchWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Same frameless chrome as the detail and settings windows: the system
-        // traffic lights would otherwise be the one thing on screen that does
-        // not match, and they duplicate the × below.
         let _native = crate::window_shell::adopt(window, theme::RADIUS_PANEL, "search");
-
-        let input = cx.new(|cx| {
-            // Short enough to survive the 320-point window: the examples were
-            // being cut in half, and a truncated hint is worse than a small one.
-            InputState::new(window, cx).placeholder("代码、名称或拼音")
-        });
-
+        let command = cx.new(|cx| CommandState::new(window, cx));
         let observe = cx.observe(&app, |_this, _, cx| cx.notify());
-
-        // Typing drives the search; the keys below are handled by the window
-        // interceptor so Enter always acts on the highlighted row.
-        let subscription = cx.subscribe(&input, |this, state, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                let query = state.read(cx).value().to_string();
-                this.app.update(cx, |app, cx| app.search(query, cx));
-            }
-        });
-
-        let weak = cx.weak_entity();
-        let self_id = window.window_handle().window_id();
-        let keys = cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle().window_id() != self_id {
-                return;
-            }
-            let Some(entity) = weak.upgrade() else {
-                return;
-            };
-            match event.keystroke.key.as_str() {
-                "escape" => {
-                    entity.update(cx, |this, cx| {
-                        let app = this.app.clone();
-                        app.update(cx, |app, _| app.set_search_window(None));
-                        window.remove_window();
-                    });
-                }
-                "up" => {
-                    entity.update(cx, |this, cx| {
-                        let app = this.app.clone();
-                        app.update(cx, |app, cx| app.select_search(-1, cx));
-                    });
-                }
-                "down" => {
-                    entity.update(cx, |this, cx| {
-                        let app = this.app.clone();
-                        app.update(cx, |app, cx| app.select_search(1, cx));
-                    });
-                }
-                "enter" => {
-                    entity.update(cx, |this, cx| {
-                        let app = this.app.clone();
-                        app.update(cx, |app, cx| app.toggle_selected_search(cx));
-                    });
-                }
-                _ => return,
-            }
-            cx.stop_propagation();
-        });
 
         let app_for_close = app.clone();
         window.on_window_should_close(cx, move |_window, cx| {
@@ -98,203 +37,181 @@ impl SearchWindow {
             true
         });
 
-        let handle = input.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
-
+        let focus = command.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
         Self {
             app,
-            input,
+            command,
             _observe: observe,
-            _input: subscription,
-            _keys: keys,
         }
     }
 
-    fn toggle(&mut self, symbol: panban_watchlist::Symbol, added: bool, cx: &mut Context<Self>) {
-        self.app.update(cx, |app, cx| {
-            if added {
-                app.remove_symbol(&symbol, cx);
-            } else if let Some(hit) = app
-                .search
-                .hits
-                .iter()
-                .find(|hit| hit.symbol == symbol)
-                .cloned()
-            {
-                app.add_symbol(&hit, cx);
-            }
-        });
-    }
+    fn item(app: &Entity<PanBanApp>, hit: SearchHit, added: bool) -> CommandItem {
+        let identity = SharedString::from(format!("{}-{:?}", hit.symbol.code, hit.symbol.market));
+        let name = hit.name.clone();
+        let subtitle = format!(
+            "{} · {}",
+            hit.symbol.code,
+            hit.board.map(Board::label).unwrap_or("A股")
+        );
+        let open_app = app.clone();
+        let open_symbol = hit.symbol.clone();
+        let toggle_app = app.clone();
+        let toggle_hit = hit.clone();
 
-    /// One result row: name over code, the live quote, and the +/- control -
-    /// the shape a trading app uses, because a price is what makes a name
-    /// recognisable and a sign is what makes "already added" visible.
-    fn row(&self, index: usize, hit: &SearchHit, cx: &mut Context<Self>) -> AnyElement {
-        let app = self.app.read(cx);
-        let selected = app.search.selected == index;
-        let added = app.watchlist.contains(&hit.symbol);
-
-        let board = hit.board.map(Board::label).unwrap_or("A股");
-        let subtitle = format!("{} · {}", hit.symbol.code, board);
-
-        let symbol = hit.symbol.clone();
-        let symbol_for_open = symbol.clone();
-        let symbol_for_button = symbol.clone();
-        div()
-            .id(index)
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(theme::space::M))
-            .px(px(theme::space::S))
-            .py(px(5.0))
-            .rounded(px(6.0))
-            // Selected (keyboard) is tinted with the accent; hover is plain
-            // grey, so the two never look like the same thing.
-            .when(selected, |this| this.bg(rgba(theme::ACCENT_TINT)))
-            .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
-            // Clicking a stock opens it, exactly like clicking a row in the
-            // floating list. Adding and removing live on the + / − control, so
-            // looking at a stock never changes the watchlist.
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let symbol = symbol_for_open.clone();
-                this.app.update(cx, |app, cx| app.open_detail(symbol, cx));
-                if let Err(error) = crate::detail_window::show(this.app.clone(), cx) {
-                    tracing::warn!(%error, "failed to open detail window");
-                }
-            }))
-            .child(
+        CommandItem::new()
+            .label(hit.name.clone())
+            .keywords([hit.symbol.code.clone()])
+            .child(move |_, _| {
+                let open_app = open_app.clone();
+                let open_symbol = open_symbol.clone();
+                let toggle_app = toggle_app.clone();
+                let toggle_hit = toggle_hit.clone();
                 div()
+                    .id(SharedString::from(format!("search-open-{identity}")))
                     .flex_1()
                     .min_w(px(0.0))
                     .flex()
-                    .flex_col()
-                    .gap(px(1.0))
+                    .items_center()
+                    .gap(px(theme::space::M))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        open_app.update(cx, |app, cx| app.open_detail(open_symbol.clone(), cx));
+                        if let Err(error) = crate::detail_window::show(open_app.clone(), cx) {
+                            tracing::warn!(%error, "failed to open detail window");
+                        }
+                    })
                     .child(
-                        theme::text(theme::type_size::TITLE)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(hit.name.clone()),
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(px(theme::type_size::TITLE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name.clone()),
+                            )
+                            .child(
+                                theme::caption(theme::type_size::CAPTION)
+                                    .text_color(rgba(theme::TEXT_FAINT))
+                                    .child(subtitle.clone()),
+                            ),
                     )
                     .child(
-                        theme::caption(theme::type_size::CAPTION)
-                            .text_color(rgba(theme::TEXT_FAINT))
-                            .child(subtitle),
-                    ),
-            )
-            .child(
-                div()
-                    .id(2000 + index)
-                    .size(px(20.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .text_size(px(theme::type_size::BODY))
-                    .text_color(rgba(if added {
-                        theme::TEXT_MUTED
-                    } else {
-                        theme::ACCENT
-                    }))
-                    .bg(rgba(theme::SURFACE))
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
-                    .child(if added { "−" } else { "＋" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle(symbol_for_button.clone(), added, cx);
-                    })),
-            )
-            .into_any_element()
+                        Button::new(SharedString::from(format!("search-toggle-{identity}")))
+                            .ghost()
+                            .xsmall()
+                            .compact()
+                            .size(px(22.0))
+                            .icon(if added {
+                                IconName::Minus
+                            } else {
+                                IconName::Plus
+                            })
+                            .text_color(rgba(if added {
+                                theme::TEXT_MUTED
+                            } else {
+                                theme::ACCENT
+                            }))
+                            .tooltip(if added {
+                                "移除自选"
+                            } else {
+                                "添加自选"
+                            })
+                            .accessibility_label(if added {
+                                "移除自选"
+                            } else {
+                                "添加自选"
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                toggle_app.update(cx, |app, cx| {
+                                    if added {
+                                        app.remove_symbol(&toggle_hit.symbol, cx);
+                                    } else {
+                                        app.add_symbol(&toggle_hit, cx);
+                                    }
+                                });
+                            }),
+                    )
+            })
     }
 
-    fn results(&self, cx: &mut Context<Self>) -> AnyElement {
-        let app = self.app.read(cx);
-        let hits = app.search.hits.clone();
-        let loading = app.search.loading;
-        let error = app.search.error.clone();
-        let query = app.search.query.clone();
+    fn palette(&self, cx: &mut Context<Self>) -> Command {
+        let (hits, loading, error, query) = {
+            let app = self.app.read(cx);
+            let hits = app
+                .search
+                .hits
+                .iter()
+                .cloned()
+                .map(|hit| {
+                    let added = app.watchlist.contains(&hit.symbol);
+                    (hit, added)
+                })
+                .collect::<Vec<_>>();
+            (
+                hits,
+                app.search.loading,
+                app.search.error.clone(),
+                app.search.query.clone(),
+            )
+        };
+        let items = if error.is_some() {
+            Vec::new()
+        } else {
+            hits.into_iter()
+                .map(|(hit, added)| Self::item(&self.app, hit, added))
+                .collect::<Vec<_>>()
+        };
 
-        if let Some(error) = error {
-            return div()
-                .p(px(theme::space::XL))
-                .text_size(px(theme::type_size::SMALL))
-                .text_color(rgba(theme::WARN))
-                .child(error)
-                .into_any_element();
-        }
-        if hits.is_empty() {
-            // An empty field needs no message: the placeholder says what to
-            // type and the footer says what the keys do.
-            let message = if loading {
-                Some("搜索中…")
-            } else if query.trim().is_empty() {
-                None
-            } else {
-                Some("没有找到匹配的股票")
-            };
-            return match message {
-                Some(message) => div()
+        let query_app = self.app.clone();
+        let confirm_app = self.app.clone();
+        let cancel_app = self.app.clone();
+        let header_app = self.app.clone();
+        Command::new(&self.command)
+            .filterable(false)
+            .bordered(false)
+            .small()
+            .size_full()
+            .max_h(px(260.0))
+            .placeholder("代码、名称或拼音")
+            .items(items)
+            .on_query(move |query, _, cx| {
+                query_app.update(cx, |app, cx| app.search(query.to_string(), cx));
+            })
+            .on_confirm(move |index, _, cx| {
+                confirm_app.update(cx, |app, cx| app.toggle_search_hit(index.row, cx));
+            })
+            .on_cancel(move |window, cx| {
+                cancel_app.update(cx, |app, _| app.set_search_window(None));
+                window.remove_window();
+            })
+            .empty(move |_, _, _| {
+                let error = error.clone();
+                let query = query.clone();
+                let color = if error.is_some() {
+                    theme::WARN
+                } else {
+                    theme::TEXT_FAINT
+                };
+                let message = match error {
+                    Some(error) => Some(error),
+                    None if loading => Some("搜索中…".to_string()),
+                    None if query.trim().is_empty() => None,
+                    None => Some("没有找到匹配的股票".to_string()),
+                };
+                div()
                     .p(px(theme::space::XL))
                     .text_size(px(theme::type_size::SMALL))
-                    .text_color(rgba(theme::TEXT_FAINT))
-                    .child(message)
-                    .into_any_element(),
-                None => div().into_any_element(),
-            };
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(1.0))
-            .children(
-                hits.iter()
-                    .enumerate()
-                    .map(|(index, hit)| self.row(index, hit, cx))
-                    .collect::<Vec<_>>(),
-            )
-            .into_any_element()
-    }
-
-    fn field(&self) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .px(px(theme::space::S))
-            // Same radius and inset as a result row: the field is the first
-            // row of the same column, not a different widget above it.
-            .rounded(px(6.0))
-            .bg(rgba(theme::SURFACE))
-            .border_1()
-            .border_color(rgba(theme::HAIRLINE))
-            // The input's own chrome is off: this window already has a surface
-            // and a ring, and two of each is what made the palette look foreign.
-            .child(
-                Input::new(&self.input)
-                    .w_full()
-                    .h(px(34.0))
-                    .appearance(false)
-                    .bordered(false)
-                    .focus_bordered(false)
-                    .cleanable(true)
-                    .text_size(px(theme::type_size::HEADER)),
-            )
-            .into_any_element()
-    }
-}
-
-impl Render for SearchWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let field = self.field();
-        let results = self.results(cx);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .rounded(px(theme::RADIUS_PANEL))
-            .bg(rgba(theme::PANEL))
-            .overflow_hidden()
-            .child(
+                    .text_color(rgba(color))
+                    .when_some(message, |this, message| this.child(message))
+            })
+            .header(move |_, _, _| {
+                let app = header_app.clone();
                 div()
                     .h(px(HEADER_HEIGHT))
                     .pl(px(theme::space::XL))
@@ -311,10 +228,9 @@ impl Render for SearchWindow {
                             .flex()
                             .items_center()
                             .window_control_area(WindowControlArea::Drag)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|_, _, window, _| window.start_window_move()),
-                            )
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.start_window_move()
+                            })
                             .child(
                                 theme::text(theme::type_size::TITLE)
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -322,40 +238,32 @@ impl Render for SearchWindow {
                             ),
                     )
                     .child(
-                        theme::glyph_button("search-close", "×").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.app.update(cx, |app, _| app.set_search_window(None));
-                                window.remove_window();
-                            },
-                        )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(px(theme::space::XXL))
-                    .pb(px(theme::space::M))
-                    .child(field),
-            )
-            .child(
-                div()
-                    .id("search-results")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .px(px(theme::space::XXL))
-                    .pb(px(theme::space::S))
-                    .child(results),
-            )
-            .child(
+                        theme::close_button("search-close").on_click(move |_, window, cx| {
+                            app.update(cx, |app, _| app.set_search_window(None));
+                            window.remove_window();
+                        }),
+                    )
+            })
+            .footer(|_, _, _| {
                 div()
                     .flex_shrink_0()
                     .px(px(theme::space::XXL))
                     .py(px(theme::space::M))
                     .text_size(px(theme::type_size::CAPTION))
                     .text_color(rgba(theme::TEXT_FAINT))
-                    .child("↑↓ 选择 · Enter 添加/移除 · 点击查看行情 · Esc 关闭"),
-            )
+                    .child("↑↓ 选择 · Enter 添加/移除 · 点击查看行情 · Esc 清空/关闭")
+            })
+    }
+}
+
+impl Render for SearchWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .rounded(px(theme::RADIUS_PANEL))
+            .bg(rgba(theme::PANEL))
+            .overflow_hidden()
+            .child(self.palette(cx))
     }
 }
 

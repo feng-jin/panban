@@ -2,6 +2,7 @@
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::Direction;
@@ -79,6 +80,8 @@ impl MainWindow {
         let row_id = SharedString::from(format!("watch-row-{}-{:?}", symbol.code, symbol.market));
         let click_symbol = symbol.clone();
         let menu_symbol = symbol.clone();
+        let menu_app = self.app.clone();
+        let menu_width = layout.menu_width * 0.72;
         let drag = WatchDrag {
             symbol: row.symbol.clone(),
             name: row.name.clone(),
@@ -112,17 +115,6 @@ impl MainWindow {
                     tracing::warn!(%error, "failed to open detail window");
                 }
             }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    let x = f32::from(event.position.x);
-                    let y = f32::from(event.position.y);
-                    this.app.update(cx, |app, cx| {
-                        cx.stop_propagation();
-                        app.open_row_menu(menu_symbol.clone(), x, y, cx)
-                    });
-                }),
-            )
             .on_drag(drag, move |drag, _, _, cx| {
                 // Capture the order before anything moves: the drop animation
                 // interpolates every row from here to its new slot.
@@ -173,7 +165,18 @@ impl MainWindow {
                 row.direction,
                 style,
                 row_text,
-            ));
+            ))
+            .context_menu(move |menu, _, _| {
+                let app = menu_app.clone();
+                let symbol = menu_symbol.clone();
+                menu.min_w(px(menu_width)).max_w(px(menu_width)).item(
+                    PopupMenuItem::new("移除自选")
+                        .danger()
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |app, cx| app.remove_symbol(&symbol, cx));
+                        }),
+                )
+            });
 
         let Some(offset) = self.drag.slide.get(&symbol).copied() else {
             return row.into_any_element();
@@ -182,12 +185,16 @@ impl MainWindow {
             "watch-slide-{}-{}",
             self.drag.slide_generation, symbol.code
         )));
-        row.with_animation(
-            animation_id,
-            Animation::new(REORDER_ANIMATION).with_easing(ease_out_quint()),
-            move |row, delta| row.relative().top(px(offset * (1.0 - delta))),
-        )
-        .into_any_element()
+        div()
+            .id(animation_id.clone())
+            .flex_shrink_0()
+            .child(row)
+            .with_animation(
+                animation_id,
+                Animation::new(REORDER_ANIMATION).with_easing(ease_out_quint()),
+                move |row, delta| row.relative().top(px(offset * (1.0 - delta))),
+            )
+            .into_any_element()
     }
     pub(super) fn list(
         &self,

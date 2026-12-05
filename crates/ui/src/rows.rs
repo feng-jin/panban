@@ -1,8 +1,8 @@
-//! Row primitives shared by the watchlist, the drag preview and search results.
+//! Row primitives shared by the watchlist and its drag preview.
 //!
-//! The three surfaces show the same two blocks — a name over its code/board and
+//! The two surfaces show the same two blocks — a name over its code/board and
 //! a price over its change — with different type sizes. Keeping the blocks here
-//! means a tweak to one shows up in all of them instead of drifting.
+//! means a tweak to one shows up in the other instead of drifting.
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -45,18 +45,6 @@ impl RowText {
             name_weight: FontWeight::NORMAL,
             gap: 1.0,
             inner_gap: theme::space::XS,
-        }
-    }
-
-    /// Search results: tighter than the watchlist, no price column.
-    pub fn search(layout: &MainLayout) -> Self {
-        Self {
-            name: layout.list_font,
-            secondary: layout.secondary_font,
-            board: layout.board_font,
-            name_weight: FontWeight::NORMAL,
-            gap: 0.0,
-            inner_gap: (layout.row_pad * 0.5).max(3.0),
         }
     }
 }

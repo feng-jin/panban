@@ -216,9 +216,21 @@ impl PriceRange {
         }
         if !min.is_finite() || !max.is_finite() {
             // An empty window has no prices to bound; keep the axis sane.
-            return Self::new(0.0, 1.0);
+            return if pre_close > 0.0 {
+                Self::new(pre_close * 0.995, pre_close * 1.005)
+            } else {
+                Self::new(0.0, 1.0)
+            };
         }
-        Self::new(min, max)
+        let range = Self::new(min, max);
+        if pre_close > 0.0 {
+            let distance = (pre_close - range.min)
+                .max(range.max - pre_close)
+                .max(pre_close * 0.002);
+            Self::new(pre_close - distance, pre_close + distance)
+        } else {
+            range
+        }
     }
 
     pub fn span(&self) -> f64 {
@@ -235,6 +247,26 @@ impl PriceRange {
         let pad = self.span() * fraction;
         Self::new(self.min - pad, self.max + pad)
     }
+}
+
+pub const MA_PERIODS: [usize; 4] = [5, 10, 20, 60];
+
+/// Simple moving averages of closing prices. Entries before a period's warm-up
+/// are `None`; calculations use the full series so panning cannot reset them.
+pub fn moving_averages(bars: &[Bar]) -> [Vec<Option<f64>>; 4] {
+    MA_PERIODS.map(|period| {
+        let mut sum = 0.0;
+        bars.iter()
+            .enumerate()
+            .map(|(index, bar)| {
+                sum += bar.close;
+                if index >= period {
+                    sum -= bars[index - period].close;
+                }
+                (index + 1 >= period).then(|| sum / period as f64)
+            })
+            .collect()
+    })
 }
 
 /// Largest per-bar volume, used to scale the volume histogram.
@@ -373,7 +405,55 @@ mod tests {
             pre_close: 10.0,
             points: vec![point(1, 10.0, 10.0)],
         });
-        assert!(flat.span() > 1e-6, "flat series must still map to pixels");
+        assert!(flat.span() > 0.0, "flat series must still map to pixels");
+        assert!((flat.fraction(10.0) - 0.5).abs() < 1e-6);
+
+        let one_sided = PriceRange::from_intraday(&IntradayData {
+            symbol: symbol(),
+            pre_close: 10.0,
+            points: vec![point(1, 10.2, 10.1), point(2, 10.4, 10.2)],
+        });
+        assert!((one_sided.fraction(10.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn moving_averages_use_closes_and_keep_their_warm_up_empty() {
+        let bars: Vec<Bar> = (1..=60)
+            .map(|value| {
+                bar(
+                    value,
+                    value as f64,
+                    value as f64,
+                    value as f64,
+                    value as f64,
+                )
+            })
+            .collect();
+        let averages = moving_averages(&bars);
+        assert_eq!(averages[0][3], None);
+        assert_eq!(averages[0][4], Some(3.0));
+        assert_eq!(averages[1][9], Some(5.5));
+        assert_eq!(averages[2][19], Some(10.5));
+        assert_eq!(averages[3][58], None);
+        assert_eq!(averages[3][59], Some(30.5));
+    }
+
+    #[test]
+    fn moving_averages_retain_history_before_a_visible_window() {
+        let bars: Vec<Bar> = (1..=12)
+            .map(|value| {
+                bar(
+                    value,
+                    value as f64,
+                    value as f64,
+                    value as f64,
+                    value as f64,
+                )
+            })
+            .collect();
+        let averages = moving_averages(&bars);
+        assert_eq!(averages[0][9], Some(8.0));
+        assert_eq!(averages[1][9], Some(5.5));
     }
 
     #[test]

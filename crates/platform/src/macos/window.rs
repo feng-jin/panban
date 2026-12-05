@@ -4,10 +4,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2_app_kit::{
     NSFloatingWindowLevel, NSNormalWindowLevel, NSView, NSWindow, NSWindowButton,
-    NSWindowCollectionBehavior, NSWindowTitleVisibility,
+    NSWindowCollectionBehavior,
 };
 use raw_window_handle::RawWindowHandle;
-use tracing::debug;
+use tracing::{debug, trace};
 
 use crate::window::{WindowController, WindowError};
 
@@ -68,12 +68,11 @@ impl NativeWindow {
                 button.setHidden(true);
             }
         }
-        self.window.setTitlebarAppearsTransparent(true);
-        self.window
-            .setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        // GPUI's TitlebarOptions and WindowOptions already own transparency,
+        // title visibility and movability. Only the missing AppKit behavior is
+        // applied here.
         // A desktop companion must not vanish when another app takes focus.
         self.window.setHidesOnDeactivate(false);
-        self.window.setMovable(true);
         Ok(())
     }
 }
@@ -102,9 +101,14 @@ impl WindowController for NativeWindow {
     }
 
     fn set_opacity(&self, opacity: f32) -> Result<(), WindowError> {
+        if !opacity.is_finite() {
+            return Err(WindowError::Native(
+                "opacity must be a finite number".into(),
+            ));
+        }
         let value = f64::from(opacity).clamp(MIN_OPACITY, 1.0);
         self.window.setAlphaValue(value);
-        debug!(value, "applied window opacity");
+        trace!(value, "applied window opacity");
         Ok(())
     }
 

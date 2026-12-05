@@ -24,6 +24,8 @@ pub enum StorageError {
     Sqlite(#[from] rusqlite::Error),
     #[error("缓存数据损坏：{0}")]
     Corrupt(String),
+    #[error("数据库版本 {0} 高于当前应用支持的版本")]
+    UnsupportedVersion(i64),
     #[error("无法确定数据目录：{0}")]
     NoDataDirectory(String),
 }
@@ -37,6 +39,14 @@ pub const MAX_OPACITY: f32 = 1.0;
 /// own minimum and preset on top.
 const MIN_WINDOW_WIDTH: f32 = 100.0;
 const MAX_WINDOW_WIDTH: f32 = 4000.0;
+
+fn finite_clamped(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredSettings {
@@ -59,6 +69,9 @@ pub struct StoredSettings {
     pub standard_width: f32,
     /// Registered to start when the user logs in.
     pub launch_at_login: bool,
+    /// Whether first-run initialization completed. Prevents an intentionally
+    /// empty watchlist from being seeded again after restart.
+    pub profile_initialized: bool,
     /// `eastmoney` or `sina`; unknown values fall back to the default.
     pub data_source: String,
 }
@@ -77,6 +90,7 @@ impl Default for StoredSettings {
             compact_width: 150.0,
             standard_width: 248.0,
             launch_at_login: false,
+            profile_initialized: false,
             data_source: "sina".to_string(),
         }
     }
@@ -156,6 +170,9 @@ impl Store {
         let version: i64 = self
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > CURRENT_SCHEMA_VERSION {
+            return Err(StorageError::UnsupportedVersion(version));
+        }
         if version < 1 {
             let tx = self.conn.transaction()?;
             tx.execute_batch(
@@ -277,11 +294,21 @@ impl Store {
             let (key, value) = row?;
             match key.as_str() {
                 "always_on_top" => settings.always_on_top = value == "true",
-                "opacity" => settings.opacity = value.parse().unwrap_or(settings.opacity),
+                "opacity" => {
+                    if let Ok(opacity) = value.parse::<f32>() {
+                        settings.opacity =
+                            finite_clamped(opacity, settings.opacity, MIN_OPACITY, MAX_OPACITY);
+                    }
+                }
                 "passthrough" => settings.passthrough = value == "true",
                 "detail_opacity" => {
                     if let Ok(opacity) = value.parse::<f32>() {
-                        settings.detail_opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
+                        settings.detail_opacity = finite_clamped(
+                            opacity,
+                            settings.detail_opacity,
+                            MIN_OPACITY,
+                            MAX_OPACITY,
+                        );
                     }
                 }
                 "compact" => settings.compact = value == "true",
@@ -294,20 +321,36 @@ impl Store {
                 }
                 "compact_width" => {
                     if let Ok(width) = value.parse::<f32>() {
-                        settings.compact_width = width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+                        settings.compact_width = finite_clamped(
+                            width,
+                            settings.compact_width,
+                            MIN_WINDOW_WIDTH,
+                            MAX_WINDOW_WIDTH,
+                        );
                     }
                 }
                 "standard_width" => {
                     if let Ok(width) = value.parse::<f32>() {
-                        settings.standard_width = width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH);
+                        settings.standard_width = finite_clamped(
+                            width,
+                            settings.standard_width,
+                            MIN_WINDOW_WIDTH,
+                            MAX_WINDOW_WIDTH,
+                        );
                     }
                 }
                 "launch_at_login" => settings.launch_at_login = value == "true",
+                "profile_initialized" => settings.profile_initialized = value == "true",
                 "data_source" if !value.trim().is_empty() => settings.data_source = value,
                 other => tracing::debug!(key = other, "ignoring unknown setting"),
             }
         }
-        settings.opacity = settings.opacity.clamp(MIN_OPACITY, MAX_OPACITY);
+        settings.opacity = finite_clamped(
+            settings.opacity,
+            StoredSettings::default().opacity,
+            MIN_OPACITY,
+            MAX_OPACITY,
+        );
         Ok(settings)
     }
 
@@ -317,14 +360,17 @@ impl Store {
             ("always_on_top", settings.always_on_top.to_string()),
             (
                 "opacity",
-                format!("{:.3}", settings.opacity.clamp(MIN_OPACITY, MAX_OPACITY)),
+                format!(
+                    "{:.3}",
+                    finite_clamped(settings.opacity, 1.0, MIN_OPACITY, MAX_OPACITY)
+                ),
             ),
             ("passthrough", settings.passthrough.to_string()),
             (
                 "detail_opacity",
                 format!(
                     "{:.3}",
-                    settings.detail_opacity.clamp(MIN_OPACITY, MAX_OPACITY)
+                    finite_clamped(settings.detail_opacity, 1.0, MIN_OPACITY, MAX_OPACITY)
                 ),
             ),
             ("compact", settings.compact.to_string()),
@@ -335,21 +381,31 @@ impl Store {
                 "compact_width",
                 format!(
                     "{:.0}",
-                    settings
-                        .compact_width
-                        .clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH)
+                    finite_clamped(
+                        settings.compact_width,
+                        150.0,
+                        MIN_WINDOW_WIDTH,
+                        MAX_WINDOW_WIDTH
+                    )
                 ),
             ),
             (
                 "standard_width",
                 format!(
                     "{:.0}",
-                    settings
-                        .standard_width
-                        .clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH)
+                    finite_clamped(
+                        settings.standard_width,
+                        248.0,
+                        MIN_WINDOW_WIDTH,
+                        MAX_WINDOW_WIDTH
+                    )
                 ),
             ),
             ("launch_at_login", settings.launch_at_login.to_string()),
+            (
+                "profile_initialized",
+                settings.profile_initialized.to_string(),
+            ),
             ("data_source", settings.data_source.clone()),
         ] {
             tx.execute(
@@ -373,8 +429,8 @@ impl Store {
                     Ok(StoredWindow {
                         x: row.get(0)?,
                         y: row.get(1)?,
-                        width: row.get::<_, i64>(2)?.max(1) as u32,
-                        height: row.get::<_, i64>(3)?.max(1) as u32,
+                        width: row.get::<_, i64>(2)?.clamp(1, i64::from(u32::MAX)) as u32,
+                        height: row.get::<_, i64>(3)?.clamp(1, i64::from(u32::MAX)) as u32,
                     })
                 },
             )
@@ -564,6 +620,19 @@ mod tests {
     }
 
     #[test]
+    fn a_future_schema_is_not_written_by_an_older_app() {
+        let mut store = store();
+        store
+            .conn
+            .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
+            .unwrap();
+        assert!(matches!(
+            store.migrate(),
+            Err(StorageError::UnsupportedVersion(version)) if version == CURRENT_SCHEMA_VERSION + 1
+        ));
+    }
+
+    #[test]
     fn watchlist_round_trips_in_order() {
         let mut store = store();
         let items = vec![
@@ -610,6 +679,7 @@ mod tests {
                 compact_width: 152.0,
                 standard_width: 260.0,
                 launch_at_login: true,
+                profile_initialized: true,
                 data_source: "sina".into(),
             })
             .unwrap();
@@ -626,6 +696,7 @@ mod tests {
         assert!((loaded.compact_width - 152.0).abs() < 0.5);
         assert!((loaded.standard_width - 260.0).abs() < 0.5);
         assert!(loaded.launch_at_login);
+        assert!(loaded.profile_initialized);
 
         // Out-of-range values in the file must not reach the window.
         store
@@ -644,6 +715,34 @@ mod tests {
             )
             .unwrap();
         assert!((store.load_settings().unwrap().detail_opacity - MIN_OPACITY).abs() < 0.001);
+    }
+
+    #[test]
+    fn non_finite_settings_fall_back_instead_of_reaching_windows() {
+        let mut store = store();
+        store
+            .save_settings(&StoredSettings {
+                opacity: f32::NAN,
+                detail_opacity: f32::INFINITY,
+                compact_width: f32::NAN,
+                standard_width: f32::NEG_INFINITY,
+                ..StoredSettings::default()
+            })
+            .unwrap();
+        let loaded = store.load_settings().unwrap();
+        assert_eq!(loaded.opacity, 1.0);
+        assert_eq!(loaded.detail_opacity, 1.0);
+        assert_eq!(loaded.compact_width, 150.0);
+        assert_eq!(loaded.standard_width, 248.0);
+
+        store
+            .conn
+            .execute(
+                "UPDATE settings SET value = 'NaN' WHERE key = 'opacity'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.load_settings().unwrap().opacity, 1.0);
     }
 
     #[test]

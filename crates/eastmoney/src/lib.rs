@@ -32,8 +32,8 @@ impl From<EastmoneyError> for MarketError {
         match error {
             EastmoneyError::Network(message) => {
                 // The transport message contains the full request URL; keep it
-                // in the log and show the user a short, actionable sentence.
-                tracing::warn!(%message, "eastmoney transport error");
+                // at debug level while the state layer reports one user-facing warning.
+                tracing::debug!(%message, "eastmoney transport error");
                 MarketError::Network("网络连接失败，请检查网络后重试".into())
             }
             EastmoneyError::Http(status) => MarketError::Http(status),

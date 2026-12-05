@@ -1,9 +1,9 @@
 //! Custom-painted intraday and daily-K charts.
 //!
 //! Everything is drawn with GPUI's low-level canvas API: grid, polylines,
-//! dashed reference line, candles and volume histogram. Axis labels are
-//! regular GPUI text elements laid out around the canvas, which keeps text
-//! shaping (including Chinese) in the framework.
+//! moving averages, dashed reference line, hollow/solid candles and volume
+//! histogram. Axis labels are regular GPUI text elements laid out around the
+//! canvas, which keeps text shaping (including Chinese) in the framework.
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -11,11 +11,13 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use panban_chart::{Bar, IntradayData, KlineData, PriceRange, max_intraday_volume, max_volume};
+use panban_chart::{
+    Bar, IntradayData, KlineData, PriceRange, max_intraday_volume, max_volume, moving_averages,
+};
 
 use crate::theme;
 
-pub const AXIS_WIDTH: f32 = 46.0;
+pub const AXIS_WIDTH: f32 = 56.0;
 
 /// 09:30..11:30 and 13:00..15:00, one slot per minute.
 ///
@@ -52,8 +54,8 @@ pub fn intraday_slot(timestamp_ms: i64) -> usize {
 }
 
 pub const TIME_AXIS_HEIGHT: f32 = 16.0;
-const VOLUME_FRACTION: f32 = 0.24;
-const MIN_VOLUME_HEIGHT: f32 = 38.0;
+pub const VOLUME_FRACTION: f32 = 0.24;
+pub const VOLUME_GAP: f32 = 6.0;
 
 /// Chart-local geometry, computed once in `prepaint` and reused while painting.
 #[derive(Clone, Copy)]
@@ -79,13 +81,13 @@ impl ChartLayout {
     ) -> Self {
         let inner_width = (bounds.size.width - px(AXIS_WIDTH)).max(px(10.0));
         let inner_height = (bounds.size.height - px(TIME_AXIS_HEIGHT)).max(px(20.0));
-        let volume_height = (inner_height * VOLUME_FRACTION).max(px(MIN_VOLUME_HEIGHT));
-        let plot_height = (inner_height - volume_height - px(6.0)).max(px(20.0));
+        let volume_height = bounds.size.height * VOLUME_FRACTION;
+        let plot_height = (inner_height - volume_height - px(VOLUME_GAP)).max(px(20.0));
         let origin = bounds.origin;
         Self {
             plot: Bounds::new(origin, size(inner_width, plot_height)),
             volume: Bounds::new(
-                point(origin.x, origin.y + plot_height + px(6.0)),
+                point(origin.x, origin.y + plot_height + px(VOLUME_GAP)),
                 size(inner_width, volume_height),
             ),
             price,
@@ -156,8 +158,33 @@ fn paint_quad(window: &mut Window, bounds: Bounds<Pixels>, color: u32) {
     });
 }
 
+fn paint_outlined_quad(window: &mut Window, bounds: Bounds<Pixels>, color: u32) {
+    if bounds.size.width < px(2.0) || bounds.size.height < px(2.0) {
+        paint_quad(window, bounds, color);
+        return;
+    }
+    window.paint_quad(PaintQuad {
+        bounds,
+        corner_radii: Corners::default(),
+        background: rgba(theme::PANEL_SOLID).into(),
+        border_widths: Edges::all(px(1.0)),
+        border_color: Hsla::from(rgba(color)),
+        border_style: BorderStyle::default(),
+    });
+}
+
+fn tick_color(price: f64, previous: f64) -> u32 {
+    if price > previous {
+        theme::UP
+    } else if price < previous {
+        theme::DOWN
+    } else {
+        theme::TEXT_MUTED
+    }
+}
+
 fn paint_grid(window: &mut Window, layout: &ChartLayout) {
-    for step in 1..4 {
+    for step in 0..=4 {
         let fraction = step as f32 / 4.0;
         let y = layout.plot.origin.y + layout.plot.size.height * fraction;
         paint_line(
@@ -189,7 +216,7 @@ fn paint_grid(window: &mut Window, layout: &ChartLayout) {
         }
         // K-line candles have no fixed clock, so keep the quarter marks.
         None => {
-            for step in 1..4 {
+            for step in 0..=4 {
                 let fraction = step as f32 / 4.0;
                 let x = layout.plot.origin.x + layout.plot.size.width * fraction;
                 paint_line(
@@ -202,6 +229,16 @@ fn paint_grid(window: &mut Window, layout: &ChartLayout) {
             }
         }
     }
+    paint_line(
+        window,
+        point(layout.plot.origin.x, layout.volume.origin.y),
+        point(
+            layout.plot.origin.x + layout.plot.size.width,
+            layout.volume.origin.y,
+        ),
+        theme::GRID,
+        1.0,
+    );
     paint_line(
         window,
         point(
@@ -255,11 +292,6 @@ pub fn intraday_chart(
     layout_out: Rc<Cell<Bounds<Pixels>>>,
 ) -> impl IntoElement {
     let max_volume = max_intraday_volume(&data.points);
-    let rising = data
-        .last()
-        .map(|point| point.price >= data.pre_close)
-        .unwrap_or(true);
-    let line_color = if rising { theme::UP } else { theme::DOWN };
 
     let start = visible.start.min(data.points.len());
     let end = visible.end.clamp(start, data.points.len());
@@ -288,11 +320,7 @@ pub fn intraday_chart(
                 } else {
                     paint_data.points[absolute - 1].price
                 };
-                let color = if sample.price >= previous {
-                    theme::UP
-                } else {
-                    theme::DOWN
-                };
+                let color = tick_color(sample.price, previous);
                 paint_quad(
                     window,
                     Bounds::new(
@@ -317,8 +345,8 @@ pub fn intraday_chart(
                 }
             }
 
-            let mut price_line = PathBuilder::stroke(px(1.6));
-            let mut avg_line = PathBuilder::stroke(px(1.0));
+            let mut price_line = PathBuilder::stroke(px(1.4));
+            let mut avg_line = PathBuilder::stroke(px(1.1));
             for (absolute, sample) in paint_data.points.iter().enumerate().take(end).skip(start) {
                 let x = layout.point_x(intraday_slot(sample.timestamp));
                 let y = layout.price_y(sample.price);
@@ -331,7 +359,7 @@ pub fn intraday_chart(
                 }
             }
             if let Ok(path) = price_line.build() {
-                window.paint_path(path, Hsla::from(rgba(line_color)));
+                window.paint_path(path, Hsla::from(rgba(theme::TEXT)));
             }
             if let Ok(path) = avg_line.build() {
                 window.paint_path(path, Hsla::from(rgba(theme::AVG_LINE)));
@@ -345,7 +373,36 @@ pub fn intraday_chart(
     .size_full()
 }
 
-/// Element that paints candlesticks plus their volume histogram.
+fn paint_moving_average(
+    window: &mut Window,
+    layout: &ChartLayout,
+    values: &[Option<f64>],
+    end: usize,
+    color: u32,
+) {
+    let mut line = PathBuilder::stroke(px(1.0));
+    let mut started = false;
+    for (index, value) in values.iter().enumerate().take(end).skip(layout.first_index) {
+        let Some(value) = value else {
+            continue;
+        };
+        let position = point(
+            layout.bar_x(index - layout.first_index),
+            layout.price_y(*value),
+        );
+        if started {
+            line.line_to(position);
+        } else {
+            line.move_to(position);
+            started = true;
+        }
+    }
+    if started && let Ok(path) = line.build() {
+        window.paint_path(path, Hsla::from(rgba(color)));
+    }
+}
+
+/// Element that paints candlesticks, moving averages and their volume histogram.
 pub fn kline_chart(
     data: KlineData,
     visible: Range<usize>,
@@ -360,6 +417,7 @@ pub fn kline_chart(
     let count = bars.len();
 
     let paint_bars = bars;
+    let paint_averages = moving_averages(&data.bars);
 
     canvas(
         move |bounds, _window, _cx| {
@@ -385,28 +443,37 @@ pub fn kline_chart(
                 );
                 paint_quad(window, wick, color);
 
-                // Body: a doji still needs one visible pixel row.
+                // A doji still needs one visible pixel row. Rising candles use
+                // the classic red outline; falling candles stay green and solid.
                 let top = layout.price_y(bar.open.max(bar.close));
                 let bottom = layout.price_y(bar.open.min(bar.close));
                 let body = Bounds::new(
                     point(x - body_width * 0.5, top),
                     size(body_width, (bottom - top).max(px(1.0))),
                 );
-                paint_quad(window, body, color);
+                if rising {
+                    paint_outlined_quad(window, body, color);
+                } else {
+                    paint_quad(window, body, color);
+                }
 
-                // Volume
                 let volume_top = layout.volume_y(bar.volume);
-                paint_quad(
-                    window,
-                    Bounds::new(
-                        point(x - body_width * 0.5, volume_top),
-                        size(
-                            body_width,
-                            layout.volume.origin.y + layout.volume.size.height - volume_top,
-                        ),
+                let volume = Bounds::new(
+                    point(x - body_width * 0.5, volume_top),
+                    size(
+                        body_width,
+                        layout.volume.origin.y + layout.volume.size.height - volume_top,
                     ),
-                    fade(color),
                 );
+                if rising {
+                    paint_outlined_quad(window, volume, fade(color));
+                } else {
+                    paint_quad(window, volume, fade(color));
+                }
+            }
+
+            for (values, color) in paint_averages.iter().zip(theme::MA_COLORS) {
+                paint_moving_average(window, &layout, values, end, color);
             }
 
             if let Some(hover) = hover {
@@ -419,7 +486,7 @@ pub fn kline_chart(
 
 /// Slightly transparent variant of a token colour for volume bars.
 fn fade(color: u32) -> u32 {
-    (color & 0xFFFF_FF00) | 0x99
+    (color & 0xFFFF_FF00) | 0xCC
 }
 
 /// Absolute session slot under a chart-local x position.
@@ -455,11 +522,20 @@ pub fn kline_index_at(
 #[cfg(test)]
 mod tests {
     use super::{
-        AXIS_WIDTH, ChartLayout, MIN_VOLUME_HEIGHT, SESSION_SLOTS, intraday_slot, intraday_slot_at,
-        kline_index_at,
+        AXIS_WIDTH, ChartLayout, SESSION_SLOTS, VOLUME_FRACTION, intraday_slot, intraday_slot_at,
+        kline_index_at, tick_color,
     };
     use gpui_kit::{Bounds, point, px, size};
     use panban_chart::PriceRange;
+
+    use crate::theme;
+
+    #[test]
+    fn intraday_volume_distinguishes_flat_from_rising() {
+        assert_eq!(tick_color(10.1, 10.0), theme::UP);
+        assert_eq!(tick_color(9.9, 10.0), theme::DOWN);
+        assert_eq!(tick_color(10.0, 10.0), theme::TEXT_MUTED);
+    }
 
     #[test]
     fn layout_keeps_volume_below_price_panel() {
@@ -467,7 +543,20 @@ mod tests {
         let layout = ChartLayout::new(bounds, PriceRange::new(10.0, 12.0), 100.0, 0, 100, None);
         assert!(layout.volume.origin.y > layout.plot.origin.y + layout.plot.size.height);
         assert!(layout.plot.size.height > px(20.0));
-        assert!(layout.volume.size.height >= px(MIN_VOLUME_HEIGHT));
+        assert!((f32::from(layout.volume.size.height) - 220.0 * VOLUME_FRACTION).abs() < 0.01);
+
+        let compact = ChartLayout::new(
+            Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(80.0))),
+            PriceRange::new(10.0, 12.0),
+            100.0,
+            0,
+            100,
+            None,
+        );
+        assert!(
+            compact.volume.origin.y + compact.volume.size.height
+                <= px(80.0 - super::TIME_AXIS_HEIGHT) + px(0.01)
+        );
     }
 
     #[test]

@@ -12,7 +12,6 @@ use crate::theme;
 
 mod gesture;
 mod list;
-mod menu;
 mod preview;
 mod strip;
 
@@ -56,13 +55,13 @@ impl MainWindow {
         });
 
         let initial_bounds = window.bounds();
-        app.update(cx, |app, _| app.record_frame(initial_bounds));
+        app.update(cx, |app, cx| app.record_frame(initial_bounds, cx));
         let drag_cancel_seen = app.read(cx).drag_cancel;
 
         let bounds_app = app.clone();
         let bounds = cx.observe_window_bounds(window, move |_this, window, cx| {
             let bounds = window.bounds();
-            bounds_app.update(cx, |app, _| app.record_frame(bounds));
+            bounds_app.update(cx, |app, cx| app.record_frame(bounds, cx));
         });
         let observe = cx.observe(&app, |this, app, cx| {
             let cancel = app.read(cx).drag_cancel;
@@ -156,11 +155,12 @@ impl MainWindow {
 
     /// Rebuilds the floating window for a density change.
     ///
-    /// GPUI has no programmatic move or resize to a different layout profile, so
-    /// the window is recreated at right-edge-anchored bounds that are clamped to
-    /// the display containing it. The width comes from the profile the user is
-    /// switching to, so their custom width survives a round trip, and the height
-    /// they dragged survives it too: the profile only supplies the floor.
+    /// `Window::resize` changes the content size, but this GPUI version has no
+    /// public setter for the window origin. Recreating at right-edge-anchored
+    /// bounds preserves that anchor without adding a native geometry API. The
+    /// width comes from the profile the user is switching to, so their custom
+    /// width survives a round trip, and the height they dragged survives it too:
+    /// the profile only supplies the floor.
     fn recreate_main_window(&mut self, cx: &mut Context<Self>) {
         let app = self.app.clone();
         let (compact, width, hidden, handle) = {
@@ -255,8 +255,6 @@ impl Render for MainWindow {
         let hotkey_label = self.app.read(cx).hotkey_label.clone();
         let hotkey_error = self.app.read(cx).hotkey_error.clone();
 
-        let row_menu = self.row_menu(layout, cx);
-
         let mut body = div()
             .relative()
             .flex_1()
@@ -312,17 +310,6 @@ impl Render for MainWindow {
             .child(self.drag_strip(layout, cx))
             .child(body);
 
-        let panel = main_panel.into_any_element();
-        let panel = match row_menu {
-            Some(menu) => div()
-                .size_full()
-                .relative()
-                .child(panel)
-                .child(menu)
-                .into_any_element(),
-            None => panel,
-        };
-
         div()
             .id("main-root")
             .size_full()
@@ -330,7 +317,7 @@ impl Render for MainWindow {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.cancel_drag(cx)),
             )
-            .child(panel)
+            .child(main_panel)
     }
 }
 

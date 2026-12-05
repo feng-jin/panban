@@ -57,7 +57,7 @@ impl From<SinaError> for MarketError {
     fn from(error: SinaError) -> Self {
         match error {
             SinaError::Network(message) => {
-                tracing::warn!(%message, "sina transport error");
+                tracing::debug!(%message, "sina transport error");
                 MarketError::Network("网络连接失败，请检查网络后重试".into())
             }
             SinaError::Http(status) => MarketError::Http(status),

@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use panban_core::clock;
 use panban_core::{DataSource, FeedHealth, FeedStatus, QuoteBook};
-use tracing::{debug, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 use crate::{DetailState, HIDDEN_REFRESH_SECS, PanBanApp, now_ms};
 
@@ -85,15 +85,28 @@ impl PanBanApp {
                     self.watchlist.update_name(&quote.symbol, &quote.name);
                 }
                 let updated = self.quotes.apply(quotes);
+                let recovered = self.health.consecutive_failures > 0;
                 self.health.record_success(now);
+                if recovered {
+                    info!("quote feed recovered");
+                }
                 self.last_update_label = clock::format_clock(now);
                 // A heartbeat, not an event: at 3 s it would be 99% of the
                 // log. Turning it up is one environment variable away.
                 trace!(updated, "quotes refreshed");
             }
             Err(error) => {
-                warn!(%error, "quote refresh failed");
+                let first_failure = self.health.consecutive_failures == 0;
                 self.health.record_failure();
+                if first_failure {
+                    warn!(%error, "quote refresh failed");
+                } else {
+                    debug!(
+                        %error,
+                        failures = self.health.consecutive_failures,
+                        "quote refresh failed again"
+                    );
+                }
             }
         }
         cx.notify();
@@ -158,7 +171,6 @@ impl PanBanApp {
                 }
                 let refreshed = this
                     .update(cx, |this, cx| {
-                        this.persist_window_if_changed();
                         this.sync_menu();
                         // The intraday series only moves during continuous
                         // trading, so there is nothing to refresh otherwise.

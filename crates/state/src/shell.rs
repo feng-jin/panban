@@ -25,6 +25,9 @@ pub(crate) struct MainWindow {
     native: NativeWindow,
     handle: AnyWindowHandle,
     id: WindowId,
+    applied_always_on_top: Option<bool>,
+    applied_opacity: Option<f32>,
+    applied_passthrough: Option<bool>,
 }
 
 /// Every window the state knows about.
@@ -51,6 +54,9 @@ impl Shell {
             id: handle.window_id(),
             native,
             handle,
+            applied_always_on_top: None,
+            applied_opacity: None,
+            applied_passthrough: None,
         });
     }
 
@@ -106,19 +112,28 @@ impl Shell {
         self.search = handle;
     }
 
-    /// Applies the OS-level window attributes this platform exposes.
-    pub fn apply(&self, settings: &AppSettings) {
-        let Some(main) = &self.main else {
+    /// Applies only values that changed since the last successful native call.
+    pub fn apply(&mut self, settings: &AppSettings) {
+        let Some(main) = &mut self.main else {
             return;
         };
-        if let Err(error) = main.native.set_always_on_top(settings.always_on_top) {
-            warn!(%error, "failed to set always-on-top");
+        if main.applied_always_on_top != Some(settings.always_on_top) {
+            match main.native.set_always_on_top(settings.always_on_top) {
+                Ok(()) => main.applied_always_on_top = Some(settings.always_on_top),
+                Err(error) => warn!(%error, "failed to set always-on-top"),
+            }
         }
-        if let Err(error) = main.native.set_opacity(settings.opacity) {
-            warn!(%error, "failed to set opacity");
+        if main.applied_opacity != Some(settings.opacity) {
+            match main.native.set_opacity(settings.opacity) {
+                Ok(()) => main.applied_opacity = Some(settings.opacity),
+                Err(error) => warn!(%error, "failed to set opacity"),
+            }
         }
-        if let Err(error) = main.native.set_mouse_passthrough(settings.passthrough) {
-            warn!(%error, "failed to set mouse passthrough");
+        if main.applied_passthrough != Some(settings.passthrough) {
+            match main.native.set_mouse_passthrough(settings.passthrough) {
+                Ok(()) => main.applied_passthrough = Some(settings.passthrough),
+                Err(error) => warn!(%error, "failed to set mouse passthrough"),
+            }
         }
     }
 
@@ -126,36 +141,36 @@ impl Shell {
         self.frame
     }
 
-    /// Records the latest GPUI bounds. Persisted later by the quote tick, so a
-    /// drag does not write SQLite on every pointer move.
+    /// Records the latest GPUI bounds. A short-lived debounce task coalesces the
+    /// write instead of persisting every pointer move.
     pub fn remember(&mut self, bounds: Bounds<Pixels>) {
         self.frame = Some(Frame::from_bounds(bounds));
     }
 
-    /// The frame that still has to be written, marked as saved.
-    pub fn take_unsaved_frame(&mut self) -> Option<Frame> {
-        let frame = self.frame?;
-        if self.saved_frame == Some(frame) {
-            return None;
-        }
-        self.saved_frame = Some(frame);
-        Some(frame)
+    /// The frame that still has to be written. The checkpoint advances only
+    /// after SQLite confirms the write.
+    pub fn unsaved_frame(&self) -> Option<Frame> {
+        self.frame.filter(|frame| self.saved_frame != Some(*frame))
     }
 
-    /// Records where the detail window sits. Persisted by the same tick, so a
-    /// drag does not write SQLite on every pointer move.
+    pub fn mark_frame_saved(&mut self, frame: Frame) {
+        self.saved_frame = Some(frame);
+    }
+
+    /// Records where the detail window sits. The same debounce task coalesces
+    /// main and detail geometry writes.
     pub fn remember_detail_frame(&mut self, frame: Frame) {
         self.detail_frame = Some(frame);
     }
 
-    /// The detail frame that still has to be written, marked as saved.
-    pub fn take_unsaved_detail_frame(&mut self) -> Option<Frame> {
-        let frame = self.detail_frame?;
-        if self.saved_detail_frame == Some(frame) {
-            return None;
-        }
+    /// The detail frame that still has to be written.
+    pub fn unsaved_detail_frame(&self) -> Option<Frame> {
+        self.detail_frame
+            .filter(|frame| self.saved_detail_frame != Some(*frame))
+    }
+
+    pub fn mark_detail_frame_saved(&mut self, frame: Frame) {
         self.saved_detail_frame = Some(frame);
-        Some(frame)
     }
 
     /// Orders the floating window in or out.
@@ -187,21 +202,34 @@ impl Shell {
 }
 
 impl PanBanApp {
-    /// Writes both window frames when they changed since the last save.
+    /// Writes both window frames when they changed since the last successful save.
     pub fn persist_window_if_changed(&mut self) {
-        if let Some(frame) = self.shell.take_unsaved_frame() {
-            self.save_window("main", frame);
+        if let Some(frame) = self.shell.unsaved_frame()
+            && self.save_window("main", frame)
+        {
+            self.shell.mark_frame_saved(frame);
         }
-        if let Some(frame) = self.shell.take_unsaved_detail_frame() {
-            self.save_window("detail", frame);
+        if let Some(frame) = self.shell.unsaved_detail_frame()
+            && self.save_window("detail", frame)
+        {
+            self.shell.mark_detail_frame_saved(frame);
         }
     }
 
-    pub(crate) fn save_window(&mut self, name: &str, frame: Frame) {
+    pub(crate) fn save_window(&mut self, name: &str, frame: Frame) -> bool {
+        if self.storage_write_blocked {
+            self.storage_error.get_or_insert_with(|| {
+                "本地数据读取失败，本次运行已停止写入以避免覆盖旧数据".to_string()
+            });
+            return false;
+        }
         let Some(store) = &mut self.store else {
-            return;
+            self.storage_error.get_or_insert_with(|| {
+                "本地数据库不可用，本次运行不会保存自选股与设置".to_string()
+            });
+            return false;
         };
-        if let Err(error) = store.save_window(
+        match store.save_window(
             name,
             StoredWindow {
                 x: frame.x,
@@ -210,7 +238,12 @@ impl PanBanApp {
                 height: frame.height,
             },
         ) {
-            warn!(%error, name, "failed to persist window state");
+            Ok(()) => true,
+            Err(error) => {
+                warn!(%error, name, "failed to persist window state");
+                self.storage_error = Some(format!("保存窗口位置失败：{error}"));
+                false
+            }
         }
     }
 
@@ -221,6 +254,7 @@ impl PanBanApp {
 
     /// Drops native handles whose GPUI window no longer exists.
     pub(crate) fn window_closed(&mut self, window_id: WindowId) {
+        self.persist_window_if_changed();
         self.shell.detach(window_id);
     }
 
@@ -255,13 +289,15 @@ impl PanBanApp {
         self.shell.frame()
     }
 
-    /// Records the latest GPUI window bounds.
-    pub fn record_frame(&mut self, bounds: Bounds<Pixels>) {
+    /// Records the latest GPUI window bounds and schedules a coalesced write.
+    pub fn record_frame(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         self.shell.remember(bounds);
+        self.schedule_window_save(cx);
     }
 
     /// Hides the floating window (the menu-bar entry brings it back).
     pub fn hide_main_window(&mut self) {
+        self.persist_window_if_changed();
         self.shell.set_hidden(true);
         self.sync_menu();
     }
@@ -319,32 +355,36 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_is_written_once() {
+    fn a_frame_stays_pending_until_the_write_succeeds() {
         let mut shell = Shell::default();
-        assert_eq!(shell.take_unsaved_frame(), None, "nothing recorded yet");
+        assert_eq!(shell.unsaved_frame(), None, "nothing recorded yet");
 
         shell.remember(bounds(10.0, 20.0));
-        let frame = shell.take_unsaved_frame().expect("pending");
+        let frame = shell.unsaved_frame().expect("pending");
         assert_eq!((frame.x, frame.y), (10, 20));
-        assert_eq!(shell.take_unsaved_frame(), None, "already written");
+        assert_eq!(shell.unsaved_frame(), Some(frame), "failed writes retry");
+        shell.mark_frame_saved(frame);
+        assert_eq!(shell.unsaved_frame(), None, "checkpoint advanced");
     }
 
     #[test]
     fn the_same_bounds_twice_is_one_write() {
         let mut shell = Shell::default();
         shell.remember(bounds(10.0, 20.0));
-        assert!(shell.take_unsaved_frame().is_some());
+        let frame = shell.unsaved_frame().expect("pending");
+        shell.mark_frame_saved(frame);
         shell.remember(bounds(10.0, 20.0));
-        assert_eq!(shell.take_unsaved_frame(), None);
+        assert_eq!(shell.unsaved_frame(), None);
     }
 
     #[test]
     fn a_moved_window_is_pending_again() {
         let mut shell = Shell::default();
         shell.remember(bounds(0.0, 0.0));
-        assert!(shell.take_unsaved_frame().is_some());
+        let frame = shell.unsaved_frame().expect("pending");
+        shell.mark_frame_saved(frame);
         shell.remember(bounds(40.0, 0.0));
-        let frame = shell.take_unsaved_frame().expect("moved");
+        let frame = shell.unsaved_frame().expect("moved");
         assert_eq!(frame.x, 40);
     }
 

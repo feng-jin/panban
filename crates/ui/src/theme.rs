@@ -9,7 +9,8 @@
 
 use std::sync::OnceLock;
 
-use gpui_kit::component::{Colorize, Theme, ThemeMode};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Colorize, IconName, Sizable as _, Theme, ThemeMode};
 use gpui_kit::*;
 use panban_core::Direction;
 use panban_state::DisplayStyle;
@@ -42,7 +43,9 @@ pub const WARN: u32 = 0xE8B15CFF;
 pub const GRID: u32 = 0xFFFFFF10;
 pub const CROSSHAIR: u32 = 0xFFFFFF40;
 /// Intraday average-price line.
-pub const AVG_LINE: u32 = 0xE0B25CFF;
+pub const AVG_LINE: u32 = 0xE8C558FF;
+/// Daily-K MA5, MA10, MA20 and MA60, matching the common desktop chart palette.
+pub const MA_COLORS: [u32; 4] = [0x6E9EFFFF, AVG_LINE, 0xD685E8FF, 0x7DA95CFF];
 
 pub const RADIUS_PANEL: f32 = 14.0;
 pub const RADIUS_CONTROL: f32 = 8.0;
@@ -68,7 +71,24 @@ pub fn install(cx: &mut App) {
         theme.colors.button_primary_hover = accent.lighten(0.06);
         theme.colors.button_primary_active = accent.darken(0.06);
         theme.colors.button_primary_foreground = Hsla::from(rgba(0xFFFFFFFF));
-        theme.colors.accent = accent;
+        theme.colors.accent = Hsla::from(rgba(ACCENT_TINT));
+        theme.colors.accent_foreground = Hsla::from(rgba(TEXT));
+        theme.colors.background = Hsla::from(rgba(PANEL_SOLID));
+        theme.colors.foreground = Hsla::from(rgba(TEXT));
+        theme.colors.popover = Hsla::from(rgba(MENU));
+        theme.colors.popover_foreground = Hsla::from(rgba(TEXT));
+        theme.colors.muted = Hsla::from(rgba(SURFACE));
+        theme.colors.muted_foreground = Hsla::from(rgba(TEXT_MUTED));
+        theme.colors.secondary = Hsla::from(rgba(SURFACE));
+        theme.colors.secondary_foreground = Hsla::from(rgba(TEXT));
+        theme.colors.secondary_hover = Hsla::from(rgba(SURFACE_HOVER));
+        theme.colors.border = Hsla::from(rgba(HAIRLINE));
+        theme.colors.input = Hsla::from(rgba(HAIRLINE));
+        theme.colors.danger = Hsla::from(rgba(UP));
+        theme.colors.danger_foreground = Hsla::from(rgba(TEXT));
+        theme.colors.chart_bullish = Hsla::from(rgba(UP));
+        theme.colors.chart_bearish = Hsla::from(rgba(DOWN));
+        theme.colors.chart_grid = Hsla::from(rgba(GRID));
         theme.colors.ring = accent;
         theme.colors.selection = accent.alpha(0.28);
     });
@@ -197,31 +217,16 @@ pub fn mono(content: impl Into<SharedString>, size: f32, color: u32) -> Div {
         .child(content.into())
 }
 
-/// Fixed-size square glyph button for the title bar, where GPUI Kit's button
-/// chrome would be too heavy.
-pub fn glyph_button(id: &'static str, glyph: &'static str) -> Stateful<Div> {
-    glyph_button_sized(id, glyph, 22.0, 14.0)
-}
-
-/// Same control with the floating window's density-aware hit box and glyph.
-pub fn glyph_button_sized(
-    id: &'static str,
-    glyph: &'static str,
-    size: f32,
-    font: f32,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .size(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(size * 0.27))
-        .cursor(CursorStyle::PointingHand)
-        .text_size(px(font))
-        .text_color(rgba(TEXT_MUTED))
-        .hover(|style| style.bg(rgba(SURFACE_HOVER)).text_color(rgba(TEXT)))
-        .child(glyph)
+/// A compact icon button for windows that draw their own close control.
+pub fn close_button(id: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .compact()
+        .icon(IconName::Close)
+        .size(px(22.0))
+        .tooltip("关闭")
+        .accessibility_label("关闭")
 }
 
 /// A labelled row with a control on the right. The label column flexes and
