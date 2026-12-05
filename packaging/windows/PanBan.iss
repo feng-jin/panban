@@ -13,6 +13,9 @@ DefaultDirName={localappdata}\Programs\PanBan
 DefaultGroupName=PanBan
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+CloseApplications=yes
+RestartApplications=no
+AppMutex=Local\PanBanSingleInstance
 OutputDir=..\..\dist
 OutputBaseFilename=PanBan-{#AppVersion}-setup
 Compression=lzma2
@@ -33,7 +36,10 @@ Name: "{userdesktop}\PanBan"; Filename: "{app}\PanBan.exe"; Tasks: desktopicon
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"
 
 [Run]
+; Interactive installs keep the normal completion-page checkbox. A silent update
+; uses the second entry instead, so it does not depend on RegisterApplicationRestart.
 Filename: "{app}\PanBan.exe"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\PanBan.exe"; Flags: nowait skipifnotsilent
 
 [Code]
 { The app writes its own HKCU Run value when the user enables launch-at-login;

@@ -22,16 +22,22 @@ pub enum UpdateStatus {
     Downloading {
         version: String,
     },
-    Installed {
+    ReadyToRestart {
         version: String,
     },
     Failed(String),
 }
 
+impl UpdateStatus {
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading { .. })
+    }
+}
+
 impl PanBanApp {
     /// Runs the update check on a background thread and reports back here.
     pub fn check_updates(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.update, UpdateStatus::Checking) {
+        if self.update.is_busy() {
             return;
         }
         self.update = UpdateStatus::Checking;
@@ -89,7 +95,7 @@ impl PanBanApp {
                 panban_updater::client::UpdateClient::new().map_err(|error| error.to_string())?;
             let bytes = client.download(&asset).map_err(|error| error.to_string())?;
             panban_updater::installer::current()
-                .install(&bytes)
+                .install(&bytes, &version)
                 .map_err(|error| error.to_string())?;
             Ok::<String, String>(version)
         });
@@ -97,7 +103,7 @@ impl PanBanApp {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.update = match result {
-                    Ok(version) => UpdateStatus::Installed { version },
+                    Ok(version) => UpdateStatus::ReadyToRestart { version },
                     Err(error) => UpdateStatus::Failed(error),
                 };
                 cx.notify();
@@ -106,11 +112,43 @@ impl PanBanApp {
         .detach();
     }
 
-    /// Starts the freshly installed build and exits this process.
+    /// Starts the platform installer or freshly installed build and exits only
+    /// after that handoff succeeds.
     pub fn relaunch_after_update(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.update, UpdateStatus::Installed { .. }) {
-            let _ = panban_updater::installer::current().relaunch();
-            cx.quit();
+        if !matches!(self.update, UpdateStatus::ReadyToRestart { .. }) {
+            return;
         }
+        match panban_updater::installer::current().relaunch() {
+            Ok(()) => cx.quit(),
+            Err(error) => {
+                self.update = UpdateStatus::Failed(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UpdateStatus;
+
+    #[test]
+    fn busy_states_reject_another_check_or_download() {
+        assert!(UpdateStatus::Checking.is_busy());
+        assert!(
+            UpdateStatus::Downloading {
+                version: "1.0.0".into()
+            }
+            .is_busy()
+        );
+        assert!(!UpdateStatus::Idle.is_busy());
+        assert!(!UpdateStatus::UpToDate.is_busy());
+        assert!(
+            !UpdateStatus::ReadyToRestart {
+                version: "1.0.0".into()
+            }
+            .is_busy()
+        );
+        assert!(!UpdateStatus::Failed("network".into()).is_busy());
     }
 }

@@ -15,6 +15,7 @@ ed25519-dalek = { version = "3" }
 sha2 = "0.10"
 base64 = "0.22"
 hex = "0.4"
+tracing.workspace = true
 # Same TLS stack as the quote providers: native-tls (Security.framework /
 # Schannel). reqwest 0.13 defaults to rustls+aws-lc, whose C build breaks
 # `cargo check --target x86_64-pc-windows-msvc` from macOS.

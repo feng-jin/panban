@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Selectable as _, Sizable};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::DataSource;
@@ -257,9 +257,10 @@ impl Render for SettingsWindow {
         let detail_opacity_percent = format!("{:.0}%", app.detail_opacity * 100.0);
 
         let install_supported = PanBanApp::can_self_update();
+        let update_busy = app.update.is_busy();
         let update_action = match &app.update {
             panban_state::UpdateStatus::Available { .. } if install_supported => "下载并更新",
-            panban_state::UpdateStatus::Installed { .. } if install_supported => "重启以更新",
+            panban_state::UpdateStatus::ReadyToRestart { .. } if install_supported => "重启并更新",
             panban_state::UpdateStatus::Downloading { .. } => "下载中…",
             _ => "检查更新",
         };
@@ -276,10 +277,10 @@ impl Render for SettingsWindow {
                 (text, theme::ACCENT)
             }
             panban_state::UpdateStatus::Downloading { version } => {
-                (format!("正在下载 {version}…"), theme::TEXT_MUTED)
+                (format!("正在准备 {version}…"), theme::TEXT_MUTED)
             }
-            panban_state::UpdateStatus::Installed { version } => {
-                (format!("{version} 已安装，重启生效"), theme::ACCENT)
+            panban_state::UpdateStatus::ReadyToRestart { version } => {
+                (format!("{version} 已就绪，重启完成更新"), theme::ACCENT)
             }
             panban_state::UpdateStatus::Failed(error) => (error.clone(), theme::WARN),
         };
@@ -589,6 +590,7 @@ impl Render for SettingsWindow {
                                 Button::new("check-updates")
                                     .label(update_action)
                                     .small()
+                                    .disabled(update_busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.app.update(cx, |app, cx| match &app.update {
                                             panban_state::UpdateStatus::Available { .. }
@@ -596,9 +598,9 @@ impl Render for SettingsWindow {
                                             {
                                                 app.download_and_apply(cx)
                                             }
-                                            panban_state::UpdateStatus::Installed { .. } => {
-                                                app.relaunch_after_update(cx)
-                                            }
+                                            panban_state::UpdateStatus::ReadyToRestart {
+                                                ..
+                                            } => app.relaunch_after_update(cx),
                                             _ => app.check_updates(cx),
                                         });
                                     })),

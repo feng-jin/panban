@@ -54,8 +54,9 @@
   movement does not write a transaction per pointer event.
 - Every platform capability must be demonstrated on real hardware before it is
   called supported. Both targets have been validated on real hardware (Windows
-  on 2026-12-04). The Windows in-app installer is still unimplemented, so the
-  updater there stays check-only and `supports_in_place_install` stays false.
+  on 2026-12-04). Windows updates stage the existing per-user Inno Setup
+  installer; any install or relaunch change must pass the update rows in
+  `docs/windows-validation.md` before release.
 
 ## Commands
 
@@ -63,7 +64,7 @@ Run these before calling a change done; CI runs the same set.
 
 ```bash
 cargo check --workspace --all-targets                 # fast feedback
-cargo test --workspace                                # 162 tests, ~10s
+cargo test --workspace                                # 164 tests, ~10s
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ./scripts/arch-guard.sh                               # layering rules, ~1s

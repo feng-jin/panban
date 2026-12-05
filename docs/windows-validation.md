@@ -3,7 +3,7 @@
 > Reader: whoever changes `platform`, the tray, the hotkey or the installer.
 > Read it before: claiming a platform capability, or shipping a release that
 > touches platform code.
-> Last verified: 2026-12-04.
+> Last verified: 2026-12-05.
 
 AGENTS.md says a platform capability is *supported* only after it runs on real
 hardware. This file turns that rule into something a tester can execute.
@@ -52,22 +52,24 @@ that has never been run stays blank, not "looks fine".
 | 16 | Launch at login | Enable it, sign out and back in | PanBan starts | Writes `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\PanBan` | |
 | 17 | Launch-at-login truth | Delete the Run value by hand, restart the app | The switch reads off | The registry is the source of truth and is reconciled on startup | |
 | 18 | Update check | Settings → 检查更新 | "已是最新" or an available version | The check is network-only and platform-neutral | |
-| 19 | Update install | n/a | There is **no** in-app install on Windows | `installer::windows` reports `supports_in_place_install() == false`, so the button is never offered. Do not flip that flag without rows 19–20 passing | |
+| 19 | Update install | From an older build: Settings → 检查更新 → 下载并更新 → 重启并更新 | The app downloads, verifies, installs and starts the new build without a browser or elevation | Inno Setup uses `/SILENT`, `/NORESTART`, the current `/DIR` and the existing single-instance `AppMutex`; errors stay visible and `setup.log` is in the staging directory | pass, Windows 11 26300.9974, 2026-12-05, 0.3.2 → 0.4.0 |
 | 20 | Data and logs | After a run, look at the paths | `%APPDATA%\\PanBan\\panban.sqlite3`, `%LOCALAPPDATA%\\PanBan\\logs\\panban.log` | | |
-| 21 | Watchlist survives an update | Install a newer build over the old one | Rows and settings are intact | The data lives outside the install directory | |
+| 21 | Watchlist survives an update | Install a newer build over the old one | Rows and settings are intact | The data lives outside the install directory | pass, Windows 11 26300.9974, 2026-12-05 |
 | 22 | No console flash | Launch from Explorer (release build) | No console window appears | `windows_subsystem = "windows"` on release builds only | |
 | 23 | Offline start | Disable the network, start PanBan | The window opens, the footer reports the failure honestly | Providers fail into `MarketError`; the UI shows a state instead of a blank | |
 
-## What is still missing
+## Update installation
 
-Not a validation gap — the code does not exist yet:
+Windows stages the verified per-user installer and invokes it when the user
+chooses “重启并更新”. A temporary hidden `cmd` script waits for the old PID
+before starting Setup, so the mutex does not interrupt the normal update with a
+“close and click OK” prompt. `CloseApplications=yes` and the existing
+`Local\PanBanSingleInstance` mutex remain the final protection. `RestartApplications=no` deliberately avoids a dependency on
+`RegisterApplicationRestart`; the `[Run]` entry with `skipifnotsilent` starts the
+new build after a successful silent install.
 
-- `WindowsInstaller::install` returns "待实机接入" and
-  `supports_in_place_install()` is `false` on Windows. The settings window
-  therefore offers check-only updates, and the README tells Windows users to
-  download the installer by hand. That stays true until the install path has
-  been run on hardware at least once; a half-applied update is worse than no
-  update.
+A compile check is not an update test. Run rows 19 and 21 on Windows hardware
+before changing the installer, the staging path or the relaunch arguments.
 
 ## Re-running it
 
