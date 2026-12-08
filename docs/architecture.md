@@ -50,6 +50,8 @@ panban-sina      --+--> panban-http   one throttled, retrying client
 | Window geometry survives close and quit | a 750ms coalescing task plus close/quit flushes; saved checkpoints advance only after SQLite succeeds |
 | First-run defaults cannot overwrite unreadable data | any persistent-read failure makes the session read-only; seeding also requires persisted `profile_initialized` to be false |
 | Persistence failures are visible | `PanBanApp::storage_error` is rendered in the settings window |
+| A chart only shows the configured source | one provider builds the series; nothing outside the `MarketData` it came from is consulted |
+| A daily series always reaches the current session | `KlineData::with_session_bar`; Eastmoney's endpoint already carries today, Sina's does not and fills it from its own snapshot |
 
 `scripts/arch-guard.sh` checks the structural rows; it runs in CI and reads
 *direct* dependencies only, because that is the edge that decides whether a

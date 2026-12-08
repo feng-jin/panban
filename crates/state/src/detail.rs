@@ -11,6 +11,12 @@ use tracing::{debug, warn};
 
 use crate::{PanBanApp, now_ms};
 
+/// How often an open daily chart refetches its series while the session runs.
+///
+/// The candle has to keep up with the tape, but 240 bars every quote tick is
+/// not what a public endpoint should be asked for.
+const KLINE_REFRESH_MS: i64 = 30_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailTab {
     Intraday,
@@ -52,6 +58,10 @@ pub struct DetailState {
     pub adjustment: Adjustment,
     pub intraday: LoadState<IntradayData>,
     pub kline: LoadState<KlineData>,
+    /// When the daily series last came back from the provider. The session bar
+    /// moves all day, so the tab refetches on a slow floor instead of relying
+    /// on the series having been fetched once.
+    pub kline_loaded_at: Option<i64>,
     pub generation: u64,
 }
 
@@ -63,6 +73,7 @@ impl Default for DetailState {
             adjustment: Adjustment::Forward,
             intraday: LoadState::Idle,
             kline: LoadState::Idle,
+            kline_loaded_at: None,
             generation: 0,
         }
     }
@@ -82,6 +93,7 @@ impl PanBanApp {
             self.detail.tab = DetailTab::Intraday;
             self.detail.intraday = LoadState::Idle;
             self.detail.kline = LoadState::Idle;
+            self.detail.kline_loaded_at = None;
         }
         self.load_detail(cx);
         cx.notify();
@@ -92,15 +104,16 @@ impl PanBanApp {
             return;
         }
         self.detail.tab = tab;
-        if tab == DetailTab::Kline && matches!(self.detail.kline, LoadState::Idle) {
-            if let Some(symbol) = self.detail.symbol.clone()
+        if tab == DetailTab::Kline {
+            if matches!(self.detail.kline, LoadState::Idle)
+                && let Some(symbol) = self.detail.symbol.clone()
                 && let Some(data) = self.cached_kline(&symbol)
             {
                 self.detail.kline = LoadState::Ready(data);
             }
-            if matches!(self.detail.kline, LoadState::Idle) {
-                self.load_kline(cx);
-            }
+            // Paint-then-refresh, never paint-and-stop: a cached series can be
+            // hours old and the session bar has to be today's.
+            self.load_kline(cx);
         }
         cx.notify();
     }
@@ -130,6 +143,10 @@ impl PanBanApp {
     }
 
     fn cache_intraday(&mut self, data: &IntradayData) {
+        // Mock data is a UI fixture, never a series to replay later.
+        if self.mock_mode {
+            return;
+        }
         let now = now_ms();
         if self
             .last_intraday_cache
@@ -148,10 +165,14 @@ impl PanBanApp {
     }
 
     fn cache_kline(&mut self, data: &KlineData) {
+        // Mock data is a UI fixture, never a series to replay later.
+        if self.mock_mode {
+            return;
+        }
         let Some(store) = &mut self.store else {
             return;
         };
-        if let Err(error) = store.save_kline(data, now_ms()) {
+        if let Err(error) = store.save_kline(data, self.detail.adjustment, now_ms()) {
             warn!(%error, "failed to cache kline data");
         }
     }
@@ -205,6 +226,7 @@ impl PanBanApp {
                         Ok(data) => {
                             let data = data.sanitize();
                             this.cache_kline(&data);
+                            this.detail.kline_loaded_at = Some(now_ms());
                             LoadState::Ready(data)
                         }
                         Err(error) => {
@@ -231,7 +253,12 @@ impl PanBanApp {
         let generation = self.detail.generation;
         let provider = self.provider.clone();
         let adjustment = self.detail.adjustment;
-        self.detail.kline = LoadState::Loading;
+        // Keep whatever is already drawn while the fresh series is in flight;
+        // blanking the chart for a request that normally answers in a second
+        // is worse than a candle that is a few seconds old.
+        if !matches!(self.detail.kline, LoadState::Ready(_)) {
+            self.detail.kline = LoadState::Loading;
+        }
         cx.spawn(async move |this, cx| {
             let result = provider.kline(&symbol, 240, adjustment).await;
             let _ = this.update(cx, |this, cx| {
@@ -242,11 +269,67 @@ impl PanBanApp {
                     Ok(data) => {
                         let data = data.sanitize();
                         this.cache_kline(&data);
+                        this.detail.kline_loaded_at = Some(now_ms());
                         LoadState::Ready(data)
                     }
                     Err(error) => LoadState::Failed(error.to_string()),
                 };
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Keeps the daily chart's session candle moving while the tab is open.
+    ///
+    /// The historical part of the series changes once a day; only the last
+    /// candle moves, and it moves with the session. Throttled on a slow floor
+    /// so a 3 s quote cadence cannot refetch 240 bars every tick, and silent
+    /// about failures: the chart keeps the last good series.
+    ///
+    /// A forced call skips that floor for the tick that lands on a session
+    /// edge: the closing price prints at 15:00 and must not wait out the
+    /// throttle, or the day would end on the 14:59 candle.
+    pub(crate) fn refresh_kline_if_open(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.shell.detail().is_none()
+            || self.detail.tab != DetailTab::Kline
+            || self.detail.symbol.is_none()
+        {
+            return;
+        }
+        if matches!(self.detail.kline, LoadState::Loading | LoadState::Idle) {
+            return;
+        }
+        if !force
+            && let Some(loaded_at) = self.detail.kline_loaded_at
+            && now_ms().saturating_sub(loaded_at) < KLINE_REFRESH_MS
+        {
+            return;
+        }
+        let Some(symbol) = self.detail.symbol.clone() else {
+            return;
+        };
+        let generation = self.detail.generation;
+        let provider = self.provider.clone();
+        let adjustment = self.detail.adjustment;
+        cx.spawn(async move |this, cx| {
+            let result = provider.kline(&symbol, 240, adjustment).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.detail.generation != generation || this.detail.tab != DetailTab::Kline {
+                    return;
+                }
+                match result {
+                    Ok(data) => {
+                        let data = data.sanitize();
+                        this.cache_kline(&data);
+                        this.detail.kline = LoadState::Ready(data);
+                        this.detail.kline_loaded_at = Some(now_ms());
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        warn!(%error, "failed to refresh the daily chart");
+                    }
+                }
             });
         })
         .detach();

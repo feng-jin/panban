@@ -159,6 +159,28 @@ impl KlineData {
     pub fn last(&self) -> Option<&Bar> {
         self.bars.last()
     }
+
+    /// Folds the provider's own in-progress session bar into the series.
+    ///
+    /// Not every daily endpoint publishes the current session — Sina's only
+    /// shows up after the close — while the same provider already knows today's
+    /// open/high/low/last/volume from its real-time feed. The provider turns
+    /// that snapshot into a bar and hands it here.
+    ///
+    /// The bar is appended **only when the series has no bar for that trading
+    /// day**. A bar the provider did publish always wins, so a later refresh
+    /// that carries the official close replaces the synthesized bar instead of
+    /// leaving two candles on the same date.
+    pub fn with_session_bar(mut self, session: Option<Bar>) -> Self {
+        let Some(bar) = session else {
+            return self;
+        };
+        if self.bars.iter().any(|held| held.timestamp == bar.timestamp) {
+            return self;
+        }
+        self.bars.push(bar);
+        self.sanitize()
+    }
 }
 
 /// A price axis range with a little breathing room.
@@ -338,6 +360,35 @@ mod tests {
         assert_eq!(repaired.close, 11.5);
         assert_eq!(repaired.open, 10.0);
         assert_eq!(repaired.high, 12.0);
+    }
+
+    #[test]
+    fn a_session_bar_fills_a_missing_day_and_never_overwrites_an_official_one() {
+        let series = || KlineData {
+            symbol: symbol(),
+            adjustment: Adjustment::None,
+            bars: vec![bar(100, 10.0, 11.0, 9.0, 10.5)],
+        };
+        // Built from the provider's own snapshot: open/high/low/last/volume.
+        let session = bar(200, 10.5, 12.0, 10.0, 11.8);
+
+        let filled = series().with_session_bar(Some(session));
+        assert_eq!(filled.bars.len(), 2);
+        assert_eq!(filled.bars[1].timestamp, 200);
+        assert_eq!(filled.bars[1].close, 11.8);
+
+        // The day the vendor already published keeps the vendor's numbers.
+        let official = bar(200, 10.5, 12.2, 10.0, 12.1);
+        let kept = KlineData {
+            bars: vec![bar(100, 10.0, 11.0, 9.0, 10.5), official],
+            ..series()
+        }
+        .with_session_bar(Some(session));
+        assert_eq!(kept.bars.len(), 2, "one candle per trading day");
+        assert_eq!(kept.bars[1].close, 12.1, "the official close wins");
+
+        // A suspended or pre-open snapshot has no bar to contribute.
+        assert_eq!(series().with_session_bar(None).bars.len(), 1);
     }
 
     #[test]

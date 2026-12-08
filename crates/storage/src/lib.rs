@@ -503,7 +503,16 @@ impl Store {
         Ok(Some(data))
     }
 
-    pub fn save_kline(&mut self, data: &KlineData, fetched_at: i64) -> Result<(), StorageError> {
+    /// Caches a daily series under **the adjustment the caller requested**,
+    /// which is not always the one the payload carries: a provider without
+    /// adjustment support (Sina) answers every request with unadjusted bars, so
+    /// keying on the payload would make a forward-adjusted lookup miss forever.
+    pub fn save_kline(
+        &mut self,
+        data: &KlineData,
+        requested: Adjustment,
+        fetched_at: i64,
+    ) -> Result<(), StorageError> {
         let payload = serde_json::to_string(data)
             .map_err(|error| StorageError::Corrupt(format!("serialising kline cache: {error}")))?;
         self.conn.execute(
@@ -513,7 +522,7 @@ impl Store {
              fetched_at = excluded.fetched_at, version = excluded.version",
             params![
                 symbol_key(&data.symbol),
-                adjustment_key(data.adjustment),
+                adjustment_key(requested),
                 payload,
                 fetched_at,
                 CACHE_PAYLOAD_VERSION
@@ -546,6 +555,17 @@ impl Store {
         let data: KlineData = serde_json::from_str(&payload)
             .map_err(|error| StorageError::Corrupt(format!("kline cache: {error}")))?;
         Ok(Some(data))
+    }
+
+    /// Drops both series caches.
+    ///
+    /// Called when the data source changes: a cached series belongs to the
+    /// provider that fetched it, and painting another source's bars - even for
+    /// a single frame - is exactly the mixing this app does not do.
+    pub fn clear_caches(&mut self) -> Result<usize, StorageError> {
+        let intraday = self.conn.execute("DELETE FROM intraday_cache", [])?;
+        let kline = self.conn.execute("DELETE FROM kline_cache", [])?;
+        Ok(intraday + kline)
     }
 
     pub fn prune_caches(&mut self, older_than_ms: i64) -> Result<usize, StorageError> {
@@ -818,7 +838,9 @@ mod tests {
         let mut store = store();
         let now = 1_000_000i64;
         store.save_intraday(&sample_intraday(), now).unwrap();
-        store.save_kline(&sample_kline(), now).unwrap();
+        store
+            .save_kline(&sample_kline(), Adjustment::Forward, now)
+            .unwrap();
 
         assert!(
             store
@@ -853,6 +875,50 @@ mod tests {
     }
 
     #[test]
+    fn switching_sources_drops_both_caches() {
+        let mut store = store();
+        store.save_intraday(&sample_intraday(), 1_000).unwrap();
+        store
+            .save_kline(&sample_kline(), Adjustment::Forward, 1_000)
+            .unwrap();
+        assert_eq!(store.clear_caches().unwrap(), 2);
+        assert!(
+            store
+                .load_intraday(&sample_intraday().symbol, i64::MAX, 1_000)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .load_kline(&sample_kline().symbol, Adjustment::Forward, i64::MAX, 1_000)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_provider_without_adjustment_still_finds_its_own_cache() {
+        let mut store = store();
+        let now = 1_000_000i64;
+        // Sina answers a forward-adjusted request with unadjusted bars; the
+        // entry is keyed by the request, so the next lookup still hits.
+        let mut data = sample_kline();
+        data.adjustment = Adjustment::None;
+        store.save_kline(&data, Adjustment::Forward, now).unwrap();
+        let hit = store
+            .load_kline(&data.symbol, Adjustment::Forward, 60_000, now + 1_000)
+            .unwrap()
+            .expect("cached series");
+        assert_eq!(hit.adjustment, Adjustment::None);
+        assert!(
+            store
+                .load_kline(&data.symbol, Adjustment::Backward, 60_000, now)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn stale_payload_versions_are_ignored() {
         let mut store = store();
         let now = 1_000_000i64;
@@ -873,7 +939,9 @@ mod tests {
     fn pruning_removes_old_rows_only() {
         let mut store = store();
         store.save_intraday(&sample_intraday(), 1_000).unwrap();
-        store.save_kline(&sample_kline(), 5_000).unwrap();
+        store
+            .save_kline(&sample_kline(), Adjustment::Forward, 5_000)
+            .unwrap();
         assert_eq!(store.prune_caches(2_000).unwrap(), 1);
         assert!(
             store

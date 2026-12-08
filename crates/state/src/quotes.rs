@@ -123,11 +123,12 @@ impl PanBanApp {
             // the closing price is published at the edge, not before it.
             let mut last_session: Option<clock::SessionState> = None;
             loop {
-                let Some((provider, symbols, wait, should_poll, trading)) = this
+                let Some((provider, symbols, wait, should_poll, trading, session_changed)) = this
                     .update(cx, |this, _| {
                         let now = now_ms();
                         let session = clock::session_state(now);
                         let trading = clock::in_trading_window(now);
+                        let session_changed = last_session != Some(session);
                         let edge_in = (clock::next_window_edge(now) - now).max(0) as u64;
                         let wait = if trading {
                             let cadence = poll_interval(
@@ -143,7 +144,7 @@ impl PanBanApp {
                             // next edge and send nothing in between.
                             (edge_in + SETTLE_MS).min(IDLE_WAKE_MS)
                         };
-                        let should_poll = trading || last_session != Some(session);
+                        let should_poll = trading || session_changed;
                         last_session = Some(session);
                         (
                             this.provider.clone(),
@@ -151,6 +152,7 @@ impl PanBanApp {
                             Duration::from_millis(wait),
                             should_poll,
                             trading,
+                            session_changed,
                         )
                     })
                     .ok()
@@ -174,8 +176,12 @@ impl PanBanApp {
                         this.sync_menu();
                         // The intraday series only moves during continuous
                         // trading, so there is nothing to refresh otherwise.
-                        if trading && detail_tick.is_multiple_of(2) {
+                        // The session edge is the exception: the closing price
+                        // prints at 15:00, and both charts need one refresh
+                        // after it or the day ends on the 14:5x print.
+                        if (trading && detail_tick.is_multiple_of(2)) || session_changed {
                             this.refresh_intraday_if_open(cx);
+                            this.refresh_kline_if_open(session_changed, cx);
                         }
                         cx.notify();
                     })
@@ -211,6 +217,13 @@ impl PanBanApp {
         self.source_error = None;
         self.quotes = QuoteBook::default();
         self.detail = DetailState::default();
+        // The series cache belongs to the provider that filled it; keeping it
+        // would paint the previous source's bars on the next open.
+        if let Some(store) = &mut self.store
+            && let Err(error) = store.clear_caches()
+        {
+            warn!(%error, "failed to clear the series caches on a source switch");
+        }
         self.health = FeedHealth {
             market_open: clock::is_market_open(now_ms()),
             ..Default::default()

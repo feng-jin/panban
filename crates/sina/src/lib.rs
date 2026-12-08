@@ -8,6 +8,10 @@
 //!   minutes (`scale=1`), daily (`240`), weekly (`1680`) and monthly (`7200`).
 //!   It has **no** adjustment parameter: values are unadjusted.
 //!
+//! The daily series stops at the previous close, so `kline::kline` folds in the
+//! session in progress from the snapshot feed of this same provider. A chart
+//! only ever shows the configured source's own data.
+//!
 //! Units differ from Eastmoney: Sina reports volume in shares, so this crate
 //! converts to lots (手) to keep PanBan's models consistent, and daily bars
 //! carry no amount at all.
@@ -81,7 +85,9 @@ impl MarketData for SinaClient {
     }
 
     /// Sina has no adjustment endpoint; the returned series is always
-    /// [`Adjustment::None`] and the detail window labels it accordingly.
+    /// [`Adjustment::None`] and the detail window labels it accordingly. The
+    /// series ends at today, never at yesterday: a missing session bar is
+    /// filled from Sina's own snapshot.
     fn kline<'a>(
         &'a self,
         symbol: &'a Symbol,
