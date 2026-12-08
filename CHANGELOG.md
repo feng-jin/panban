@@ -3,6 +3,28 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.5.1] - 2026-12-08
+
+### Added
+
+- **chart**: Show the session in progress on the daily chart
+
+### Fixed
+
+- **deps**: Serde_json 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650
+
+## [0.5.0] - 2026-12-05
+
+### Added
+
+- **updater**: Align in-app updates on macOS and Windows
+
+## [0.4.0] - 2026-12-05
+
+### Added
+
+- **ui**: Refine desktop interactions, persistence and charts
+
 ## [0.3.2] - 2026-12-04
 
 ### Added
