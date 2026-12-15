@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
@@ -15,13 +16,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::DataSource;
 use panban_platform::{NativeWindow, WindowController};
-use tracing::warn;
+use tracing::{error, info, warn};
 
 use crate::theme;
 use panban_state::{DisplayStyle, PanBanApp, REFRESH_CHOICES};
 
 const WIDTH: f32 = 340.0;
-const HEIGHT: f32 = 764.0;
+const HEIGHT: f32 = 796.0;
 
 pub struct SettingsWindow {
     app: Entity<PanBanApp>,
@@ -91,26 +92,24 @@ impl SettingsWindow {
         // Escape closes the panel, matching the floating window's habit. The
         // interceptor is app-wide, so it is scoped to this window's id.
         let settings_id = window.window_handle().window_id();
-        let escape = cx.intercept_keystrokes(move |event, window, _cx| {
+        let escape = cx.intercept_keystrokes(move |event, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
             if window.window_handle().window_id() != settings_id {
                 return;
             }
-            window.remove_window();
+            crate::window_shell::close_later(window, cx);
         });
 
         // Settings belongs to the floating widget, so it follows the widget's
         // always-on-top: a panel opened from a window that floats over other
         // apps must not end up underneath them.
+        // The window was created at the floating level when the widget is on
+        // top, so only a later change of that setting needs a native call.
+        info!("opening the settings window");
         let floating = app.read(cx).settings.always_on_top;
-        let native = crate::window_shell::adopt(window, theme::RADIUS_PANEL, "settings");
-        if let Some(native) = &native
-            && let Err(error) = native.set_always_on_top(floating)
-        {
-            warn!(%error, "failed to pin the settings window on top");
-        }
+        let native = crate::window_shell::adopt(window, "settings");
 
         let observe = cx.observe(&app, move |this, app, cx| {
             // The switch can be flipped from this very panel; keep the panel on
@@ -139,11 +138,10 @@ impl SettingsWindow {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = cx;
         div()
-            .h(px(40.0))
-            .pl(px(theme::space::XL))
-            .pr(px(theme::space::M))
+            .h(px(crate::window_shell::HEADER_HEIGHT))
+            .pl_4()
+            .pr_2p5()
             .flex()
             .items_center()
             .justify_between()
@@ -160,50 +158,51 @@ impl SettingsWindow {
                         cx.listener(|_, _, window, _| window.start_window_move()),
                     )
                     .child(
-                        theme::text(theme::type_size::TITLE)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("设置"),
+                        theme::text("设置")
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
             .child(
                 theme::close_button("settings-close")
-                    .on_click(|_, window, _| window.remove_window()),
+                    .on_click(|_, window, cx| crate::window_shell::close_later(window, cx)),
             )
     }
 
     /// A small section heading. Kept a free function so the spacing rules live
     /// in one place.
-    fn section(title: &'static str) -> impl IntoElement {
+    fn section(cx: &App, title: &'static str) -> impl IntoElement {
         div()
-            .mt(px(12.0))
-            .mb(px(2.0))
-            .child(theme::caption(theme::type_size::SMALL).child(title))
+            // Four headings come from this one line; the title keeps the label
+            // inside each of them distinct in the accessibility tree.
+            .id(title)
+            .mt_4()
+            .mb_0p5()
+            .child(theme::caption(cx.theme().muted_foreground, title).text_xs())
     }
 
     fn slider_row(
         &self,
+        cx: &App,
         label: &'static str,
         percent: String,
         state: &Entity<SliderState>,
     ) -> impl IntoElement {
         div()
+            .id(label)
             .flex()
             .flex_col()
-            .gap(px(theme::space::S))
-            .py(px(theme::space::M))
+            .gap_2()
+            .py_2p5()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(theme::text(theme::type_size::BODY).child(label))
-                    .child(theme::mono(
-                        percent,
-                        theme::type_size::LABEL,
-                        theme::TEXT_MUTED,
-                    )),
+                    .child(theme::text(label).text_base())
+                    .child(theme::mono(percent, cx.theme().muted_foreground).text_sm()),
             )
-            .child(Slider::new(state).w_full())
+            .child(Slider::new(state).accessibility_label(label).w_full())
     }
 
     /// A single-choice group. Each Button keeps its own callback so pointer and
@@ -265,24 +264,31 @@ impl Render for SettingsWindow {
             _ => "检查更新",
         };
         let (update_text, update_color) = match &app.update {
-            panban_state::UpdateStatus::Idle => (String::new(), theme::TEXT_FAINT),
-            panban_state::UpdateStatus::Checking => ("检查中…".to_string(), theme::TEXT_MUTED),
-            panban_state::UpdateStatus::UpToDate => ("已是最新".to_string(), theme::TEXT_MUTED),
+            panban_state::UpdateStatus::Idle => (String::new(), cx.theme().muted_foreground),
+            panban_state::UpdateStatus::Checking => {
+                ("检查中…".to_string(), cx.theme().muted_foreground)
+            }
+            panban_state::UpdateStatus::UpToDate => {
+                ("已是最新".to_string(), cx.theme().muted_foreground)
+            }
             panban_state::UpdateStatus::Available { version, .. } => {
                 let text = if install_supported {
                     format!("{version} 可用")
                 } else {
                     format!("{version} 可用，请从发布页手动更新")
                 };
-                (text, theme::ACCENT)
+                (text, cx.theme().primary)
             }
             panban_state::UpdateStatus::Downloading { version } => {
-                (format!("正在准备 {version}…"), theme::TEXT_MUTED)
+                (format!("正在准备 {version}…"), cx.theme().muted_foreground)
             }
-            panban_state::UpdateStatus::ReadyToRestart { version } => {
-                (format!("{version} 已就绪，重启完成更新"), theme::ACCENT)
+            panban_state::UpdateStatus::ReadyToRestart { version } => (
+                format!("{version} 已就绪，重启完成更新"),
+                cx.theme().primary,
+            ),
+            panban_state::UpdateStatus::Failed(error) => {
+                (error.clone(), cx.theme().warning_foreground)
             }
-            panban_state::UpdateStatus::Failed(error) => (error.clone(), theme::WARN),
         };
 
         let source_chips = self.chips(
@@ -351,8 +357,8 @@ impl Render for SettingsWindow {
             .size_full()
             .flex()
             .flex_col()
-            .rounded(px(theme::RADIUS_PANEL))
-            .bg(rgba(theme::PANEL))
+            .rounded(cx.theme().radius_lg)
+            .bg(cx.theme().background)
             .child(self.header(cx))
             .child(
                 div()
@@ -361,26 +367,32 @@ impl Render for SettingsWindow {
                     .min_h(px(0.0))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px(px(theme::space::XXL))
-                    .pb(px(theme::space::L))
+                    .px_5()
+                    .pb_3()
                     .when_some(storage_error, |this, error| {
                         this.child(
                             div()
-                                .mb(px(theme::space::S))
-                                .px(px(theme::space::M))
-                                .py(px(theme::space::M))
-                                .rounded(px(6.0))
-                                .bg(rgba(theme::WARN_TINT))
-                                .text_size(px(theme::type_size::CAPTION))
-                                .text_color(rgba(theme::WARN))
-                                .child(format!("本地存储异常：{error}；部分更改可能未保存")),
+                                .mb_2()
+                                .px_2p5()
+                                .py_2p5()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().warning)
+                                .child(
+                                    theme::caption(
+                                        cx.theme().muted_foreground,
+                                        format!("本地存储异常：{error}；部分更改可能未保存"),
+                                    )
+                                    .text_color(cx.theme().warning_foreground),
+                                ),
                         )
                     })
-                    .child(Self::section("窗口"))
+                    .child(Self::section(cx, "窗口"))
                     .child(theme::setting_row(
+                        cx,
                         "始终置顶",
                         "浮在其他窗口之上",
                         Switch::new("settings-top")
+                            .accessibility_label("始终置顶")
                             .checked(always_on_top)
                             .small()
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -389,9 +401,11 @@ impl Render for SettingsWindow {
                             })),
                     ))
                     .child(theme::setting_row(
+                        cx,
                         "点击穿透",
                         "鼠标点击落到下层应用",
                         Switch::new("settings-passthrough")
+                            .accessibility_label("点击穿透")
                             .checked(passthrough)
                             .small()
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -400,9 +414,11 @@ impl Render for SettingsWindow {
                             })),
                     ))
                     .child(theme::setting_row(
+                        cx,
                         "紧凑悬浮窗",
                         "更小的窗口、行高与字号",
                         Switch::new("settings-compact")
+                            .accessibility_label("紧凑悬浮窗")
                             .checked(compact)
                             .small()
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
@@ -410,17 +426,20 @@ impl Render for SettingsWindow {
                             })),
                     ))
                     .child(theme::setting_row(
+                        cx,
                         "锁定位置",
                         "拖动标题栏不再移动窗口",
                         Switch::new("settings-locked")
+                            .accessibility_label("锁定位置")
                             .checked(locked)
                             .small()
                             .on_change(cx.listener(|this, checked: &bool, _, cx| {
                                 this.app.update(cx, |app, cx| app.set_locked(*checked, cx));
                             })),
                     ))
-                    .child(self.slider_row("悬浮窗不透明度", opacity_percent, &self.opacity))
+                    .child(self.slider_row(cx, "悬浮窗不透明度", opacity_percent, &self.opacity))
                     .child(self.slider_row(
+                        cx,
                         "详情窗不透明度",
                         detail_opacity_percent,
                         &self.detail_opacity,
@@ -429,29 +448,27 @@ impl Render for SettingsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(theme::space::XS))
-                            .py(px(theme::space::M))
+                            .gap_1()
+                            .py_2p5()
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(theme::text(theme::type_size::BODY).child("显示风格"))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(theme::space::XS))
-                                            .child(style_chips),
-                                    ),
+                                    .child(theme::text("显示风格").text_base())
+                                    .child(div().flex().items_center().gap_1().child(style_chips)),
                             )
                             .child(
-                                theme::caption(theme::type_size::SMALL)
-                                    .child("低调：价格不染色；极简：只靠正负号"),
+                                theme::caption(
+                                    cx.theme().muted_foreground,
+                                    "低调：价格不染色；极简：只靠正负号",
+                                )
+                                .text_xs(),
                             ),
                     )
-                    .child(Self::section("启动与刷新"))
+                    .child(Self::section(cx, "启动与刷新"))
                     .child(theme::setting_row(
+                        cx,
                         "开机自动启动",
                         "登录后自动打开盘伴",
                         Switch::new("settings-autostart")
@@ -464,10 +481,8 @@ impl Render for SettingsWindow {
                     ))
                     .when_some(autostart_error, |this, error| {
                         this.child(
-                            div()
-                                .text_size(px(theme::type_size::CAPTION))
-                                .text_color(rgba(theme::WARN))
-                                .child(error),
+                            theme::caption(cx.theme().muted_foreground, error)
+                                .text_color(cx.theme().warning_foreground),
                         )
                     })
                     .child(
@@ -475,117 +490,111 @@ impl Render for SettingsWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .py(px(theme::space::M))
+                            .py_2p5()
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(theme::space::XXS))
-                                    .child(theme::text(theme::type_size::BODY).child("刷新频率"))
+                                    .gap_0p5()
+                                    .child(theme::text("刷新频率").text_base())
                                     .child(
-                                        theme::caption(theme::type_size::SMALL)
-                                            .child("隐藏时自动降到 15 秒"),
+                                        theme::caption(
+                                            cx.theme().muted_foreground,
+                                            "隐藏时自动降到 15 秒",
+                                        )
+                                        .text_xs(),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(theme::space::XS))
-                                    .child(refresh_chips),
-                            ),
+                            .child(div().flex().items_center().gap_1().child(refresh_chips)),
                     )
-                    .child(Self::section("行情"))
+                    .child(Self::section(cx, "行情"))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(theme::space::XS))
-                            .py(px(theme::space::M))
+                            .gap_1()
+                            .py_2p5()
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(theme::text(theme::type_size::BODY).child("数据源"))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(theme::space::XS))
-                                            .child(source_chips),
-                                    ),
+                                    .child(theme::text("数据源").text_base())
+                                    .child(div().flex().items_center().gap_1().child(source_chips)),
                             )
                             .child(
-                                theme::caption(theme::type_size::SMALL).child(data_source.note()),
+                                theme::caption(cx.theme().muted_foreground, data_source.note())
+                                    .text_xs(),
                             )
                             .when_some(source_error, |this, error| {
                                 this.child(
                                     div()
-                                        .text_size(px(theme::type_size::CAPTION))
-                                        .text_color(rgba(theme::WARN))
+                                        .text_xs()
+                                        .text_color(cx.theme().warning_foreground)
                                         .child(error),
                                 )
                             }),
                     )
-                    .child(Self::section("快捷键"))
+                    .child(Self::section(cx, "快捷键"))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .py(px(theme::space::M))
+                            .py_2p5()
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(theme::space::XXS))
-                                    .child(theme::text(theme::type_size::BODY).child("唤回窗口"))
-                                    .child(theme::caption(theme::type_size::SMALL).child(
-                                        match &hotkey_error {
-                                            Some(error) => error.clone(),
-                                            None => "点击穿透后按它恢复交互".to_string(),
-                                        },
-                                    )),
+                                    .gap_0p5()
+                                    .child(theme::text("唤回窗口").text_base())
+                                    .child(
+                                        theme::caption(
+                                            cx.theme().muted_foreground,
+                                            match &hotkey_error {
+                                                Some(error) => error.clone(),
+                                                None => "点击穿透后按它恢复交互".to_string(),
+                                            },
+                                        )
+                                        .text_xs(),
+                                    ),
                             )
-                            .child(theme::mono(
-                                hotkey,
-                                11.0,
-                                if hotkey_error.is_some() {
-                                    theme::WARN
-                                } else {
-                                    theme::TEXT
-                                },
-                            )),
+                            .child(
+                                theme::mono(
+                                    hotkey,
+                                    if hotkey_error.is_some() {
+                                        cx.theme().warning_foreground
+                                    } else {
+                                        cx.theme().foreground
+                                    },
+                                )
+                                .text_sm(),
+                            ),
                     ),
             )
             .child(
                 div()
-                    .px(px(theme::space::XXL))
-                    .pb(px(theme::space::XL))
-                    .pt(px(theme::space::S))
+                    .px_5()
+                    .pb_4()
+                    .pt_2()
                     .border_t(px(1.0))
-                    .border_color(rgba(theme::SURFACE))
+                    .border_color(cx.theme().secondary)
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_size(px(theme::type_size::CAPTION))
-                            .text_color(rgba(theme::TEXT_FAINT))
-                            .child(format!("盘伴 v{}", env!("CARGO_PKG_VERSION"))),
+                        theme::caption(
+                            cx.theme().muted_foreground,
+                            format!("盘伴 v{}", env!("CARGO_PKG_VERSION")),
+                        )
+                        .text_color(cx.theme().muted_foreground),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(theme::space::S))
-                            .child(
-                                div()
-                                    .text_size(px(theme::type_size::CAPTION))
-                                    .text_color(rgba(update_color))
-                                    .child(update_text),
-                            )
+                            .gap_2()
+                            .child(theme::caption(update_color, update_text).text_xs())
                             .child(
                                 Button::new("check-updates")
                                     .label(update_action)
@@ -616,42 +625,35 @@ impl Render for SettingsWindow {
 /// floating window accepts first mouse), so the panel has to bring PanBan
 /// forward itself. Otherwise it is created — or re-ordered — behind the app the
 /// user is looking at, and clicking the gear again changes nothing.
-pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
+pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     if let Some(handle) = app.read(cx).settings_window() {
-        if handle
+        handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
-            .is_ok()
-        {
-            return Ok(());
-        }
-        app.update(cx, |app, _| app.set_settings_window(None));
+            .ok();
+        return;
     }
 
     let window_size = size(px(WIDTH), px(HEIGHT));
     let bounds = Bounds::centered(None, window_size, cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(crate::window_shell::titlebar("盘伴 设置")),
-        kind: WindowKind::Normal,
-        focus: true,
-        show: true,
-        is_resizable: false,
-        window_background: WindowBackgroundAppearance::Blurred,
-        app_owns_titlebar_drag: true,
-        ..Default::default()
-    };
+    let floating = app.read(cx).settings.always_on_top;
+    let options = crate::window_shell::panel_options("盘伴 设置", bounds, floating);
 
     // `focus: true` only makes the new window key inside PanBan; the app itself
     // has to be active before macOS orders it in front of the current app.
     cx.activate(true);
     let app_for_window = app.clone();
-    let (handle, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| SettingsWindow::new(app_for_window, window, cx))
+    });
+    cx.spawn(async move |cx| match opened.await {
+        Ok((handle, _view)) => {
+            app.update(cx, |app, _| app.set_settings_window(Some(handle)));
+            // Order the fresh window front explicitly: a first click that
+            // arrives while another app owns the screen must still leave the
+            // panel visible.
+            let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
+        }
+        Err(error) => error!(%error, "failed to open the settings window"),
     })
-    .map_err(|error| anyhow::anyhow!("open_window failed: {error}"))?;
-    app.update(cx, |app, _| app.set_settings_window(Some(handle)));
-    // Order the fresh window front explicitly: a first click that arrives while
-    // another app owns the screen must still leave the panel visible.
-    let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
-    Ok(())
+    .detach();
 }

@@ -26,6 +26,7 @@ pub use errors::EastmoneyError;
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_core::{MarketData, MarketError, MarketFuture, Quote, SearchHit};
 use panban_watchlist::Symbol;
+use tracing::debug;
 
 impl From<EastmoneyError> for MarketError {
     fn from(error: EastmoneyError) -> Self {
@@ -33,7 +34,7 @@ impl From<EastmoneyError> for MarketError {
             EastmoneyError::Network(message) => {
                 // The transport message contains the full request URL; keep it
                 // at debug level while the state layer reports one user-facing warning.
-                tracing::debug!(%message, "eastmoney transport error");
+                debug!(%message, "eastmoney transport error");
                 MarketError::Network("网络连接失败，请检查网络后重试".into())
             }
             EastmoneyError::Http(status) => MarketError::Http(status),

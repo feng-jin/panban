@@ -83,10 +83,7 @@ fn main() {
             info!("building application state");
             let app = cx.new(|cx| panban_state::PanBanApp::new(factory, store, cx));
             info!("opening the main window");
-            match panban_ui::main_window::open(app, None, true, cx) {
-                Ok(()) => info!("main window opened"),
-                Err(error) => error!(%error, "failed to open the main window"),
-            }
+            panban_ui::main_window::open(app, None, true, cx);
             // After the window exists: GPUI sets the activation policy during
             // start-up, which resets the Dock tile.
             panban_platform::app_icon::install();

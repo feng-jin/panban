@@ -45,6 +45,8 @@ panban-sina      --+--> panban-http   one throttled, retrying client
 | A view has no platform branches | no `#[cfg(target_os)]` in `crates/ui`; the guard greps for it |
 | The adopted window has one owner | `shell::MainWindow` holds the native handle, the GPUI handle and the id; there is no state where one exists without the others |
 | The state cannot open a window | `Shell` has no `open`; window-level actions are `UiRequest`s the view performs |
+| A window close cannot kill the process | every user-driven close goes through `window_shell::close_later`, which removes the window on the next tick instead of inside the AppKit display cycle |
+| Closing a window cannot abort on a Touch Bar Mac | `patches/accesskit_macos` carries the upstream 0.27.2 teardown fix for the dynamic NSView subclass AppKit's Touch Bar KVO wraps |
 | A slow refresh cannot erase good quotes | `QuoteBook::apply` merges and keeps rows a refresh did not return |
 | Stale async responses are dropped | a `generation` counter per search and per detail load |
 | Window geometry survives close and quit | a 750ms coalescing task plus close/quit flushes; saved checkpoints advance only after SQLite succeeds |
@@ -72,6 +74,31 @@ transient interaction state, while `PanBanApp` remains the only owner of search
 results. Whole-window level, alpha, click-through, non-destructive hide and the
 blurred native backdrop stay in `platform`; presenting a window and all window
 geometry use GPUI's public API.
+
+## How a view is styled
+
+One home per decision, so a redraw never invents a value:
+
+| What | Where it comes from | What a view must not do |
+| ---- | ------------------- | ----------------------- |
+| Colour | a role on `cx.theme()` | write `rgba`, `hsla` or a hex value |
+| Spacing | the rem scale (`p_4()`, `gap_2()`, …) | space a layout with `px()` |
+| Type size | the scale classes (`text_xs()`, `text_sm()`, …) | set `text_size(px(…))` |
+| Corner radius | `cx.theme().radius` / `radius_lg` | pick a radius per call site |
+| Icons, menus, switches, sliders, tabs | the GPUI Kit component | rebuild one from a `div` |
+| The palette itself | `crates/ui/src/theme.rs` | read a palette constant anywhere else |
+
+`Theme::font_size` is the single scale control: because every gap and size is
+expressed in rem, changing that one value resizes the whole UI in proportion.
+The floating window's density profiles (`MainLayout`) select steps on the same
+scale; `every_type_step_sits_on_the_framework_scale` keeps them there.
+
+A control built from plain elements must be operable and announceable, not just
+clickable: `role(...)`, `aria_label(...)`, a `tab_stop` focus handle with
+`track_focus`, and the Kit's `focus_ring_style` on keyboard focus. The watchlist
+row in `main_window/list.rs` is the reference — its stable id, role, label,
+handle and single `on_click` give pointer, Enter, Space and assistive-technology
+activation through one path.
 
 ## Adding something
 

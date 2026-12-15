@@ -24,16 +24,18 @@ pub struct MainLayout {
     pub body_bottom: f32,
     pub radius: f32,
     pub row_radius: f32,
-    pub list_font: f32,
-    pub secondary_font: f32,
-    pub board_font: f32,
-    pub badge_font: f32,
+    /// Type sizes as rem multipliers: the framework's scale is the vocabulary,
+    /// and the profile only picks a step on it.
+    pub list_rem: f32,
+    pub secondary_rem: f32,
+    pub board_rem: f32,
+    pub badge_rem: f32,
     pub strip_pad: f32,
     pub row_pad: f32,
     pub menu_width: f32,
     pub preview_width: f32,
-    pub warning_font: f32,
-    pub empty_font: f32,
+    pub warning_rem: f32,
+    pub empty_rem: f32,
 }
 
 impl MainLayout {
@@ -50,16 +52,16 @@ impl MainLayout {
         body_bottom: 6.0,
         radius: 14.0,
         row_radius: 7.0,
-        list_font: 12.0,
-        secondary_font: 8.8,
-        board_font: 7.8,
-        badge_font: 8.5,
+        list_rem: 1.0,
+        secondary_rem: 0.75,
+        board_rem: 0.625,
+        badge_rem: 0.625,
         strip_pad: 4.0,
         row_pad: 8.0,
         menu_width: 150.0,
         preview_width: 196.0,
-        warning_font: 10.5,
-        empty_font: 12.0,
+        warning_rem: 0.875,
+        empty_rem: 1.0,
     };
 
     pub const COMPACT: Self = Self {
@@ -74,16 +76,16 @@ impl MainLayout {
         body_bottom: 4.0,
         radius: 11.0,
         row_radius: 6.0,
-        list_font: 11.0,
-        secondary_font: 8.0,
-        board_font: 7.0,
-        badge_font: 7.0,
+        list_rem: 0.875,
+        secondary_rem: 0.625,
+        board_rem: 0.5,
+        badge_rem: 0.5,
         strip_pad: 3.0,
         row_pad: 6.0,
         menu_width: 128.0,
         preview_width: 138.0,
-        warning_font: 9.5,
-        empty_font: 11.0,
+        warning_rem: 0.75,
+        empty_rem: 0.875,
     };
 
     pub fn for_compact(compact: bool) -> Self {
@@ -121,6 +123,26 @@ mod tests {
     use super::{MainLayout, VISIBLE_ROWS};
 
     #[test]
+    fn every_type_step_sits_on_the_framework_scale() {
+        // The profiles pick a step on GPUI's rem scale, whose smallest step is
+        // 0.125rem. A value in between would render at a size no other surface
+        // can name, and changing the base font could not keep the rhythm.
+        for layout in [MainLayout::STANDARD, MainLayout::COMPACT] {
+            for rem in [
+                layout.list_rem,
+                layout.secondary_rem,
+                layout.board_rem,
+                layout.badge_rem,
+                layout.warning_rem,
+                layout.empty_rem,
+            ] {
+                assert!(rem > 0.0);
+                assert_eq!((rem * 8.0).fract(), 0.0, "{rem} is off the rem scale");
+            }
+        }
+    }
+
+    #[test]
     fn profiles_fit_exactly_two_rows() {
         // The literal heights are the chrome plus exactly VISIBLE_ROWS rows;
         // they move only when the chrome does, which is why this test exists.
@@ -135,7 +157,7 @@ mod tests {
         assert!(compact.compact);
         assert!(compact.width < standard.width);
         assert!(compact.row < standard.row);
-        assert!(compact.list_font < standard.list_font);
+        assert!(compact.list_rem < standard.list_rem);
         assert_eq!(VISIBLE_ROWS, 2);
     }
 }

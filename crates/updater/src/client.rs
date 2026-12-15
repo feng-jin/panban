@@ -37,12 +37,6 @@ impl UpdateClient {
         })
     }
 
-    /// Overrides the manifest location (used by tests and mirrors).
-    pub fn with_manifest_url(mut self, url: impl Into<String>) -> Self {
-        self.manifest_url = url.into();
-        self
-    }
-
     pub fn check(&self, current_version: &str) -> Result<CheckOutcome, UpdateError> {
         let body = self.get_bytes(&self.manifest_url)?;
         let signature_url = format!("{}.sig", self.manifest_url);

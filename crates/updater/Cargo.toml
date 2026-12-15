@@ -16,7 +16,5 @@ sha2 = "0.10"
 base64 = "0.22"
 hex = "0.4"
 tracing.workspace = true
-# Same TLS stack as the quote providers: native-tls (Security.framework /
-# Schannel). reqwest 0.13 defaults to rustls+aws-lc, whose C build breaks
-# `cargo check --target x86_64-pc-windows-msvc` from macOS.
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "charset", "http2", "system-proxy", "native-tls"] }
+# The updater blocks on a signed manifest outside the GPUI event loop.
+reqwest = { workspace = true, features = ["blocking"] }

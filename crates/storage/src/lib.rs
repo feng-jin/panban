@@ -11,6 +11,7 @@ use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_watchlist::{Market, Symbol, WatchItem};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
+use tracing::{debug, warn};
 
 pub const CURRENT_SCHEMA_VERSION: i64 = 2;
 /// Bump when cached payloads change shape; old rows are then ignored.
@@ -143,9 +144,9 @@ impl Store {
         let mut store = Self::open(Self::default_path()?)?;
         // Cached series for symbols the user stopped watching would otherwise
         // stay in the file for the lifetime of the install.
-        let cutoff = now_ms() - 30 * 24 * 60 * 60 * 1000;
+        let cutoff = panban_core::clock::now_ms() - 30 * 24 * 60 * 60 * 1000;
         if let Err(error) = store.prune_caches(cutoff) {
-            tracing::warn!(%error, "failed to prune the quote caches");
+            warn!(%error, "failed to prune the quote caches");
         }
         Ok(store)
     }
@@ -251,7 +252,7 @@ impl Store {
         for row in rows {
             let (code, market, name, added_at) = row?;
             let Some(market) = market_from_key(&market) else {
-                tracing::warn!(%code, %market, "skipping watchlist row with unknown market");
+                warn!(%code, %market, "skipping watchlist row with unknown market");
                 continue;
             };
             items.push(WatchItem::new(Symbol::new(code, market), name, added_at));
@@ -342,7 +343,7 @@ impl Store {
                 "launch_at_login" => settings.launch_at_login = value == "true",
                 "profile_initialized" => settings.profile_initialized = value == "true",
                 "data_source" if !value.trim().is_empty() => settings.data_source = value,
-                other => tracing::debug!(key = other, "ignoring unknown setting"),
+                other => debug!(key = other, "ignoring unknown setting"),
             }
         }
         settings.opacity = finite_clamped(
@@ -579,13 +580,6 @@ impl Store {
         )?;
         Ok(intraday + kline)
     }
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 fn market_key(market: Market) -> &'static str {

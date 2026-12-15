@@ -11,7 +11,7 @@
 //! line per stock. Fields used here: 0 name, 1 open, 2 previous close, 3 last,
 //! 4 high, 5 low, 8 volume (shares), 9 amount (yuan), 30 date, 31 time.
 
-use chrono::{FixedOffset, NaiveDateTime, TimeZone};
+use chrono::NaiveDateTime;
 use panban_core::Quote;
 use panban_watchlist::Symbol;
 
@@ -127,20 +127,15 @@ fn parse_fields(symbol: &Symbol, payload: &str) -> Option<Quote> {
         volume: (shares / 100.0).max(0.0),
         amount,
         turnover: None,
-        updated_at: parse_updated_at(fields[30], fields[31]).unwrap_or_else(crate::now_ms),
+        updated_at: parse_updated_at(fields[30], fields[31])
+            .unwrap_or_else(panban_core::clock::now_ms),
     })
 }
 
 fn parse_updated_at(date: &str, time: &str) -> Option<i64> {
-    let offset = FixedOffset::east_opt(8 * 3600)?;
     let value = format!("{} {}", date.trim(), time.trim());
     let naive = NaiveDateTime::parse_from_str(&value, "%Y-%m-%d %H:%M:%S").ok()?;
-    Some(
-        offset
-            .from_local_datetime(&naive)
-            .single()?
-            .timestamp_millis(),
-    )
+    Some(panban_core::clock::market_ms(naive))
 }
 
 #[cfg(test)]

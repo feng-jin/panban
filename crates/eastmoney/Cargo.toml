@@ -12,11 +12,10 @@ panban-core.workspace = true
 panban-chart.workspace = true
 panban-watchlist.workspace = true
 panban-http.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 
 [dev-dependencies]
-futures-lite = "2"
+futures-lite.workspace = true

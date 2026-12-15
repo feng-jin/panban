@@ -24,14 +24,8 @@ pub mod quote;
 pub mod search;
 
 pub use client::SinaClient;
-
-pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
-}
 pub use errors::SinaError;
+use tracing::debug;
 
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_core::{MarketData, MarketError, MarketFuture, Quote, SearchHit};
@@ -61,7 +55,7 @@ impl From<SinaError> for MarketError {
     fn from(error: SinaError) -> Self {
         match error {
             SinaError::Network(message) => {
-                tracing::debug!(%message, "sina transport error");
+                debug!(%message, "sina transport error");
                 MarketError::Network("网络连接失败，请检查网络后重试".into())
             }
             SinaError::Http(status) => MarketError::Http(status),

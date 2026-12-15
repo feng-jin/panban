@@ -73,8 +73,8 @@ impl TrayMenuTarget {
 pub struct TrayRegistration {
     item: Retained<NSStatusItem>,
     // Menus do not retain their target or delegate; keep both alive here.
-    target: Retained<TrayMenuTarget>,
-    menu: Retained<NSMenu>,
+    _target: Retained<TrayMenuTarget>,
+    _menu: Retained<NSMenu>,
 }
 
 fn menu_item(
@@ -189,12 +189,15 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
 
     item.setMenu(Some(&menu));
 
-    Ok(TrayRegistration { item, target, menu })
+    Ok(TrayRegistration {
+        item,
+        _target: target,
+        _menu: menu,
+    })
 }
 
 impl Drop for TrayRegistration {
     fn drop(&mut self) {
-        let _ = (&self.menu, &self.target);
         let status_bar = NSStatusBar::systemStatusBar();
         status_bar.removeStatusItem(&self.item);
     }

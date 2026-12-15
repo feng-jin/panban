@@ -16,12 +16,13 @@ mod imp {
     use objc2::AnyThread;
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::{MainThreadMarker, NSData};
+    use tracing::{debug, warn};
 
     /// Icon used by the Dock and the app switcher. Reuses the 1024px master,
     /// the same artwork `assets/icon.icns` is built from.
     pub fn install() {
         let Some(mtm) = MainThreadMarker::new() else {
-            tracing::warn!("app icon must be installed on the main thread");
+            warn!("app icon must be installed on the main thread");
             return;
         };
         let bytes = include_bytes!("../../../assets/icon.png");
@@ -29,7 +30,7 @@ mod imp {
             NSData::dataWithBytes_length(bytes.as_ptr() as *const std::ffi::c_void, bytes.len())
         };
         let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
-            tracing::warn!("embedded app icon could not be decoded");
+            warn!("embedded app icon could not be decoded");
             return;
         };
         let app = NSApplication::sharedApplication(mtm);
@@ -37,7 +38,7 @@ mod imp {
         // Read it back: a silently ignored assignment would otherwise only show
         // up as a generic Dock tile.
         let applied = app.applicationIconImage().map(|image| image.size());
-        tracing::debug!(?applied, "dock icon installed");
+        debug!(?applied, "dock icon installed");
     }
 }
 

@@ -19,4 +19,4 @@ tracing.workspace = true
 chrono.workspace = true
 
 [dev-dependencies]
-futures-lite = "2"
+futures-lite.workspace = true

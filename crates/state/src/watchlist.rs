@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use panban_core::SearchHit;
+use panban_core::clock::now_ms;
 use panban_watchlist::{Symbol, WatchItem};
 use tracing::{debug, warn};
 
-use crate::{DetailState, PanBanApp, UiRequest, now_ms};
+use crate::{DetailState, PanBanApp, UiRequest};
 
 impl PanBanApp {
     pub(crate) fn persist_watchlist(&mut self) -> bool {
@@ -107,26 +108,6 @@ impl PanBanApp {
             }
         }
         cx.notify();
-    }
-
-    /// Moves a stock one slot up or down and persists the new order.
-    pub fn move_symbol(&mut self, symbol: &Symbol, delta: isize, cx: &mut Context<Self>) {
-        let Some(from) = self
-            .watchlist
-            .items()
-            .iter()
-            .position(|item| &item.symbol == symbol)
-        else {
-            return;
-        };
-        let to = from as isize + delta;
-        if to < 0 || to >= self.watchlist.len() as isize {
-            return;
-        }
-        if self.watchlist.reorder(from, to as usize) {
-            self.persist_watchlist();
-            cx.notify();
-        }
     }
 
     /// Moves `symbol` into `gap`, where `gap` is the slot before `gap` rows

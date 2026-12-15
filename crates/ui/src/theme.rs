@@ -1,66 +1,69 @@
-//! Design tokens for PanBan.
+//! PanBan's theme: the only place a colour value is written down.
 //!
-//! One place decides colour, space and type so the floating window, the detail
-//! window and the settings window stay visually consistent. The palette is a
-//! dark glass surface: almost no borders, tight vertical rhythm, and the
-//! A-share convention of red for up and green for down.
+//! The palette is installed into GPUI Kit's `Theme`, and every view reads it
+//! back by semantic role — `cx.theme().foreground`, `cx.theme().border`,
+//! `cx.theme().chart_bullish` — so changing the palette is one edit here
+//! instead of a crawl through the windows. Roles the Kit does not define
+//! (chart grid, crosshair, moving averages) are product tokens and are exposed
+//! as the small reader functions at the bottom of this file.
 //!
-//! Colours are `0xRRGGBBAA` because that is the format GPUI's `rgba()` takes.
+//! Values are written as `0xRRGGBBAA`, the format GPUI's `rgba()` takes.
 
 use std::sync::OnceLock;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Colorize, IconName, Sizable as _, Theme, ThemeMode};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme as _, Colorize, IconName, Sizable as _, Theme, ThemeMode};
 use gpui_kit::*;
 use panban_core::Direction;
 use panban_state::DisplayStyle;
 
 /// Panel surface. Alpha is deliberate: the window itself is transparent so the
-/// desktop shows through the glass.
-pub const PANEL: u32 = 0x15171CF7;
-/// Fully opaque variant for overlays that must hide the list behind them.
-pub const PANEL_SOLID: u32 = 0x15171CFA;
+/// desktop shows through the glass. This is the theme's `background` role.
+const PANEL: u32 = 0x15171CFA;
 /// Floating menus sit above the glass surface.
-pub const MENU: u32 = 0x1E2129FA;
-/// Amber wash for warnings (click-through, hotkey failure).
-pub const WARN_TINT: u32 = 0xE8B15C1F;
-pub const SURFACE: u32 = 0xFFFFFF0A;
-pub const SURFACE_HOVER: u32 = 0xFFFFFF14;
-pub const HAIRLINE: u32 = 0xFFFFFF14;
-pub const TEXT: u32 = 0xEDEFF3FF;
-pub const TEXT_MUTED: u32 = 0x8C93A0FF;
-pub const TEXT_FAINT: u32 = 0x656C78FF;
-pub const ACCENT: u32 = 0x6F87F5FF;
+const MENU: u32 = 0x1E2129FA;
+/// Amber wash behind warnings (click-through, hotkey failure) and status chips.
+const WARN_TINT: u32 = 0xE8B15C1F;
+const SURFACE: u32 = 0xFFFFFF0A;
+const SURFACE_HOVER: u32 = 0xFFFFFF14;
+const HAIRLINE: u32 = 0xFFFFFF14;
+const TEXT: u32 = 0xEDEFF3FF;
+const TEXT_MUTED: u32 = 0x8C93A0FF;
+const ACCENT: u32 = 0x6F87F5FF;
 /// Accent at 18%: the background of a selected row, quiet enough to sit under
 /// text and strong enough to differ from a plain hover.
-pub const ACCENT_TINT: u32 = 0x6F87F52E;
+const ACCENT_TINT: u32 = 0x6F87F52E;
 /// A-share convention: rising is red.
-pub const UP: u32 = 0xF0564AFF;
+const UP: u32 = 0xF0564AFF;
 /// A-share convention: falling is green.
-pub const DOWN: u32 = 0x30C27CFF;
-pub const WARN: u32 = 0xE8B15CFF;
-/// Chart grid and crosshair.
-pub const GRID: u32 = 0xFFFFFF10;
-pub const CROSSHAIR: u32 = 0xFFFFFF40;
+const DOWN: u32 = 0x30C27CFF;
+const WARN: u32 = 0xE8B15CFF;
+/// Wash behind a success chip, the green counterpart of `WARN_TINT`.
+const SUCCESS_TINT: u32 = 0x30C27C2E;
+/// Chart grid and crosshair: neutrals with no Kit role of their own.
+const GRID: u32 = 0xFFFFFF10;
+const CROSSHAIR: u32 = 0xFFFFFF40;
 /// Intraday average-price line.
-pub const AVG_LINE: u32 = 0xE8C558FF;
+const AVG_LINE: u32 = 0xE8C558FF;
 /// Daily-K MA5, MA10, MA20 and MA60, matching the common desktop chart palette.
-pub const MA_COLORS: [u32; 4] = [0x6E9EFFFF, AVG_LINE, 0xD685E8FF, 0x7DA95CFF];
-
-pub const RADIUS_PANEL: f32 = 14.0;
-pub const RADIUS_CONTROL: f32 = 8.0;
+const MA_COLORS: [u32; 4] = [0x6E9EFFFF, AVG_LINE, 0xD685E8FF, 0x7DA95CFF];
+const RADIUS_PANEL: f32 = 14.0;
+const RADIUS_CONTROL: f32 = 8.0;
 
 /// GPUI Kit picks the right monospace family per platform (Menlo on macOS,
 /// Consolas on Windows). Cache it so the price columns do not hard-code Menlo
 /// and silently fall back on Windows.
 static MONO_FAMILY: OnceLock<SharedString> = OnceLock::new();
 
+/// Installs PanBan's palette into the Kit's theme. Every window is rendered
+/// after this runs, so the roles are resolved once per process.
 pub fn install(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
         theme.radius = px(RADIUS_CONTROL);
         theme.radius_lg = px(RADIUS_PANEL);
-        theme.font_size = px(13.0);
+        theme.font_size = px(12.0);
 
         let accent = Hsla::from(rgba(ACCENT));
         theme.colors.primary = accent;
@@ -73,7 +76,7 @@ pub fn install(cx: &mut App) {
         theme.colors.button_primary_foreground = Hsla::from(rgba(0xFFFFFFFF));
         theme.colors.accent = Hsla::from(rgba(ACCENT_TINT));
         theme.colors.accent_foreground = Hsla::from(rgba(TEXT));
-        theme.colors.background = Hsla::from(rgba(PANEL_SOLID));
+        theme.colors.background = Hsla::from(rgba(PANEL));
         theme.colors.foreground = Hsla::from(rgba(TEXT));
         theme.colors.popover = Hsla::from(rgba(MENU));
         theme.colors.popover_foreground = Hsla::from(rgba(TEXT));
@@ -91,133 +94,153 @@ pub fn install(cx: &mut App) {
         theme.colors.chart_grid = Hsla::from(rgba(GRID));
         theme.colors.ring = accent;
         theme.colors.selection = accent.alpha(0.28);
+
+        // The status families are washes with saturated text, which is how a
+        // chip or a hint is drawn. Mapping them lets a Kit component (Tag,
+        // Alert, Notification) inherit PanBan's palette instead of the Kit's
+        // own dark theme.
+        let warning = Hsla::from(rgba(WARN_TINT));
+        theme.colors.warning = warning;
+        theme.colors.warning_hover = warning.lighten(0.05);
+        theme.colors.warning_active = warning.darken(0.05);
+        theme.colors.warning_foreground = Hsla::from(rgba(WARN));
+
+        let success = Hsla::from(rgba(SUCCESS_TINT));
+        theme.colors.success = success;
+        theme.colors.success_hover = success.lighten(0.05);
+        theme.colors.success_active = success.darken(0.05);
+        theme.colors.success_foreground = Hsla::from(rgba(DOWN));
+
+        // The caret in the palette's query field.
+        theme.colors.caret = accent;
     });
     let _ = MONO_FAMILY.set(Theme::global(cx).mono_font_family.clone());
 }
 
-/// The muted pair the discreet style uses: the same convention, drained of
-/// saturation so the colour reads as a tint rather than a warning.
-pub const UP_MUTED: u32 = 0xC9736BFF;
-pub const DOWN_MUTED: u32 = 0x6FA98BFF;
+/// Chart crosshair: a neutral a little stronger than the grid, which the Kit
+/// has no role for.
+pub fn crosshair() -> Hsla {
+    Hsla::from(rgba(CROSSHAIR))
+}
 
-/// Colour for a price change under the chosen style.
-pub fn change_color(style: DisplayStyle, direction: Direction) -> u32 {
-    match (style, direction) {
-        (DisplayStyle::Standard, Direction::Up) => UP,
-        (DisplayStyle::Standard, Direction::Down) => DOWN,
-        (DisplayStyle::Discreet, Direction::Up) => UP_MUTED,
-        (DisplayStyle::Discreet, Direction::Down) => DOWN_MUTED,
-        // Minimal has no hue at all: the sign in the text says which way.
-        (_, Direction::Flat) => TEXT_MUTED,
-        (DisplayStyle::Minimal, _) => TEXT_MUTED,
+/// The intraday average-price line, which the Kit has no role for.
+pub fn avg_line() -> Hsla {
+    Hsla::from(rgba(AVG_LINE))
+}
+
+/// The daily-K moving-average series, in MA5/10/20/60 order.
+pub fn ma_colors() -> [Hsla; 4] {
+    MA_COLORS.map(|color| Hsla::from(rgba(color)))
+}
+
+/// The muted pair the discreet style uses: the A-share convention drained of
+/// saturation, so the colour reads as a tint rather than a warning.
+const UP_MUTED: u32 = 0xC9736BFF;
+const DOWN_MUTED: u32 = 0x6FA98BFF;
+
+/// The colour a price change is painted with, under the chosen style.
+///
+/// Standard is the A-share convention at full strength; discreet keeps the hue
+/// and drops the shout; minimal carries no hue at all, because the sign in the
+/// text already says which way the price moved.
+pub fn change_color(cx: &App, style: DisplayStyle, direction: Direction) -> Hsla {
+    let theme = cx.theme();
+    match move_tone(style, direction) {
+        MoveTone::Up => theme.chart_bullish,
+        MoveTone::Down => theme.chart_bearish,
+        MoveTone::DiscreetUp => Hsla::from(rgba(UP_MUTED)),
+        MoveTone::DiscreetDown => Hsla::from(rgba(DOWN_MUTED)),
+        MoveTone::Muted => theme.muted_foreground,
     }
 }
 
 /// Colour for the price itself. Only the standard style colours it; the other
 /// two keep the number neutral, which halves the coloured area on screen.
-pub fn price_color(style: DisplayStyle, direction: Direction) -> u32 {
+pub fn price_color(cx: &App, style: DisplayStyle, direction: Direction) -> Hsla {
     match style {
-        DisplayStyle::Standard => change_color(style, direction),
-        _ => TEXT,
+        DisplayStyle::Standard => change_color(cx, style, direction),
+        _ => cx.theme().foreground,
     }
 }
 
-#[cfg(test)]
-mod tests {
-    // Explicit imports: `use super::*` would pull in gpui's own #[test] macro.
-    use super::{DOWN, DOWN_MUTED, TEXT, TEXT_MUTED, UP, UP_MUTED, change_color, price_color};
-    use panban_core::Direction;
-    use panban_state::DisplayStyle;
-
-    #[test]
-    fn each_style_paints_the_same_move_differently() {
-        // The standard style is the A-share convention at full strength.
-        assert_eq!(change_color(DisplayStyle::Standard, Direction::Up), UP);
-        assert_eq!(change_color(DisplayStyle::Standard, Direction::Down), DOWN);
-        assert_eq!(price_color(DisplayStyle::Standard, Direction::Up), UP);
-
-        // The discreet style keeps the hue and drops the shout, and the price
-        // stops carrying a colour at all.
-        assert_eq!(
-            change_color(DisplayStyle::Discreet, Direction::Up),
-            UP_MUTED
-        );
-        assert_eq!(
-            change_color(DisplayStyle::Discreet, Direction::Down),
-            DOWN_MUTED
-        );
-        assert_eq!(price_color(DisplayStyle::Discreet, Direction::Up), TEXT);
-
-        // The minimal style has no hue: the sign is the only signal.
-        assert_eq!(
-            change_color(DisplayStyle::Minimal, Direction::Up),
-            TEXT_MUTED
-        );
-        assert_eq!(
-            change_color(DisplayStyle::Minimal, Direction::Down),
-            TEXT_MUTED
-        );
-        assert_eq!(price_color(DisplayStyle::Minimal, Direction::Down), TEXT);
-    }
-
-    #[test]
-    fn a_flat_move_never_borrows_a_direction_colour() {
-        for style in DisplayStyle::ALL {
-            assert_eq!(change_color(style, Direction::Flat), TEXT_MUTED);
-        }
-    }
+/// What a price move should be painted as, before it becomes a colour.
+///
+/// Kept separate from the palette so the rule can be tested without an app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoveTone {
+    Up,
+    Down,
+    DiscreetUp,
+    DiscreetDown,
+    Muted,
 }
 
-/// Spacing rhythm. Four-point steps with a half step at the tight end; the
-/// dense desktop surface needs 6/10 more often than a 8-only scale allows.
-pub mod space {
-    pub const XXS: f32 = 2.0;
-    pub const XS: f32 = 4.0;
-    pub const S: f32 = 6.0;
-    pub const M: f32 = 8.0;
-    pub const L: f32 = 10.0;
-    pub const XL: f32 = 12.0;
-    pub const XXL: f32 = 16.0;
-    pub const XXXL: f32 = 20.0;
-}
-
-/// Type roles rather than raw sizes, so a window cannot invent a 9.25pt label.
-pub mod type_size {
-    pub const FAINT: f32 = 8.5;
-    pub const CAPTION: f32 = 9.5;
-    pub const SMALL: f32 = 10.5;
-    pub const LABEL: f32 = 11.0;
-    pub const BODY: f32 = 12.0;
-    pub const TITLE: f32 = 13.0;
-    pub const HEADER: f32 = 14.0;
-    pub const HERO: f32 = 18.0;
+fn move_tone(style: DisplayStyle, direction: Direction) -> MoveTone {
+    match (style, direction) {
+        (DisplayStyle::Standard, Direction::Up) => MoveTone::Up,
+        (DisplayStyle::Standard, Direction::Down) => MoveTone::Down,
+        (DisplayStyle::Discreet, Direction::Up) => MoveTone::DiscreetUp,
+        (DisplayStyle::Discreet, Direction::Down) => MoveTone::DiscreetDown,
+        // Minimal has no hue at all, and a flat move never borrows one.
+        (_, Direction::Flat) | (DisplayStyle::Minimal, _) => MoveTone::Muted,
+    }
 }
 
 /// Text in PanBan's primary tone.
-pub fn text(size: f32) -> Div {
-    div().text_size(px(size)).text_color(rgba(TEXT))
+///
+/// A `Label`, not a bare string child: plain text stays out of the
+/// accessibility tree, a label carries its text as a `Label` node. The size is
+/// the caller's `.text_xs()` / `.text_sm()` / `.text_base()` / … so it comes
+/// from the framework's rem scale, and a change to the base font scales it.
+#[track_caller]
+pub fn text(content: impl Into<SharedString>) -> Label {
+    Label::new(content).id(caller_id()).line_height(phi())
 }
 
-/// Secondary labels: captions, units, hints.
-pub fn caption(size: f32) -> Div {
-    div().text_size(px(size)).text_color(rgba(TEXT_MUTED))
+/// Secondary labels: captions, units, hints. The tone is the caller's, so a
+/// closure that has already read the theme does not capture the whole app.
+#[track_caller]
+pub fn caption(color: Hsla, content: impl Into<SharedString>) -> Label {
+    Label::new(content)
+        .id(caller_id())
+        .line_height(phi())
+        .text_color(color)
 }
 
 /// Monospaced digits so prices line up between rows and do not jitter while
-/// quotes refresh.
-pub fn mono(content: impl Into<SharedString>, size: f32, color: u32) -> Div {
+/// quotes refresh. The colour is the caller's, read from the theme by role.
+#[track_caller]
+pub fn mono(content: impl Into<SharedString>, color: Hsla) -> Label {
     let family = MONO_FAMILY
         .get()
         .cloned()
         .unwrap_or_else(|| SharedString::from("monospace"));
-    div()
+    Label::new(content)
+        .id(caller_id())
         .font_family(family)
-        .text_size(px(size))
-        .text_color(rgba(color))
-        .child(content.into())
+        .line_height(phi())
+        .text_color(color)
+}
+
+/// A label's identity in the accessibility tree.
+///
+/// `Label::new` names itself after the line that calls it. Inside these
+/// helpers that line is the helper, so every label built here would share one
+/// id and the a11y tree would drop all but the first. `#[track_caller]` on the
+/// helper makes this the caller's line, which is what the label would have had
+/// if it were built at the call site.
+#[track_caller]
+fn caller_id() -> String {
+    let location = std::panic::Location::caller();
+    format!("{}:{}", location.file(), location.line())
 }
 
 /// A compact icon button for windows that draw their own close control.
+///
+/// No tooltip: the Kit renders one as a popup window, and dismissing that popup
+/// while the parent window is closing makes AppKit invalidate a touch-bar
+/// observation twice and abort the process. The icon and the accessible name
+/// carry the meaning instead.
 pub fn close_button(id: &'static str) -> Button {
     Button::new(id)
         .ghost()
@@ -225,30 +248,85 @@ pub fn close_button(id: &'static str) -> Button {
         .compact()
         .icon(IconName::Close)
         .size(px(22.0))
-        .tooltip("关闭")
         .accessibility_label("关闭")
 }
 
 /// A labelled row with a control on the right. The label column flexes and
 /// truncates so long copy can never push the control out of the panel.
 pub fn setting_row(
+    cx: &App,
     title: &'static str,
     subtitle: &'static str,
     control: impl IntoElement,
 ) -> impl IntoElement {
     div()
+        // The row owns an id so the two labels inside it are distinct even
+        // though one line builds every row.
+        .id(title)
         .flex()
         .items_center()
-        .gap(px(12.0))
-        .py(px(7.0))
+        .gap_4()
+        .py_2()
         .child(
             div()
                 .flex_1()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
-                .child(text(12.5).child(title))
-                .child(caption(10.5).truncate().child(subtitle)),
+                .gap_0p5()
+                .child(text(title).text_sm())
+                .child(
+                    caption(cx.theme().muted_foreground, subtitle)
+                        .text_xs()
+                        .truncate(),
+                ),
         )
         .child(div().flex_shrink_0().child(control))
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit imports: `use super::*` would pull in gpui's own #[test] macro.
+    use super::{MoveTone, move_tone};
+    use panban_core::Direction;
+    use panban_state::DisplayStyle;
+
+    #[test]
+    fn each_style_paints_the_same_move_differently() {
+        // The standard style is the A-share convention at full strength.
+        assert_eq!(
+            move_tone(DisplayStyle::Standard, Direction::Up),
+            MoveTone::Up
+        );
+        assert_eq!(
+            move_tone(DisplayStyle::Standard, Direction::Down),
+            MoveTone::Down
+        );
+
+        // The discreet style keeps the hue and drops the shout.
+        assert_eq!(
+            move_tone(DisplayStyle::Discreet, Direction::Up),
+            MoveTone::DiscreetUp
+        );
+        assert_eq!(
+            move_tone(DisplayStyle::Discreet, Direction::Down),
+            MoveTone::DiscreetDown
+        );
+
+        // The minimal style has no hue: the sign is the only signal.
+        assert_eq!(
+            move_tone(DisplayStyle::Minimal, Direction::Up),
+            MoveTone::Muted
+        );
+        assert_eq!(
+            move_tone(DisplayStyle::Minimal, Direction::Down),
+            MoveTone::Muted
+        );
+    }
+
+    #[test]
+    fn a_flat_move_never_borrows_a_direction_colour() {
+        for style in DisplayStyle::ALL {
+            assert_eq!(move_tone(style, Direction::Flat), MoveTone::Muted);
+        }
+    }
 }

@@ -5,7 +5,6 @@
 //! progress, built from Sina's own snapshot. If today is a trading day and the
 //! newest line is dated yesterday, the merge is broken.
 
-use chrono::{FixedOffset, TimeZone};
 use futures_lite::future::block_on;
 use panban_chart::Adjustment;
 use panban_core::MarketData;
@@ -25,11 +24,8 @@ fn main() {
                 data.bars.len(),
                 data.adjustment.label()
             );
-            let offset = FixedOffset::east_opt(8 * 3600).expect("offset");
             for bar in &data.bars {
-                let day = offset
-                    .timestamp_millis_opt(bar.timestamp)
-                    .single()
+                let day = panban_core::clock::market_time(bar.timestamp)
                     .map(|time| time.format("%Y-%m-%d").to_string())
                     .unwrap_or_default();
                 println!(

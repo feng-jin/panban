@@ -4,9 +4,12 @@
 //! PanBanApp owns the remote search and the watchlist; custom rows only add the
 //! stock-specific presentation and the open-detail / add-remove actions.
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
-use gpui_kit::component::{IconName, Sizable as _};
+use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyTitle};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::{IconName, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::SearchHit;
@@ -14,10 +17,10 @@ use panban_state::PanBanApp;
 use panban_watchlist::Board;
 
 use crate::theme;
+use tracing::{error, info};
 
 const WIDTH: f32 = 320.0;
 const HEIGHT: f32 = 360.0;
-const HEADER_HEIGHT: f32 = 40.0;
 
 pub struct SearchWindow {
     app: Entity<PanBanApp>,
@@ -27,7 +30,7 @@ pub struct SearchWindow {
 
 impl SearchWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let _native = crate::window_shell::adopt(window, theme::RADIUS_PANEL, "search");
+        let _native = crate::window_shell::adopt(window, "search");
         let command = cx.new(|cx| CommandState::new(window, cx));
         let observe = cx.observe(&app, |_this, _, cx| cx.notify());
 
@@ -46,7 +49,13 @@ impl SearchWindow {
         }
     }
 
-    fn item(app: &Entity<PanBanApp>, hit: SearchHit, added: bool) -> CommandItem {
+    fn item(
+        accent: Hsla,
+        muted: Hsla,
+        app: &Entity<PanBanApp>,
+        hit: SearchHit,
+        added: bool,
+    ) -> CommandItem {
         let identity = SharedString::from(format!("{}-{:?}", hit.symbol.code, hit.symbol.market));
         let name = hit.name.clone();
         let subtitle = format!(
@@ -73,13 +82,11 @@ impl SearchWindow {
                     .min_w(px(0.0))
                     .flex()
                     .items_center()
-                    .gap(px(theme::space::M))
+                    .gap_2p5()
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         open_app.update(cx, |app, cx| app.open_detail(open_symbol.clone(), cx));
-                        if let Err(error) = crate::detail_window::show(open_app.clone(), cx) {
-                            tracing::warn!(%error, "failed to open detail window");
-                        }
+                        crate::detail_window::show(open_app.clone(), cx);
                     })
                     .child(
                         div()
@@ -87,18 +94,13 @@ impl SearchWindow {
                             .min_w(px(0.0))
                             .flex()
                             .flex_col()
-                            .gap(px(1.0))
+                            .gap_0p5()
                             .child(
-                                div()
-                                    .text_size(px(theme::type_size::TITLE))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name.clone()),
+                                theme::text(name.clone())
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .child(
-                                theme::caption(theme::type_size::CAPTION)
-                                    .text_color(rgba(theme::TEXT_FAINT))
-                                    .child(subtitle.clone()),
-                            ),
+                            .child(theme::caption(muted, subtitle.clone()).text_xs()),
                     )
                     .child(
                         Button::new(SharedString::from(format!("search-toggle-{identity}")))
@@ -111,16 +113,10 @@ impl SearchWindow {
                             } else {
                                 IconName::Plus
                             })
-                            .text_color(rgba(if added {
-                                theme::TEXT_MUTED
-                            } else {
-                                theme::ACCENT
-                            }))
-                            .tooltip(if added {
-                                "移除自选"
-                            } else {
-                                "添加自选"
-                            })
+                            .text_color(if added { muted } else { accent })
+                            // No tooltip: the Kit draws one as a popup window,
+                            // and dismissing it while the palette closes aborts
+                            // AppKit. The accessible name states the action.
                             .accessibility_label(if added {
                                 "移除自选"
                             } else {
@@ -160,11 +156,13 @@ impl SearchWindow {
                 app.search.query.clone(),
             )
         };
+        let accent = cx.theme().primary;
+        let muted = cx.theme().muted_foreground;
         let items = if error.is_some() {
             Vec::new()
         } else {
             hits.into_iter()
-                .map(|(hit, added)| Self::item(&self.app, hit, added))
+                .map(|(hit, added)| Self::item(accent, muted, &self.app, hit, added))
                 .collect::<Vec<_>>()
         };
 
@@ -188,34 +186,32 @@ impl SearchWindow {
             })
             .on_cancel(move |window, cx| {
                 cancel_app.update(cx, |app, _| app.set_search_window(None));
-                window.remove_window();
+                crate::window_shell::close_later(window, cx);
             })
             .empty(move |_, _, _| {
                 let error = error.clone();
                 let query = query.clone();
-                let color = if error.is_some() {
-                    theme::WARN
-                } else {
-                    theme::TEXT_FAINT
-                };
                 let message = match error {
                     Some(error) => Some(error),
                     None if loading => Some("搜索中…".to_string()),
                     None if query.trim().is_empty() => None,
                     None => Some("没有找到匹配的股票".to_string()),
                 };
-                div()
-                    .p(px(theme::space::XL))
-                    .text_size(px(theme::type_size::SMALL))
-                    .text_color(rgba(color))
-                    .when_some(message, |this, message| this.child(message))
+                Empty::new().header(
+                    EmptyHeader::new().title(
+                        EmptyTitle::new()
+                            .text_sm()
+                            .text_color(muted)
+                            .when_some(message, |this, message| this.child(message)),
+                    ),
+                )
             })
             .header(move |_, _, _| {
                 let app = header_app.clone();
                 div()
-                    .h(px(HEADER_HEIGHT))
-                    .pl(px(theme::space::XL))
-                    .pr(px(theme::space::M))
+                    .h(px(crate::window_shell::HEADER_HEIGHT))
+                    .pl_4()
+                    .pr_2p5()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -232,26 +228,33 @@ impl SearchWindow {
                                 window.start_window_move()
                             })
                             .child(
-                                theme::text(theme::type_size::TITLE)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("添加自选"),
+                                theme::text("添加自选")
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD),
                             ),
                     )
                     .child(
                         theme::close_button("search-close").on_click(move |_, window, cx| {
                             app.update(cx, |app, _| app.set_search_window(None));
-                            window.remove_window();
+                            crate::window_shell::close_later(window, cx);
                         }),
                     )
             })
-            .footer(|_, _, _| {
-                div()
+            .footer(move |_, _, _| {
+                h_flex()
                     .flex_shrink_0()
-                    .px(px(theme::space::XXL))
-                    .py(px(theme::space::M))
-                    .text_size(px(theme::type_size::CAPTION))
-                    .text_color(rgba(theme::TEXT_FAINT))
-                    .child("↑↓ 选择 · Enter 添加/移除 · 点击查看行情 · Esc 清空/关闭")
+                    .items_center()
+                    .gap_2()
+                    .px_5()
+                    .py_2p5()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Kbd::label("↑↓"))
+                    .child(theme::caption(muted, "选择").text_xs())
+                    .child(Kbd::label("Enter"))
+                    .child(theme::caption(muted, "添加/移除").text_xs())
+                    .child(Kbd::label("Esc"))
+                    .child(theme::caption(muted, "关闭").text_xs())
             })
     }
 }
@@ -260,46 +263,39 @@ impl Render for SearchWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .rounded(px(theme::RADIUS_PANEL))
-            .bg(rgba(theme::PANEL))
+            .rounded(cx.theme().radius_lg)
+            .bg(cx.theme().background)
             .overflow_hidden()
             .child(self.palette(cx))
     }
 }
 
 /// Opens the palette, or brings it forward when it is already open.
-pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
+pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     if let Some(handle) = app.read(cx).search_window() {
-        if handle
+        handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
-            .is_ok()
-        {
-            return Ok(());
-        }
-        app.update(cx, |app, _| app.set_search_window(None));
+            .ok();
+        return;
     }
 
     let window_size = size(px(WIDTH), px(HEIGHT));
     let bounds = Bounds::centered(None, window_size, cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(crate::window_shell::titlebar("盘伴 添加自选")),
-        kind: WindowKind::Normal,
-        focus: true,
-        show: true,
-        is_resizable: false,
-        window_background: WindowBackgroundAppearance::Blurred,
-        app_owns_titlebar_drag: true,
-        ..Default::default()
-    };
+    info!("opening the search window");
+    let floating = app.read(cx).settings.always_on_top;
+    let options = crate::window_shell::panel_options("盘伴 添加自选", bounds, floating);
 
     cx.activate(true);
     let app_for_window = app.clone();
-    let (handle, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| SearchWindow::new(app_for_window, window, cx))
+    });
+    cx.spawn(async move |cx| match opened.await {
+        Ok((handle, _view)) => {
+            app.update(cx, |app, _| app.set_search_window(Some(handle)));
+            let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
+        }
+        Err(error) => error!(%error, "failed to open the search window"),
     })
-    .map_err(|error| anyhow::anyhow!("open_window failed: {error}"))?;
-    app.update(cx, |app, _| app.set_search_window(Some(handle)));
-    let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
-    Ok(())
+    .detach();
 }

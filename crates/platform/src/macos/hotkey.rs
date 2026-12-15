@@ -67,7 +67,7 @@ unsafe extern "C" fn hotkey_pressed(
     _event: *mut c_void,
     _user_data: *mut c_void,
 ) -> i32 {
-    tracing::debug!("carbon hotkey event received");
+    debug!("carbon hotkey event received");
     match CALLBACKS.lock() {
         Ok(callbacks) => {
             for (_, callback) in callbacks.iter() {
@@ -102,7 +102,7 @@ fn install_handler() -> Result<(), HotkeyError> {
                 &mut handler_ref,
             )
         };
-        tracing::debug!(status, "carbon hotkey handler installed");
+        debug!(status, "carbon hotkey handler installed");
         status
     });
     if status != NO_ERR {

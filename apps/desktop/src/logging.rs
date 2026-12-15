@@ -13,6 +13,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 /// Rotate once the file grows past this size; one previous file is kept.
@@ -170,7 +171,7 @@ pub fn init() {
                 .with_target(false)
                 .with_writer(Tee(Arc::new(Mutex::new(file))));
             if subscriber.try_init().is_ok() {
-                tracing::info!(path = %dir.join("panban.log").display(), "logging to file");
+                info!(path = %dir.join("panban.log").display(), "logging to file");
             }
         }
         None => {
@@ -191,7 +192,7 @@ fn install_panic_hook() {
         let thread = std::thread::current();
         let name = thread.name().unwrap_or("<unnamed>");
         // `info` already carries the message and the source location.
-        tracing::error!(thread = %name, panic = %info, "panic");
+        error!(thread = %name, panic = %info, "panic");
         default_hook(info);
     }));
 }

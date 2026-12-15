@@ -55,7 +55,7 @@ done
 echo
 echo "Layering (direct dependencies only)"
 expect_absent panban-core     "core stays transport-free"  reqwest tokio panban-http panban-eastmoney panban-sina
-expect_absent panban-platform "platform stays GPUI-free"   gpui-kit gpui-base gpui-pre panban-state panban-ui
+expect_absent panban-platform "platform stays GPUI-free"   gpui-kit gpui gpui_platform gpui-base gpui-component panban-state panban-ui
 expect_absent panban-ui       "ui stays free of I/O"       rusqlite reqwest panban-storage panban-updater
 expect_absent panban-state    "state stays transport-free" reqwest panban-http panban-eastmoney panban-sina
 

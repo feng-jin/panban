@@ -50,37 +50,19 @@ pub fn amount(yuan: f64) -> String {
 
 /// `09:30` for intraday axes, `12-02` for daily axes.
 pub fn intraday_time(timestamp_ms: i64) -> String {
-    use chrono::{FixedOffset, TimeZone};
-    let Some(offset) = FixedOffset::east_opt(8 * 3600) else {
-        return "--:--".to_string();
-    };
-    offset
-        .timestamp_millis_opt(timestamp_ms)
-        .single()
+    panban_core::clock::market_time(timestamp_ms)
         .map(|time| time.format("%H:%M").to_string())
         .unwrap_or_else(|| "--:--".to_string())
 }
 
 pub fn day_label(timestamp_ms: i64) -> String {
-    use chrono::{FixedOffset, TimeZone};
-    let Some(offset) = FixedOffset::east_opt(8 * 3600) else {
-        return "--".to_string();
-    };
-    offset
-        .timestamp_millis_opt(timestamp_ms)
-        .single()
+    panban_core::clock::market_time(timestamp_ms)
         .map(|time| time.format("%m-%d").to_string())
         .unwrap_or_else(|| "--".to_string())
 }
 
 pub fn full_datetime(timestamp_ms: i64) -> String {
-    use chrono::{FixedOffset, TimeZone};
-    let Some(offset) = FixedOffset::east_opt(8 * 3600) else {
-        return "--".to_string();
-    };
-    offset
-        .timestamp_millis_opt(timestamp_ms)
-        .single()
+    panban_core::clock::market_time(timestamp_ms)
         .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| "--".to_string())
 }

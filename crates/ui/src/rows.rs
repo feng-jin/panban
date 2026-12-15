@@ -4,6 +4,7 @@
 //! a price over its change — with different type sizes. Keeping the blocks here
 //! means a tweak to one shows up in the other instead of drifting.
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::Direction;
@@ -20,37 +21,40 @@ pub struct RowText {
     pub name_weight: FontWeight,
     pub gap: f32,
     pub inner_gap: f32,
+    // All four are rem multipliers, so the profile and the framework's scale
+    // speak the same unit.
 }
 
 impl RowText {
     /// The floating watchlist's rows.
     pub fn from_layout(layout: &MainLayout) -> Self {
         Self {
-            name: layout.list_font,
-            secondary: layout.secondary_font,
-            board: layout.board_font,
+            name: layout.list_rem,
+            secondary: layout.secondary_rem,
+            board: layout.board_rem,
             name_weight: FontWeight::MEDIUM,
-            gap: theme::space::XXS,
-            inner_gap: theme::space::XS,
+            gap: 0.125,
+            inner_gap: 0.25,
         }
     }
 
     /// The card that follows the cursor while a row is dragged.
     pub fn preview(font: f32) -> Self {
-        let secondary = (font * 0.73).clamp(7.5, 11.0);
+        let secondary = font * 0.73;
         Self {
             name: font,
             secondary,
             board: secondary,
             name_weight: FontWeight::NORMAL,
-            gap: 1.0,
-            inner_gap: theme::space::XS,
+            gap: 0.125,
+            inner_gap: 0.25,
         }
     }
 }
 
 /// Name above code + board.
 pub fn identity(
+    cx: &App,
     name: impl Into<SharedString>,
     code: impl Into<SharedString>,
     board: Option<impl Into<SharedString>>,
@@ -62,30 +66,27 @@ pub fn identity(
     let mut meta = div()
         .flex()
         .items_center()
-        .gap(px(text.inner_gap))
-        .child(theme::mono(code, text.secondary, theme::TEXT_FAINT));
+        .gap(rems(text.inner_gap))
+        .child(theme::mono(code, cx.theme().muted_foreground).text_size(rems(text.secondary)));
     if let Some(board) = board {
-        meta = meta.child(
-            div()
-                .text_size(px(text.board))
-                .text_color(rgba(theme::TEXT_FAINT))
-                .child(board),
-        );
+        meta = meta
+            .child(theme::caption(cx.theme().muted_foreground, board).text_size(rems(text.board)));
     }
     div()
         .flex()
         .flex_col()
-        .gap(px(text.gap))
+        .gap(rems(text.gap))
         .child(
-            theme::text(text.name)
-                .font_weight(text.name_weight)
-                .child(name),
+            theme::text(name)
+                .text_size(rems(text.name))
+                .font_weight(text.name_weight),
         )
         .child(meta)
 }
 
 /// Price above change, right aligned.
 pub fn values(
+    cx: &App,
     price: impl Into<SharedString>,
     change: impl Into<SharedString>,
     direction: Direction,
@@ -94,16 +95,14 @@ pub fn values(
 ) -> Div {
     let price: SharedString = price.into();
     let change: SharedString = change.into();
-    let color = theme::change_color(style, direction);
+    let color = theme::change_color(cx, style, direction);
     div()
         .flex()
         .flex_col()
         .items_end()
-        .gap(px(text.gap))
-        .child(theme::mono(
-            price,
-            text.name,
-            theme::price_color(style, direction),
-        ))
-        .child(theme::mono(change, text.secondary, color))
+        .gap(rems(text.gap))
+        .child(
+            theme::mono(price, theme::price_color(cx, style, direction)).text_size(rems(text.name)),
+        )
+        .child(theme::mono(change, color).text_size(rems(text.secondary)))
 }

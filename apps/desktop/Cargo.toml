@@ -21,7 +21,6 @@ panban-eastmoney.workspace = true
 panban-sina.workspace = true
 panban-storage.workspace = true
 panban-platform.workspace = true
-anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
@@ -29,6 +28,6 @@ tracing-subscriber.workspace = true
 winresource = "0.1"
 
 [dev-dependencies]
-futures-lite = "2"
+futures-lite.workspace = true
 serde_json.workspace = true
 panban-watchlist.workspace = true

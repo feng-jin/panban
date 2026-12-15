@@ -4,9 +4,13 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_chart::{MA_PERIODS, PriceRange, Viewport, moving_averages};
@@ -17,8 +21,9 @@ use crate::charts;
 use crate::format;
 use crate::theme;
 use panban_state::{DetailTab, Frame, PanBanApp};
+use tracing::{error, info, warn};
 
-const WIDTH: f32 = 320.0;
+const WIDTH: f32 = 336.0;
 const HEIGHT: f32 = 282.0;
 const MIN_WIDTH: f32 = 280.0;
 const MIN_HEIGHT: f32 = 220.0;
@@ -63,27 +68,24 @@ impl DetailWindow {
             let app = app.read(cx);
             (app.detail_opacity, app.settings.always_on_top)
         };
-        let native = crate::window_shell::adopt(window, theme::RADIUS_PANEL, "detail");
-        if let Some(native) = &native {
-            if let Err(error) = native.set_opacity(opacity) {
-                tracing::warn!(%error, "failed to set detail window opacity");
-            }
-            if let Err(error) = native.set_always_on_top(topmost) {
-                tracing::warn!(%error, "failed to set detail window topmost");
-            }
+        let native = crate::window_shell::adopt(window, "detail");
+        if let Some(native) = &native
+            && let Err(error) = native.set_opacity(opacity)
+        {
+            warn!(%error, "failed to set detail window opacity");
         }
         // Escape closes this window and Settings. The search palette's Command
         // owns its clear-then-close behavior; the floating window hides instead
         // so the tray and global hotkey can bring it back.
         let detail_id = window.window_handle().window_id();
-        let escape = cx.intercept_keystrokes(move |event, window, _cx| {
+        let escape = cx.intercept_keystrokes(move |event, window, cx| {
             if event.keystroke.key != "escape" {
                 return;
             }
             if window.window_handle().window_id() != detail_id {
                 return;
             }
-            window.remove_window();
+            crate::window_shell::close_later(window, cx);
         });
 
         // The user drags this window like any other; remember where they left
@@ -132,13 +134,13 @@ impl DetailWindow {
         if let Some(native) = &self.native {
             if (opacity - self.applied_opacity).abs() > 0.001 {
                 if let Err(error) = native.set_opacity(opacity) {
-                    tracing::warn!(%error, "failed to set detail window opacity");
+                    warn!(%error, "failed to set detail window opacity");
                 }
                 self.applied_opacity = opacity;
             }
             if topmost != self.applied_topmost {
                 if let Err(error) = native.set_always_on_top(topmost) {
-                    tracing::warn!(%error, "failed to set detail window topmost");
+                    warn!(%error, "failed to set detail window topmost");
                 }
                 self.applied_topmost = topmost;
             }
@@ -194,15 +196,15 @@ impl DetailWindow {
             ),
         };
         let style = app.settings.display_style;
-        let color = theme::change_color(style, direction);
+        let color = theme::change_color(cx, style, direction);
 
         div()
             .h(px(50.0))
-            .pl(px(theme::space::XXL))
-            .pr(px(theme::space::M))
+            .pl_5()
+            .pr_2p5()
             .flex()
             .items_center()
-            .gap(px(theme::space::L))
+            .gap_3()
             .child(
                 div()
                     .id("detail-titlebar")
@@ -215,7 +217,7 @@ impl DetailWindow {
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .gap(px(1.0))
+                    .gap_0p5()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -225,23 +227,14 @@ impl DetailWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(theme::space::S))
+                            .gap_2()
                             .child(
-                                theme::text(theme::type_size::HEADER)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name),
+                                theme::text(name)
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .child(theme::mono(
-                                code,
-                                theme::type_size::SMALL,
-                                theme::TEXT_FAINT,
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(theme::type_size::CAPTION))
-                                    .text_color(rgba(theme::TEXT_FAINT))
-                                    .child(board),
-                            ),
+                            .child(theme::mono(code, cx.theme().muted_foreground).text_sm())
+                            .child(theme::caption(cx.theme().muted_foreground, board).text_xs()),
                     ),
             )
             .child(
@@ -249,16 +242,16 @@ impl DetailWindow {
                     .flex()
                     .flex_col()
                     .items_end()
-                    .gap(px(1.0))
-                    .child(theme::mono(price_text, theme::type_size::HERO, color))
-                    .child(theme::mono(change_text, theme::type_size::SMALL, color)),
+                    .gap_0p5()
+                    .child(theme::mono(price_text, color).text_2xl())
+                    .child(theme::mono(change_text, color).text_sm()),
             )
             .child(theme::close_button("detail-close").on_click(cx.listener(
                 |this, _, window, cx| {
                     let frame = Frame::from_bounds(window.bounds());
                     this.app
                         .update(cx, |app, _| app.persist_detail_frame(frame));
-                    window.remove_window();
+                    crate::window_shell::close_later(window, cx);
                 },
             )))
             .into_any_element()
@@ -285,7 +278,7 @@ impl DetailWindow {
 
         div()
             .h(px(30.0))
-            .px(px(theme::space::XXL))
+            .px_5()
             .flex()
             .items_center()
             .justify_between()
@@ -312,16 +305,18 @@ impl DetailWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(theme::space::M))
+                    .gap_2p5()
                     .child(
-                        theme::caption(theme::type_size::CAPTION)
-                            .child(format!("成交量 {volume_text}")),
+                        theme::caption(
+                            cx.theme().muted_foreground,
+                            format!("成交量 {volume_text}"),
+                        )
+                        .text_xs(),
                     )
                     .child(
-                        div()
-                            .text_size(px(theme::type_size::CAPTION))
-                            .text_color(rgba(theme::TEXT_FAINT))
-                            .child(adjustment.unwrap_or_default()),
+                        theme::caption(cx.theme().muted_foreground, adjustment.unwrap_or_default())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
                     ),
             )
             .into_any_element()
@@ -351,29 +346,29 @@ impl DetailWindow {
         let app = self.app.read(cx);
         let value =
             |value: Option<f64>| value.map(format::price).unwrap_or_else(|| "--".to_string());
-        let items: Vec<Div> = match app.detail.tab {
+        let items: Vec<Label> = match app.detail.tab {
             DetailTab::Intraday => {
                 let data = app.detail.intraday.ready();
                 let last = data.and_then(|data| data.last());
                 vec![
                     theme::mono(
                         format!("价格 {}", value(last.map(|point| point.price))),
-                        theme::type_size::CAPTION,
-                        theme::TEXT,
-                    ),
+                        cx.theme().foreground,
+                    )
+                    .text_xs(),
                     theme::mono(
                         format!("均价 {}", value(last.map(|point| point.avg_price))),
-                        theme::type_size::CAPTION,
-                        theme::AVG_LINE,
-                    ),
+                        theme::avg_line(),
+                    )
+                    .text_xs(),
                     theme::mono(
                         format!(
                             "昨收 {}",
                             value(data.map(|data| data.pre_close).filter(|price| *price > 0.0))
                         ),
-                        theme::type_size::CAPTION,
-                        theme::TEXT_MUTED,
-                    ),
+                        cx.theme().muted_foreground,
+                    )
+                    .text_xs(),
                 ]
             }
             DetailTab::Kline => {
@@ -386,7 +381,7 @@ impl DetailWindow {
                     .map(|data| moving_averages(&data.bars));
                 MA_PERIODS
                     .iter()
-                    .zip(theme::MA_COLORS)
+                    .zip(theme::ma_colors())
                     .enumerate()
                     .map(|(series, (period, color))| {
                         let average = averages
@@ -394,11 +389,9 @@ impl DetailWindow {
                             .and_then(|values| values[series].get(selected))
                             .copied()
                             .flatten();
-                        theme::mono(
-                            format!("MA{period} {}", value(average)),
-                            theme::type_size::CAPTION,
-                            color,
-                        )
+                        theme::mono(format!("MA{period} {}", value(average)), color)
+                            .text_xs()
+                            .id(("ma-legend", series))
                     })
                     .collect()
             }
@@ -407,24 +400,23 @@ impl DetailWindow {
         div()
             .h(px(18.0))
             .mx(px(10.0))
-            .px(px(theme::space::XS))
+            .px_1()
             .flex()
             .items_center()
-            .gap(px(theme::space::XS))
+            .gap_1()
             .overflow_hidden()
             .children(items.into_iter().map(|item| item.flex_shrink_0()))
             .into_any_element()
     }
 
-    fn loading(&self, message: &str) -> AnyElement {
-        div()
+    fn loading(&self, cx: &App, message: &str) -> AnyElement {
+        v_flex()
             .flex_1()
-            .flex()
             .items_center()
             .justify_center()
-            .text_size(px(theme::type_size::LABEL))
-            .text_color(rgba(theme::TEXT_MUTED))
-            .child(message.to_string())
+            .gap_2()
+            .child(Spinner::new().small())
+            .child(theme::caption(cx.theme().muted_foreground, message.to_string()).text_xs())
             .into_any_element()
     }
 
@@ -436,12 +428,10 @@ impl DetailWindow {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(theme::space::M))
+            .gap_2p5()
             .child(
-                div()
-                    .text_size(px(theme::type_size::LABEL))
-                    .text_color(rgba(theme::WARN))
-                    .child(message),
+                theme::caption(cx.theme().muted_foreground, message)
+                    .text_color(cx.theme().warning_foreground),
             )
             .child(
                 Button::new("retry-detail")
@@ -456,18 +446,18 @@ impl DetailWindow {
             .into_any_element()
     }
 
-    fn price_axis(&self, price: PriceRange, reference: Option<f64>) -> impl IntoElement {
-        let labels: Vec<(String, u32)> = (0..5)
+    fn price_axis(&self, cx: &App, price: PriceRange, reference: Option<f64>) -> impl IntoElement {
+        let labels: Vec<(String, Hsla)> = (0..5)
             .map(|index| {
                 let ratio = 1.0 - index as f64 / 4.0;
                 let value = price.min + price.span() * ratio;
-                let color = reference.map_or(theme::TEXT_FAINT, |reference| {
+                let color = reference.map_or(cx.theme().muted_foreground, |reference| {
                     if (value - reference).abs() < 1e-8 {
-                        theme::TEXT_MUTED
+                        cx.theme().muted_foreground
                     } else if value > reference {
-                        theme::UP
+                        cx.theme().chart_bullish
                     } else {
-                        theme::DOWN
+                        cx.theme().chart_bearish
                     }
                 });
                 (format!("{value:.2}"), color)
@@ -483,17 +473,23 @@ impl DetailWindow {
             .flex_col()
             .justify_between()
             .items_end()
-            .pr(px(theme::space::S))
-            .pt(px(theme::space::XXS))
-            .pb(px(charts::TIME_AXIS_HEIGHT
-                + charts::VOLUME_GAP
-                + theme::space::XXS))
-            .children(labels.into_iter().map(|(label, color)| {
-                theme::mono(label, theme::type_size::CAPTION, color).whitespace_nowrap()
-            }))
+            .pr_2()
+            .pt_0p5()
+            .pb(px(charts::TIME_AXIS_HEIGHT + charts::VOLUME_GAP + 2.0))
+            .children(
+                labels
+                    .into_iter()
+                    .enumerate()
+                    .map(|(tick, (label, color))| {
+                        theme::mono(label, color)
+                            .text_xs()
+                            .id(("axis-price", tick))
+                            .whitespace_nowrap()
+                    }),
+            )
     }
 
-    fn time_axis(&self, labels: Vec<String>) -> impl IntoElement {
+    fn time_axis(&self, cx: &App, labels: Vec<String>) -> impl IntoElement {
         div()
             .absolute()
             .bottom(px(0.0))
@@ -503,11 +499,11 @@ impl DetailWindow {
             .flex()
             .items_center()
             .justify_between()
-            .children(
-                labels
-                    .into_iter()
-                    .map(|label| theme::mono(label, theme::type_size::CAPTION, theme::TEXT_FAINT)),
-            )
+            .children(labels.into_iter().enumerate().map(|(tick, label)| {
+                theme::mono(label, cx.theme().muted_foreground)
+                    .text_xs()
+                    .id(("axis-time", tick))
+            }))
     }
 
     fn chart(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -578,11 +574,11 @@ impl DetailWindow {
                     }
                     Some(_) => (
                         PriceRange::new(0.0, 1.0),
-                        self.loading("当日暂无分时数据").into_any_element(),
+                        self.loading(cx, "当日暂无分时数据").into_any_element(),
                     ),
                     None if loading => (
                         PriceRange::new(0.0, 1.0),
-                        self.loading("正在加载分时数据…").into_any_element(),
+                        self.loading(cx, "正在加载分时数据…").into_any_element(),
                     ),
                     None => (
                         PriceRange::new(0.0, 1.0),
@@ -628,11 +624,11 @@ impl DetailWindow {
                     }
                     Some(_) => (
                         PriceRange::new(0.0, 1.0),
-                        self.loading("暂无日K数据").into_any_element(),
+                        self.loading(cx, "暂无日K数据").into_any_element(),
                     ),
                     None if loading => (
                         PriceRange::new(0.0, 1.0),
-                        self.loading("正在加载日K数据…").into_any_element(),
+                        self.loading(cx, "正在加载日K数据…").into_any_element(),
                     ),
                     None => (
                         PriceRange::new(0.0, 1.0),
@@ -643,8 +639,8 @@ impl DetailWindow {
         };
 
         let time_labels = self.time_labels(cx);
-        let axis = self.price_axis(price, axis_reference);
-        let time_axis = self.time_axis(time_labels);
+        let axis = self.price_axis(cx, price, axis_reference);
+        let time_axis = self.time_axis(cx, time_labels);
 
         div()
             .relative()
@@ -812,18 +808,15 @@ impl DetailWindow {
             .map(|quote| (quote.prev_close, quote.open, quote.high, quote.low))
             .unwrap_or((0.0, 0.0, 0.0, 0.0));
 
-        let row = |label: &str, value: String, color: u32| {
+        let muted = cx.theme().muted_foreground;
+        let row = |label: &str, value: String, color: Hsla| {
             div()
+                .id(label.to_string())
                 .flex()
                 .items_center()
-                .gap(px(theme::space::XS))
-                .child(
-                    div()
-                        .text_size(px(theme::type_size::CAPTION))
-                        .text_color(rgba(theme::TEXT_FAINT))
-                        .child(label.to_string()),
-                )
-                .child(theme::mono(value, theme::type_size::CAPTION, color))
+                .gap_1()
+                .child(theme::caption(muted, label.to_string()).text_xs())
+                .child(theme::mono(value, color).text_xs())
         };
         let price = |value: f64| {
             if value > 0.0 {
@@ -834,7 +827,7 @@ impl DetailWindow {
         };
         let style = app.settings.display_style;
         let pct_color =
-            |change: f64| theme::change_color(style, panban_core::direction_for(change));
+            |change: f64| theme::change_color(cx, style, panban_core::direction_for(change));
 
         let (first, second) = match tab {
             DetailTab::Intraday => {
@@ -877,15 +870,15 @@ impl DetailWindow {
                 };
                 (
                     vec![
-                        row("时间", time, theme::TEXT_MUTED),
+                        row("时间", time, cx.theme().muted_foreground),
                         row("价", price(last), pct_color(change)),
-                        row("均", price(avg), theme::AVG_LINE),
+                        row("均", price(avg), theme::avg_line()),
                         row("涨跌", format::percent(change), pct_color(change)),
                     ],
                     vec![
-                        row("昨", price(prev_close), theme::TEXT_MUTED),
-                        row("量", format::volume(volume), theme::TEXT_MUTED),
-                        row("额", format::amount(amount), theme::TEXT_MUTED),
+                        row("昨", price(prev_close), cx.theme().muted_foreground),
+                        row("量", format::volume(volume), cx.theme().muted_foreground),
+                        row("额", format::amount(amount), cx.theme().muted_foreground),
                     ],
                 )
             }
@@ -920,7 +913,7 @@ impl DetailWindow {
                 };
                 (
                     vec![
-                        row("日期", date, theme::TEXT_MUTED),
+                        row("日期", date, cx.theme().muted_foreground),
                         row("开", price(open), pct_color(change)),
                         row("高", price(high), pct_color(change)),
                         row("低", price(low), pct_color(change)),
@@ -928,32 +921,20 @@ impl DetailWindow {
                     ],
                     vec![
                         row("涨跌", format::percent(change), pct_color(change)),
-                        row("量", format::volume(volume), theme::TEXT_MUTED),
+                        row("量", format::volume(volume), cx.theme().muted_foreground),
                     ],
                 )
             }
         };
 
         div()
-            .px(px(theme::space::XXL))
-            .py(px(theme::space::S))
+            .px_5()
+            .py_2()
             .flex()
             .flex_col()
-            .gap(px(theme::space::XS))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme::space::M))
-                    .children(first),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme::space::M))
-                    .children(second),
-            )
+            .gap_1()
+            .child(div().flex().items_center().gap_2p5().children(first))
+            .child(div().flex().items_center().gap_2p5().children(second))
             .into_any_element()
     }
 }
@@ -971,8 +952,8 @@ impl Render for DetailWindow {
             .size_full()
             .flex()
             .flex_col()
-            .rounded(px(theme::RADIUS_PANEL))
-            .bg(rgba(theme::PANEL))
+            .rounded(cx.theme().radius_lg)
+            .bg(cx.theme().background)
             .overflow_hidden()
             .child(header)
             .child(tabs)
@@ -983,18 +964,15 @@ impl Render for DetailWindow {
 }
 
 /// Focuses the detail window (switching its stock) or creates it.
-pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
+pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     if app.read(cx).detail.symbol.is_none() {
-        return Ok(());
+        return;
     }
     if let Some(handle) = app.read(cx).detail_window() {
-        if handle
+        handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
-            .is_ok()
-        {
-            return Ok(());
-        }
-        app.update(cx, |app, _| app.set_detail_window(None));
+            .ok();
+        return;
     }
 
     let window_size = size(px(WIDTH), px(HEIGHT));
@@ -1018,30 +996,29 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) -> anyhow::Result<()> {
         ),
         None => Bounds::centered(None, window_size, cx),
     };
+    info!("opening the detail window");
+    let floating = app.read(cx).settings.always_on_top;
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(crate::window_shell::titlebar("盘伴 个股")),
-        kind: WindowKind::Normal,
-        focus: true,
-        show: true,
         is_resizable: true,
-        window_background: WindowBackgroundAppearance::Blurred,
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-        app_owns_titlebar_drag: true,
-        ..Default::default()
+        ..crate::window_shell::panel_options("盘伴 个股", bounds, floating)
     };
 
     // Same as Settings: activate first so a click that arrives while another app
     // is frontmost still opens this window in front of it.
     cx.activate(true);
     let app_for_window = app.clone();
-    let (handle, _view) = gpui_kit::open_window(options, cx, move |window, cx| {
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| DetailWindow::new(app_for_window, window, cx))
+    });
+    cx.spawn(async move |cx| match opened.await {
+        Ok((handle, _view)) => {
+            app.update(cx, |app, _| app.set_detail_window(Some(handle)));
+            let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
+        }
+        Err(error) => error!(%error, "failed to open the detail window"),
     })
-    .map_err(|error| anyhow::anyhow!("open_window failed: {error}"))?;
-    app.update(cx, |app, _| app.set_detail_window(Some(handle)));
-    let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
-    Ok(())
+    .detach();
 }
 
 #[cfg(test)]

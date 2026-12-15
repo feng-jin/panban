@@ -6,10 +6,11 @@
 
 use gpui_kit::prelude::*;
 use panban_chart::{Adjustment, IntradayData, KlineData};
+use panban_core::clock::now_ms;
 use panban_watchlist::Symbol;
 use tracing::{debug, warn};
 
-use crate::{PanBanApp, now_ms};
+use crate::PanBanApp;
 
 /// How often an open daily chart refetches its series while the session runs.
 ///
@@ -80,12 +81,6 @@ impl Default for DetailState {
 }
 
 impl PanBanApp {
-    /// Opens the standalone detail window (context menu only; a normal click
-    /// stays inline).
-    pub fn open_detached(&mut self, symbol: Symbol, cx: &mut Context<Self>) {
-        self.open_detail(symbol, cx);
-    }
-
     pub fn open_detail(&mut self, symbol: Symbol, cx: &mut Context<Self>) {
         let changed = self.detail.symbol.as_ref() != Some(&symbol);
         self.detail.symbol = Some(symbol);

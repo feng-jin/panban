@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 use std::sync::mpsc;
 
-use tracing::debug;
+use tracing::{debug, warn};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -211,7 +211,7 @@ impl HotkeyRegistration {
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
-            tracing::warn!("the global-hotkey thread panicked");
+            warn!("the global-hotkey thread panicked");
         }
     }
 }

@@ -15,5 +15,4 @@ panban-core.workspace = true
 panban-chart.workspace = true
 panban-watchlist.workspace = true
 chrono.workspace = true
-anyhow.workspace = true
 tracing.workspace = true

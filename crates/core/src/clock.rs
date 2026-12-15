@@ -3,9 +3,37 @@
 //! Public holidays are not modelled: the window keeps polling on weekdays and
 //! a closed market is inferred from the data itself (see `FeedHealth`).
 
-use chrono::{DateTime, Datelike, FixedOffset, TimeZone, Timelike, Weekday};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDateTime, TimeZone, Timelike, Weekday};
 
 const CN_OFFSET_SECONDS: i32 = 8 * 3600;
+
+/// Asia/Shanghai, the only zone this app parses or renders.
+///
+/// A fixed offset has no daylight saving and no ambiguity, so it cannot fail:
+/// `east_opt` only rejects an absolute offset of 24 hours or more.
+pub fn market_offset() -> FixedOffset {
+    FixedOffset::east_opt(CN_OFFSET_SECONDS).expect("+08:00 is a valid fixed offset")
+}
+
+/// A market wall-clock time as Unix milliseconds. A fixed offset has no gap and
+/// no repeated hour, so this cannot fail.
+pub fn market_ms(naive: NaiveDateTime) -> i64 {
+    naive
+        .and_local_timezone(market_offset())
+        .earliest()
+        .expect("a fixed offset resolves every local time")
+        .timestamp_millis()
+}
+
+/// Wall-clock milliseconds since the Unix epoch.
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the system clock is set after 1970")
+        .as_millis() as i64
+}
 
 /// 09:15 — the opening call auction starts taking orders.
 const CALL_AUCTION_OPEN: (u32, u32) = (9, 15);
@@ -66,16 +94,17 @@ impl SessionState {
     }
 }
 
-fn shanghai(ms: i64) -> Option<DateTime<FixedOffset>> {
-    let offset = FixedOffset::east_opt(CN_OFFSET_SECONDS)?;
+/// A Unix-millisecond instant read as market time. `None` only for an instant
+/// outside the range `DateTime` can represent.
+pub fn market_time(ms: i64) -> Option<DateTime<FixedOffset>> {
     let seconds = ms.div_euclid(1000);
     let nanos = ms.rem_euclid(1000) as u32 * 1_000_000;
-    offset.timestamp_opt(seconds, nanos).single()
+    market_offset().timestamp_opt(seconds, nanos).single()
 }
 
 /// Current session for a Unix-millisecond instant.
 pub fn session_state(ms: i64) -> SessionState {
-    let Some(now) = shanghai(ms) else {
+    let Some(now) = market_time(ms) else {
         return SessionState::AfterHours;
     };
     if matches!(now.weekday(), Weekday::Sat | Weekday::Sun) {
@@ -116,7 +145,7 @@ pub fn is_market_open(ms: i64) -> bool {
 /// on a weekday. This is the window the quote loop polls in; everything outside
 /// it gets a single refresh at the edge instead.
 pub fn in_trading_window(ms: i64) -> bool {
-    let Some(now) = shanghai(ms) else {
+    let Some(now) = market_time(ms) else {
         return false;
     };
     if matches!(now.weekday(), Weekday::Sat | Weekday::Sun) {
@@ -134,7 +163,7 @@ pub fn in_trading_window(ms: i64) -> bool {
 /// price: it is determined at 15:00, so the last tick of the day has to land
 /// just after 15:00 and not before.
 pub fn next_window_edge(ms: i64) -> i64 {
-    let Some(now) = shanghai(ms) else {
+    let Some(now) = market_time(ms) else {
         return ms + 60_000;
     };
     let offset = now.timezone();
@@ -166,7 +195,7 @@ pub fn next_window_edge(ms: i64) -> i64 {
 
 /// `2026-12-02 15:04:05` in market time, used for the "last updated" label.
 pub fn format_clock(ms: i64) -> String {
-    shanghai(ms)
+    market_time(ms)
         .map(|time| time.format("%H:%M:%S").to_string())
         .unwrap_or_else(|| "--:--:--".to_string())
 }
@@ -178,8 +207,7 @@ mod tests {
 
     fn at(hour: u32, minute: u32) -> i64 {
         // Wednesday 2026-12-02 09:30 Asia/Shanghai.
-        let offset = FixedOffset::east_opt(CN_OFFSET_SECONDS).unwrap();
-        offset
+        market_offset()
             .with_ymd_and_hms(2026, 12, 2, hour, minute, 0)
             .single()
             .unwrap()
@@ -239,7 +267,7 @@ mod tests {
     fn a_friday_close_waits_for_monday() {
         let friday_after_close = at(15, 1) + 2 * 24 * 3600 * 1000;
         let next = next_window_edge(friday_after_close);
-        let local = shanghai(next).expect("market time");
+        let local = market_time(next).expect("market time");
         assert_eq!(local.weekday(), Weekday::Mon);
         assert_eq!((local.hour(), local.minute()), (9, 15));
     }

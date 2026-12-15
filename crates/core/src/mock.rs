@@ -3,11 +3,11 @@
 //! never be mistaken for a real quote.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use panban_chart::{Adjustment, Bar, IntradayData, IntradayPoint, KlineData};
 use panban_watchlist::{Board, Market, Symbol};
 
+use crate::clock;
 use crate::{MarketData, MarketError, MarketFuture, Quote, SearchHit};
 
 /// A small catalogue so search and the watchlist feel real during UI work.
@@ -32,13 +32,6 @@ pub struct MockMarketData {
 impl MockMarketData {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    fn now_ms() -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_millis() as i64)
-            .unwrap_or(0)
     }
 
     /// SplitMix64 keeps the mock deterministic for a given symbol and tick.
@@ -92,7 +85,7 @@ impl MarketData for MockMarketData {
     fn quotes<'a>(&'a self, symbols: &'a [Symbol]) -> MarketFuture<'a, Vec<Quote>> {
         self.tick.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
-            let now = Self::now_ms();
+            let now = clock::now_ms();
             // A slowly moving market: each tick nudges every price.
             let wave = (now / 1000) as f64;
             let quotes = symbols
@@ -129,15 +122,14 @@ impl MarketData for MockMarketData {
             if symbol.code.is_empty() {
                 return Err(MarketError::Empty);
             }
-            let now = Self::now_ms();
+            let now = clock::now_ms();
             let base = Self::base_price(symbol);
             let pre_close = base;
             let day_start = {
                 // 09:30 on the current Shanghai day, in ms.
-                use chrono::{Datelike, FixedOffset, TimeZone};
-                let offset = FixedOffset::east_opt(8 * 3600).unwrap();
-                let local = offset.timestamp_millis_opt(now).single().unwrap();
-                offset
+                use chrono::{Datelike, TimeZone};
+                let local = clock::market_time(now).expect("market time");
+                clock::market_offset()
                     .with_ymd_and_hms(local.year(), local.month(), local.day(), 9, 30, 0)
                     .single()
                     .unwrap()
@@ -197,7 +189,7 @@ impl MarketData for MockMarketData {
             }
             let limit = limit.clamp(1, 800);
             let base = Self::base_price(symbol);
-            let now = Self::now_ms();
+            let now = clock::now_ms();
             let day = 24 * 3600 * 1000i64;
             let mut bars = Vec::with_capacity(limit);
             let mut close = base * 0.92;

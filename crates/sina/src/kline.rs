@@ -12,7 +12,7 @@
 //! own snapshot feed and folded in by [`kline`]. No other provider is
 //! consulted — a configured data source is the only thing a chart ever shows.
 
-use chrono::{FixedOffset, NaiveDate, TimeZone};
+use chrono::NaiveDate;
 use panban_chart::{Adjustment, Bar, KlineData};
 use panban_core::Quote;
 use panban_watchlist::Symbol;
@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::client::{BASE_KLINE, SinaClient};
 use crate::errors::SinaError;
 use crate::sina_symbol;
+use tracing::warn;
 
 pub struct RawBar {
     pub day: String,
@@ -178,7 +179,7 @@ async fn session_bar(client: &SinaClient, symbol: &Symbol) -> Option<Bar> {
     match crate::quote::quotes(client, std::slice::from_ref(symbol)).await {
         Ok(quotes) => quotes.first().and_then(bar_from_quote),
         Err(error) => {
-            tracing::warn!(
+            warn!(
                 %error,
                 "sina snapshot unavailable, the session bar is missing from the daily chart"
             );
@@ -208,37 +209,25 @@ fn bar_from_quote(quote: &Quote) -> Option<Bar> {
 /// bars the endpoint returns. A weekend or holiday snapshot lands on the last
 /// session it traded, which the series already carries.
 fn daily_stamp(ms: i64) -> Option<i64> {
-    let offset = FixedOffset::east_opt(8 * 3600)?;
-    let local = offset.timestamp_millis_opt(ms).single()?;
+    let local = panban_core::clock::market_time(ms)?;
     parse_day(&local.format("%Y-%m-%d").to_string())
 }
 
 /// `2026-12-02` (daily) or `2026-12-02 14:40:00` (intraday) to epoch ms at the
 /// market close / bar timestamp.
 pub fn parse_day(value: &str) -> Option<i64> {
-    let offset = FixedOffset::east_opt(8 * 3600)?;
     let value = value.trim();
     if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S") {
-        return Some(
-            offset
-                .from_local_datetime(&naive)
-                .single()?
-                .timestamp_millis(),
-        );
+        return Some(panban_core::clock::market_ms(naive));
     }
     let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
-    let naive = date.and_hms_opt(15, 0, 0)?;
-    Some(
-        offset
-            .from_local_datetime(&naive)
-            .single()?
-            .timestamp_millis(),
-    )
+    Some(panban_core::clock::market_ms(date.and_hms_opt(15, 0, 0)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
     use panban_watchlist::Market;
 
     // Shape captured live 2026-12-02 16:29 Asia/Shanghai.
@@ -291,8 +280,7 @@ mod tests {
 
     fn quote_at(hour: u32, minute: u32) -> Quote {
         let at = |hour, minute| {
-            FixedOffset::east_opt(8 * 3600)
-                .expect("offset")
+            panban_core::clock::market_offset()
                 .with_ymd_and_hms(2026, 12, 8, hour, minute, 0)
                 .single()
                 .expect("local time")

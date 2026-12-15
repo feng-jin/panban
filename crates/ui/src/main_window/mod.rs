@@ -1,14 +1,17 @@
 //! The floating watchlist window: the product's front door.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_state::{PanBanApp, UiRequest};
+use panban_watchlist::Symbol;
 
 use crate::drag::DragState;
 use crate::metrics::MainLayout;
-use crate::theme;
+use tracing::{error, info, warn};
 
 mod gesture;
 mod list;
@@ -31,6 +34,11 @@ pub struct MainWindow {
     /// Row count at the last frame, so a stock that was just added can be
     /// scrolled into view without the state telling the view to.
     row_count: usize,
+    /// One tab stop per watchlist row, keyed by symbol so the handle follows
+    /// the stock across reorders. Created when a row first renders, dropped
+    /// when the stock leaves the list. The subscription scrolls the row into
+    /// view when Tab reaches one that is off screen.
+    row_focus: HashMap<Symbol, (FocusHandle, Subscription)>,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -39,10 +47,15 @@ impl MainWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Adopt the native window and apply the persisted settings. The handle
         // is keyed to this GPUI window and dropped when the window closes.
-        let layout = MainLayout::for_compact(app.read(cx).settings.compact);
-        if let Some(native) = crate::window_shell::adopt(window, layout.radius, "main") {
+        if let Some(native) = crate::window_shell::adopt(window, "main") {
             let handle = window.window_handle();
             app.update(cx, |app, _| app.attach_main_window(native, handle));
+        }
+
+        // A window rebuilt while the floating window was hidden stays hidden:
+        // changing the density profile is not a request to show it.
+        if app.read(cx).is_hidden() {
+            app.update(cx, |app, _| app.hide_main_window());
         }
 
         // The floating window is hidden, never destroyed: the tray entry and the
@@ -93,6 +106,7 @@ impl MainWindow {
             drag: DragState::default(),
             drag_cancel_seen,
             row_count,
+            row_focus: HashMap::new(),
             _observe: observe,
             _subscriptions: vec![bounds],
         }
@@ -135,19 +149,11 @@ impl MainWindow {
                 UiRequest::RecreateMainWindow => self.recreate_main_window(cx),
                 UiRequest::OpenSettings => {
                     let app = self.app.clone();
-                    cx.defer(move |cx| {
-                        if let Err(error) = crate::settings_window::show(app, cx) {
-                            tracing::warn!(%error, "failed to open settings window");
-                        }
-                    });
+                    cx.defer(move |cx| crate::settings_window::show(app, cx));
                 }
                 UiRequest::OpenSearch => {
                     let app = self.app.clone();
-                    cx.defer(move |cx| {
-                        if let Err(error) = crate::search_window::show(app, cx) {
-                            tracing::warn!(%error, "failed to open the search window");
-                        }
-                    });
+                    cx.defer(move |cx| crate::search_window::show(app, cx));
                 }
             }
         }
@@ -163,12 +169,11 @@ impl MainWindow {
     /// the profile only supplies the floor.
     fn recreate_main_window(&mut self, cx: &mut Context<Self>) {
         let app = self.app.clone();
-        let (compact, width, hidden, handle) = {
+        let (compact, width, handle) = {
             let state = app.read(cx);
             (
                 state.settings.compact,
                 state.remembered_width(),
-                state.is_hidden(),
                 state.main_window_handle(),
             )
         };
@@ -189,17 +194,10 @@ impl MainWindow {
         let target = clamp_reopened_bounds(current, new_size, &displays);
         cx.defer(move |cx| {
             if let Err(error) = handle.update(cx, |_, window, _| window.remove_window()) {
-                tracing::warn!(%error, "failed to close the floating window for a density change");
+                warn!(%error, "failed to close the floating window for a density change");
                 return;
             }
-            if let Err(error) = crate::main_window::open(app.clone(), Some(target), false, cx) {
-                tracing::warn!(
-                    %error,
-                    "failed to reopen the floating window after a density change"
-                );
-            } else if hidden {
-                app.update(cx, |app, _| app.hide_main_window());
-            }
+            crate::main_window::open(app.clone(), Some(target), false, cx);
         });
     }
 }
@@ -246,8 +244,23 @@ fn clamp_reopened_bounds(
     )
 }
 
+/// A one-line warning strip above the list: click-through is on, or the
+/// global hotkey failed to register. Both say the same thing the same way.
+fn warning_banner(layout: MainLayout, cx: &App, message: impl Into<SharedString>) -> Div {
+    div()
+        .mx(px((layout.body_side * 0.67).max(2.0)))
+        .mb(px((layout.body_side * 0.67).max(2.0)))
+        .px(px(layout.body_side + 2.0))
+        .py(px((layout.row * 0.15).max(4.0)))
+        .rounded(px(layout.row_radius + 1.0))
+        .bg(cx.theme().warning)
+        .text_size(rems(layout.warning_rem))
+        .text_color(cx.theme().warning_foreground)
+        .child(message.into())
+}
+
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drain_ui_requests(cx);
         let layout = MainLayout::for_compact(self.app.read(cx).settings.compact);
         let rows = Self::rows(self.app.read(cx));
@@ -266,35 +279,14 @@ impl Render for MainWindow {
             .gap(px((layout.body_side * 0.33).max(1.0)));
 
         if passthrough {
-            body = body.child(
-                div()
-                    .mx(px((layout.body_side * 0.67).max(2.0)))
-                    .mb(px((layout.body_side * 0.67).max(2.0)))
-                    .px(px(layout.body_side + 2.0))
-                    .py(px((layout.row * 0.15).max(4.0)))
-                    .rounded(px(layout.row_radius + 1.0))
-                    .bg(rgba(theme::WARN_TINT))
-                    .text_size(px(layout.warning_font))
-                    .text_color(rgba(theme::WARN))
-                    .child(format!("鼠标穿透中 · 按 {hotkey_label} 恢复")),
-            );
+            let message = format!("鼠标穿透中 · 按 {hotkey_label} 恢复");
+            body = body.child(warning_banner(layout, cx, message));
         }
         if let Some(error) = hotkey_error {
-            body = body.child(
-                div()
-                    .mx(px((layout.body_side * 0.67).max(2.0)))
-                    .mb(px((layout.body_side * 0.67).max(2.0)))
-                    .px(px(layout.body_side + 2.0))
-                    .py(px((layout.row * 0.15).max(4.0)))
-                    .rounded(px(layout.row_radius + 1.0))
-                    .bg(rgba(theme::WARN_TINT))
-                    .text_size(px((layout.warning_font * 0.95).max(8.0)))
-                    .text_color(rgba(theme::WARN))
-                    .child(error),
-            );
+            body = body.child(warning_banner(layout, cx, error));
         }
 
-        body = body.child(self.list(layout, rows, cx));
+        body = body.child(self.list(window, layout, rows, cx));
 
         // Nothing but the drag strip and the list. Every action the header and
         // footer used to carry lives in the tray menu, so there is no chrome to
@@ -305,7 +297,7 @@ impl Render for MainWindow {
             .flex()
             .flex_col()
             .rounded(px(layout.radius))
-            .bg(rgba(theme::PANEL))
+            .bg(cx.theme().background)
             .overflow_hidden()
             .child(self.drag_strip(layout, cx))
             .child(body);
@@ -326,7 +318,7 @@ pub fn open(
     requested_bounds: Option<Bounds<Pixels>>,
     focus: bool,
     cx: &mut App,
-) -> anyhow::Result<()> {
+) {
     let layout = MainLayout::for_compact(app.read(cx).settings.compact);
     let window_size = size(px(layout.width), px(default_height(app.read(cx)) as f32));
     let displays: Vec<Bounds<Pixels>> = cx
@@ -387,7 +379,7 @@ pub fn open(
         is_movable: true,
         is_resizable: true,
         is_minimizable: true,
-        window_background: WindowBackgroundAppearance::Blurred,
+        window_background: WindowBackgroundAppearance::Transparent,
         // The live window cannot change its minimum size after creation, so
         // always allow the compact minimum; the standard profile is a
         // recommended size, not a hard floor.
@@ -399,11 +391,16 @@ pub fn open(
         ..Default::default()
     };
 
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| MainWindow::new(app, window, cx))
+    });
+    // The view adopts the native window and registers its own handle while the
+    // build closure runs, so the outcome only decides the log line.
+    cx.spawn(async move |_| match opened.await {
+        Ok(_) => info!("main window opened"),
+        Err(error) => error!(%error, "failed to open the main window"),
     })
-    .map_err(|error| anyhow::anyhow!("open_window failed: {error}"))?;
-    Ok(())
+    .detach();
 }
 
 #[cfg(test)]

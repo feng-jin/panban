@@ -7,21 +7,24 @@
 
 use gpui_kit::*;
 use panban_platform::NativeWindow;
-use tracing::warn;
+use tracing::{debug, warn};
 
 /// Adopts the native window behind a live GPUI window and applies the chrome
 /// every PanBan window shares.
 ///
+/// Only standard AppKit window attributes are set here. The rounded corners are
+/// drawn by the surface itself: GPUI Kit resolves window radii for client
+/// decorated windows with `window_corner_radii`, and masking the content view's
+/// layer instead would fight the blur subview GPUI manages for a blurred
+/// window background.
+///
 /// `name` only labels the log line; a window that cannot adopt its native
 /// handle still renders, it just keeps the system title bar.
-pub fn adopt(window: &mut Window, radius: f32, name: &str) -> Option<NativeWindow> {
+pub fn adopt(window: &mut Window, name: &str) -> Option<NativeWindow> {
     match NativeWindow::new(&*window) {
         Ok(native) => {
             if let Err(error) = native.make_frameless() {
                 warn!(%error, window = name, "failed to hide the native window chrome");
-            }
-            if let Err(error) = native.set_corner_radius(f64::from(radius)) {
-                warn!(%error, window = name, "failed to round the native window");
             }
             Some(native)
         }
@@ -32,12 +35,55 @@ pub fn adopt(window: &mut Window, radius: f32, name: &str) -> Option<NativeWindo
     }
 }
 
+/// Removes a window after the current display cycle.
+///
+/// Tearing a window down from inside an event handler makes AppKit invalidate a
+/// touch-bar observation it has already dropped, which raises `NSRangeException`
+/// and kills the process. Deferring the removal by one tick keeps the teardown
+/// out of the cycle that is still walking the view tree. Every user-driven
+/// close goes through here.
+pub fn close_later(window: &Window, cx: &mut App) {
+    let handle = window.window_handle();
+    debug!(?handle, "closing the window on the next tick");
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    });
+}
+
 /// Brings a live window to the user, also when PanBan is not the frontmost app.
 /// GPUI's platform backend orders the window front after the application is
 /// activated, so presenting a window does not need a raw native handle.
 pub fn present(window: &mut Window, cx: &mut App) {
     cx.activate(true);
     window.activate_window();
+}
+
+/// Height of the in-window title bar the panel views draw themselves.
+pub const HEADER_HEIGHT: f32 = 40.0;
+
+/// The options every panel window opens with: frameless blur, no resize, and
+/// the window owning its own title bar drag. A window that needs more (the
+/// detail window resizes) overrides those fields with struct update syntax.
+///
+/// `floating` says the panel belongs to a window that sits above other apps:
+/// the level is part of the window's creation, so it never needs a native
+/// `setLevel` right after the window opens.
+pub fn panel_options(title: &str, bounds: Bounds<Pixels>, floating: bool) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(titlebar(title)),
+        kind: if floating {
+            WindowKind::Floating
+        } else {
+            WindowKind::Normal
+        },
+        focus: true,
+        show: true,
+        is_resizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_owns_titlebar_drag: true,
+        ..Default::default()
+    }
 }
 
 /// The transparent, frameless title bar every window opens with.

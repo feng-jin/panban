@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use thiserror::Error;
+use tracing::error;
 
 /// Minimum gap between two outbound requests.
 pub const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(120);
@@ -174,7 +175,7 @@ fn runtime() -> Option<&'static tokio::runtime::Runtime> {
                 .enable_all()
                 .build()
                 .map_err(|error| {
-                    tracing::error!(%error, "failed to start the HTTP runtime");
+                    error!(%error, "failed to start the HTTP runtime");
                     error
                 })
                 .ok()

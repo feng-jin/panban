@@ -15,11 +15,10 @@
 //! entity/executor mechanism (`Context`, `cx.spawn`).
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use panban_core::clock::{self, SessionState};
+use panban_core::clock::{self, SessionState, now_ms};
 use panban_core::{DataSource, FeedHealth, MarketData, QuoteBook, SearchHit};
 use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
@@ -66,13 +65,6 @@ pub enum UiRequest {
 /// Builds the transport for a data source. Kept as a closure so `core` never
 /// depends on a provider and the UI can swap sources at runtime.
 pub type ProviderFactory = Arc<dyn Fn(DataSource) -> Option<Arc<dyn MarketData>>>;
-
-pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 /// A window frame in logical points with a top-left origin in the global
 /// desktop coordinate space. GPUI's [`Window::bounds`] is the only source; the

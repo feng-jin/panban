@@ -6,6 +6,9 @@
 use super::MainWindow;
 use crate::metrics::MainLayout;
 use crate::theme;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -31,6 +34,10 @@ impl MainWindow {
             .items_center()
             .justify_end()
             .px(px(layout.strip_pad))
+            // macOS drags through `start_window_move`; Windows has no
+            // platform implementation of it and drags through this hit-test
+            // area instead. Each platform ignores the other, and a view may
+            // not branch on the target, so both are registered.
             .when(!locked, |this| {
                 this.window_control_area(WindowControlArea::Drag)
             })
@@ -45,13 +52,14 @@ impl MainWindow {
             )
             .when(is_mock, |this| {
                 this.child(
-                    div()
-                        .px(px(layout.strip_pad))
-                        .rounded(px(3.0))
-                        .bg(rgba(theme::WARN_TINT))
-                        .text_size(px(layout.badge_font))
-                        .text_color(rgba(theme::WARN))
-                        .child("模拟"),
+                    Tag::warning()
+                        .xsmall()
+                        .text_size(rems(layout.badge_rem))
+                        .child(
+                            theme::caption(cx.theme().muted_foreground, "模拟")
+                                .text_size(rems(layout.badge_rem))
+                                .text_color(cx.theme().warning_foreground),
+                        ),
                 )
             })
     }

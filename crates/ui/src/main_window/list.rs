@@ -1,6 +1,8 @@
 //! The watchlist rows and the scrolling list that holds them.
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable;
+use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::prelude::*;
@@ -28,6 +30,17 @@ pub(super) struct Row {
 }
 
 impl MainWindow {
+    /// Position of a stock in the current order, for scrolling a row the
+    /// keyboard reached into view.
+    fn row_index(&self, symbol: &Symbol, cx: &App) -> Option<usize> {
+        self.app
+            .read(cx)
+            .watchlist
+            .items()
+            .iter()
+            .position(|item| &item.symbol == symbol)
+    }
+
     pub(super) fn rows(app: &PanBanApp) -> Vec<Row> {
         app.watchlist
             .items()
@@ -66,7 +79,8 @@ impl MainWindow {
             .collect()
     }
     pub(super) fn row(
-        &self,
+        &mut self,
+        window: &mut Window,
         layout: MainLayout,
         index: usize,
         row: Row,
@@ -91,9 +105,41 @@ impl MainWindow {
         };
         let row_text = rows::RowText::from_layout(&layout);
         let view = cx.entity();
+        let focus = self
+            .row_focus
+            .entry(symbol.clone())
+            .or_insert_with(|| {
+                let handle = cx.focus_handle().tab_stop(true);
+                // Tab can reach a row that is scrolled out of the two visible
+                // slots, so bringing it into view is part of focusing it.
+                let reveal = view.clone();
+                let target = symbol.clone();
+                let subscription = window.on_focus_in(&handle, cx, move |_, cx| {
+                    let view = reveal.read(cx);
+                    if let Some(index) = view.row_index(&target, cx) {
+                        view.scroll.scroll_to_item(index);
+                    }
+                });
+                (handle, subscription)
+            })
+            .0
+            .clone();
+        // Only keyboard focus draws the ring: a click focuses the row without
+        // leaving a frame around it.
+        let focus_visible = focus.is_focused(window) && window.last_input_was_keyboard();
+        let label = format!("{} {} {}", row.name, row.price, row.change);
 
         let row = div()
             .id(row_id)
+            .role(Role::Button)
+            .aria_label(label)
+            .track_focus(&focus)
+            // The list clips its rows, so the ring only shows in the 1px gap
+            // between them. Tinting the row keeps the keyboard cursor legible
+            // in a 150px window; a pointer click never draws either.
+            .when(focus_visible, |this| {
+                this.bg(cx.theme().secondary).focus_ring_style(window, cx)
+            })
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -102,18 +148,16 @@ impl MainWindow {
             .h(px(layout.row))
             .rounded(px(layout.row_radius))
             .cursor(CursorStyle::PointingHand)
-            .when(selected, |this| this.bg(rgba(theme::SURFACE_HOVER)))
+            .when(selected, |this| this.bg(cx.theme().secondary_hover))
             .when(self.drag.source.as_ref() == Some(&symbol), |this| {
                 this.opacity(0.3)
             })
-            .hover(|style| style.bg(rgba(theme::SURFACE_HOVER)))
+            .hover(|style| style.bg(cx.theme().secondary_hover))
             .on_click(cx.listener(move |this, _, _window, cx| {
                 let symbol = click_symbol.clone();
                 // Drill into the stock inside this window; no second window.
                 this.app.update(cx, |app, cx| app.open_detail(symbol, cx));
-                if let Err(error) = crate::detail_window::show(this.app.clone(), cx) {
-                    tracing::warn!(%error, "failed to open detail window");
-                }
+                crate::detail_window::show(this.app.clone(), cx);
             }))
             .on_drag(drag, move |drag, _, _, cx| {
                 // Capture the order before anything moves: the drop animation
@@ -154,12 +198,14 @@ impl MainWindow {
                 this.finish_drag(dragged, index, cx);
             }))
             .child(rows::identity(
+                cx,
                 row.name,
                 row.code,
                 Some(row.board),
                 row_text,
             ))
             .child(rows::values(
+                cx,
                 row.price,
                 row.change,
                 row.direction,
@@ -197,11 +243,15 @@ impl MainWindow {
             .into_any_element()
     }
     pub(super) fn list(
-        &self,
+        &mut self,
+        window: &mut Window,
         layout: MainLayout,
         rows: Vec<Row>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // A row's tab stop lives as long as the stock stays in the list.
+        let live: Vec<Symbol> = rows.iter().map(|row| row.symbol.clone()).collect();
+        self.row_focus.retain(|symbol, _| live.contains(symbol));
         if rows.is_empty() {
             let app = self.app.clone();
             return div()
@@ -211,11 +261,12 @@ impl MainWindow {
                 .items_center()
                 .justify_center()
                 .gap(px(layout.body_side + 4.0))
+                // The floating window is 90px tall in its compact profile: the
+                // Kit's `Empty` brings padding this strip cannot afford, so the
+                // message is a plain label and the button follows it directly.
                 .child(
-                    div()
-                        .text_size(px(layout.empty_font))
-                        .text_color(rgba(theme::TEXT_MUTED))
-                        .child("还没有自选股"),
+                    theme::caption(cx.theme().muted_foreground, "还没有自选股")
+                        .text_size(rems(layout.empty_rem)),
                 )
                 .child(
                     Button::new("empty-add")
@@ -233,7 +284,7 @@ impl MainWindow {
         let children: Vec<AnyElement> = rows
             .into_iter()
             .enumerate()
-            .map(|(index, row)| self.row(layout, index, row, cx))
+            .map(|(index, row)| self.row(window, layout, index, row, cx))
             .collect();
         let mut list = div()
             .id("watchlist")
@@ -265,7 +316,7 @@ impl MainWindow {
                     .top(px(top))
                     .h(px(3.0))
                     .rounded_full()
-                    .bg(rgba(theme::ACCENT)),
+                    .bg(cx.theme().primary),
             );
         }
         list.into_any_element()

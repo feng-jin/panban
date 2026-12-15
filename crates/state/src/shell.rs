@@ -284,11 +284,6 @@ impl PanBanApp {
         self.shell.handle()
     }
 
-    /// The frame the floating window last reported, for the view's clamping.
-    pub fn last_frame(&self) -> Option<Frame> {
-        self.shell.frame()
-    }
-
     /// Records the latest GPUI window bounds and schedules a coalesced write.
     pub fn record_frame(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         self.shell.remember(bounds);

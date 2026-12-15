@@ -75,14 +75,6 @@ impl NativeWindow {
     pub fn make_frameless(&self) -> Result<(), WindowError> {
         self.inner.make_frameless()
     }
-
-    /// Rounds the native window so its backdrop (frosted or transparent) is
-    /// clipped to the same shape as the panel drawn inside it. GPUI's own
-    /// `set_client_corner_radii` is a no-op on macOS and Windows today, so this
-    /// remains the only way to clip the native backdrop layer.
-    pub fn set_corner_radius(&self, radius: f64) -> Result<(), WindowError> {
-        self.inner.set_corner_radius(radius)
-    }
 }
 
 impl WindowController for NativeWindow {

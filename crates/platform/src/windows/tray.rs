@@ -1,6 +1,6 @@
 use std::sync::mpsc;
 
-use tracing::debug;
+use tracing::{debug, warn};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
@@ -310,7 +310,7 @@ impl Drop for TrayRegistration {
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
-            tracing::warn!("the tray thread panicked");
+            warn!("the tray thread panicked");
         }
     }
 }

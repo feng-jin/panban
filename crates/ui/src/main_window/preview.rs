@@ -1,5 +1,6 @@
 //! The card that follows the cursor while a row is dragged.
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::Direction;
@@ -33,8 +34,8 @@ pub(super) struct DragPreview {
 }
 
 impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let color = theme::change_color(self.style, self.direction);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = theme::change_color(cx, self.style, self.direction);
         let font = self.font_size;
         let text = rows::RowText::preview(font);
         div()
@@ -44,19 +45,21 @@ impl Render for DragPreview {
             .gap(px(8.0))
             .px(px((self.font_size * 0.8).max(8.0)))
             .py(px((self.font_size * 0.58).max(5.0)))
-            .rounded(px(9.0))
-            .bg(rgba(theme::MENU))
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().popover)
             .border_1()
-            .border_color(rgba(theme::ACCENT))
+            .border_color(cx.theme().primary)
             .shadow_lg()
-            .child(div().w(px(3.0)).h(px(28.0)).rounded_full().bg(rgba(color)))
+            .child(div().w(px(3.0)).h(px(28.0)).rounded_full().bg(color))
             .child(div().flex_1().child(rows::identity(
+                cx,
                 self.name.clone(),
                 self.code.clone(),
                 None::<SharedString>,
                 text,
             )))
             .child(rows::values(
+                cx,
                 self.price.clone(),
                 self.change.clone(),
                 self.direction,

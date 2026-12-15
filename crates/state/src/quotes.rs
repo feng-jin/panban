@@ -7,11 +7,11 @@
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
-use panban_core::clock;
+use panban_core::clock::{self, now_ms};
 use panban_core::{DataSource, FeedHealth, FeedStatus, QuoteBook};
 use tracing::{debug, info, trace, warn};
 
-use crate::{DetailState, HIDDEN_REFRESH_SECS, PanBanApp, now_ms};
+use crate::{DetailState, HIDDEN_REFRESH_SECS, PanBanApp};
 
 /// Wake this long after a session edge, so a print published at the edge is
 /// actually in the response. The closing price is set at 15:00; a tick at

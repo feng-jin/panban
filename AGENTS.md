@@ -1,15 +1,25 @@
 # PanBan engineering constraints
 
-- Rust 1.100.0 is pinned in `rust-toolchain.toml`; GPUI 0.3.15 uses
-  `str::trim_prefix`, which does not compile on older stable releases.
-- GUI is GPUI + GPUI Kit (`gpui-kit = "=0.12.0"`). Do not add a second UI
+- Rust 1.100.0 is pinned in `rust-toolchain.toml`; GPUI publishes no MSRV, so
+  the pin names the compiler the workspace is validated against.
+- GUI is GPUI + GPUI Kit (`gpui-kit = "=1.0.0"`). Do not add a second UI
   toolkit, WebView, Electron, Tauri, Node or Python runtime.
+- `patches/accesskit_macos` is a vendored copy of accesskit_macos 0.26.3 with
+  the teardown fix from upstream 0.27.2 (accesskit PR #835). Without it, closing
+  any window on a Touch Bar Mac aborts the process: GPUI's macOS backend pins
+  `^0.26`, and 0.26.3 restores the content view's class while AppKit's Touch Bar
+  key-value observer still subclasses it. Delete the patch and the
+  `[patch.crates-io]` entry once GPUI moves to accesskit_macos 0.27.
+- Window creation is asynchronous: `gpui_kit::open_window` returns a `Task`, and
+  dropping it before it resolves cancels the window. `main_window::open` and the
+  `*_window::show` functions own that task, so a view never holds one.
 - Directory name mirrors package name: `crates/<x>` is `panban-<x>`.
   Refer to a crate by its path, not by a nickname.
 - Dependency direction: `apps/desktop -> {ui, state}`,
   `ui -> {state, core, platform}`, and
   `state -> {core, platform, storage, updater, watchlist, chart}`.
-  `core -> {watchlist, chart}`. `eastmoney`/`sina` implement the
+  `core -> {watchlist, chart}`; `storage -> {watchlist, chart, core}`, which is
+  how it reaches the market clock. `eastmoney`/`sina` implement the
   `MarketData` contract from `core` and share `panban-http`; `core`
   never depends on a transport. `platform` must not depend on GPUI; it adopts a
   window through `raw-window-handle`.
@@ -64,7 +74,7 @@ Run these before calling a change done; CI runs the same set.
 
 ```bash
 cargo check --workspace --all-targets                 # fast feedback
-cargo test --workspace                                # 164 tests, ~10s
+cargo test --workspace                                # 170 tests, ~10s
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ./scripts/arch-guard.sh                               # layering rules, ~1s

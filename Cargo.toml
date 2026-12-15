@@ -22,10 +22,20 @@ rust-version = "1.100"
 license = "MIT"
 publish = false
 
+# accesskit_macos 0.26.3 drops its dynamic NSView subclass from the wrong
+# moment: on a Touch Bar Mac AppKit observes the view's nextResponder with key
+# value observing, which subclasses the view on top of AccessKit's subclass.
+# Restoring the original class in `Drop` then removes that KVO subclass and
+# AppKit aborts the process with `NSRangeException` when it invalidates the
+# observation during the next display cycle. 0.27.2 fixes it by leaving a view
+# whose class KVO wrapped alone. GPUI's macOS backend requires `^0.26`, so the
+# fix is vendored here until GPUI moves to accesskit_macos 0.27.
+[patch.crates-io]
+accesskit_macos = { path = "patches/accesskit_macos" }
+
 [workspace.dependencies]
-gpui-kit = "=0.12.0"
+gpui-kit = "=1.0.0"
 raw-window-handle = "0.6"
-anyhow = "1.0"
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
@@ -44,6 +54,16 @@ panban-updater = { path = "crates/updater" }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+futures-lite = "2"
+# Same TLS stack for the quote providers and the updater: native-tls
+# (Security.framework / Schannel). reqwest 0.13 defaults to rustls+aws-lc, whose
+# C build breaks `cargo check --target x86_64-pc-windows-msvc` from macOS.
+reqwest = { version = "0.13", default-features = false, features = [
+    "charset",
+    "http2",
+    "system-proxy",
+    "native-tls",
+] }
 
 # GPUI renders through several heavy generic layers. Optimising dependencies in
 # dev builds keeps the 3s quote refresh and chart repaints smooth while our own

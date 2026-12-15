@@ -1,7 +1,5 @@
 use objc2::MainThreadMarker;
-use objc2::msg_send;
-use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool};
+use objc2::rc::{Retained, Weak};
 use objc2_app_kit::{
     NSFloatingWindowLevel, NSNormalWindowLevel, NSView, NSWindow, NSWindowButton,
     NSWindowCollectionBehavior,
@@ -17,8 +15,16 @@ use crate::window::{WindowController, WindowError};
 // text/grid contrast on light desktops.
 const MIN_OPACITY: f64 = 0.5;
 
+/// A handle to the NSWindow behind a live GPUI window.
+///
+/// The reference is deliberately weak. GPUI owns the window, and a strong one
+/// here would make the last release happen while our view is being dropped —
+/// that is, inside the window teardown GPUI runs from an AppKit display cycle.
+/// Releasing the last reference there tears down the view hierarchy while
+/// AppKit is still walking it, which is how an `NSTouchBarFinderObservation`
+/// double invalidation aborts the process.
 pub struct NativeWindow {
-    window: Retained<NSWindow>,
+    window: Weak<NSWindow>,
 }
 
 impl NativeWindow {
@@ -33,38 +39,24 @@ impl NativeWindow {
         // we only borrow it for the duration of this call.
         let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
         let window = view.window().ok_or(WindowError::NoNativeHandle)?;
-        Ok(Self { window })
+        Ok(Self {
+            window: Weak::from_retained(&window),
+        })
     }
 
-    /// Clips the whole window (including GPUI's blurred backdrop) to a rounded
-    /// rectangle so the frosted surface matches the card drawn inside it.
-    pub fn set_corner_radius(&self, radius: f64) -> Result<(), WindowError> {
-        // SAFETY: standard AppKit view/layer calls on the live window's content view.
-        unsafe {
-            let content_view: *mut AnyObject = msg_send![&*self.window, contentView];
-            if content_view.is_null() {
-                return Err(WindowError::NoNativeHandle);
-            }
-            let _: () = msg_send![content_view, setWantsLayer: Bool::YES];
-            let layer: *mut AnyObject = msg_send![content_view, layer];
-            if layer.is_null() {
-                return Err(WindowError::Native(
-                    "the content view has no backing layer".into(),
-                ));
-            }
-            let _: () = msg_send![layer, setCornerRadius: radius];
-            let _: () = msg_send![layer, setMasksToBounds: Bool::YES];
-        }
-        Ok(())
+    /// The live window, or an error once GPUI has released it.
+    fn window(&self) -> Result<Retained<NSWindow>, WindowError> {
+        self.window.load().ok_or(WindowError::NoNativeHandle)
     }
 
     pub fn make_frameless(&self) -> Result<(), WindowError> {
+        let window = self.window()?;
         for button in [
             NSWindowButton::CloseButton,
             NSWindowButton::MiniaturizeButton,
             NSWindowButton::ZoomButton,
         ] {
-            if let Some(button) = self.window.standardWindowButton(button) {
+            if let Some(button) = window.standardWindowButton(button) {
                 button.setHidden(true);
             }
         }
@@ -72,31 +64,27 @@ impl NativeWindow {
         // title visibility and movability. Only the missing AppKit behavior is
         // applied here.
         // A desktop companion must not vanish when another app takes focus.
-        self.window.setHidesOnDeactivate(false);
+        window.setHidesOnDeactivate(false);
         Ok(())
     }
 }
 
 impl WindowController for NativeWindow {
     fn set_always_on_top(&self, enabled: bool) -> Result<(), WindowError> {
+        let window = self.window()?;
         if enabled {
-            self.window.setLevel(NSFloatingWindowLevel);
+            window.setLevel(NSFloatingWindowLevel);
             // Follow the user across Spaces and float over full-screen apps,
             // which is what a desktop companion is expected to do.
-            self.window.setCollectionBehavior(
+            window.setCollectionBehavior(
                 NSWindowCollectionBehavior::CanJoinAllSpaces
                     | NSWindowCollectionBehavior::FullScreenAuxiliary,
             );
         } else {
-            self.window.setLevel(NSNormalWindowLevel);
-            self.window
-                .setCollectionBehavior(NSWindowCollectionBehavior::Default);
+            window.setLevel(NSNormalWindowLevel);
+            window.setCollectionBehavior(NSWindowCollectionBehavior::Default);
         }
-        debug!(
-            enabled,
-            level = self.window.level(),
-            "applied always-on-top"
-        );
+        debug!(enabled, level = window.level(), "applied always-on-top");
         Ok(())
     }
 
@@ -107,24 +95,24 @@ impl WindowController for NativeWindow {
             ));
         }
         let value = f64::from(opacity).clamp(MIN_OPACITY, 1.0);
-        self.window.setAlphaValue(value);
+        self.window()?.setAlphaValue(value);
         trace!(value, "applied window opacity");
         Ok(())
     }
 
     fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError> {
-        self.window.setIgnoresMouseEvents(enabled);
+        self.window()?.setIgnoresMouseEvents(enabled);
         debug!(enabled, "applied mouse passthrough");
         Ok(())
     }
 
     fn show(&self) -> Result<(), WindowError> {
-        self.window.orderFrontRegardless();
+        self.window()?.orderFrontRegardless();
         Ok(())
     }
 
     fn hide(&self) -> Result<(), WindowError> {
-        self.window.orderOut(None);
+        self.window()?.orderOut(None);
         Ok(())
     }
 }

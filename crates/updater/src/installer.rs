@@ -37,6 +37,8 @@ mod macos {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use tracing::warn;
+
     use super::Installer;
     use crate::UpdateError;
 
@@ -146,10 +148,10 @@ mod macos {
             {
                 Ok(status) if status.success() => {}
                 Ok(status) => {
-                    tracing::warn!(%status, "failed to clear the updated bundle's quarantine")
+                    warn!(%status, "failed to clear the updated bundle's quarantine")
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "failed to run xattr for the updated bundle")
+                    warn!(%error, "failed to run xattr for the updated bundle")
                 }
             }
 

@@ -9,9 +9,10 @@ use serde_json::Value;
 
 use crate::client::{BASE_PUSH, EastmoneyClient};
 use crate::errors::EastmoneyError;
-use crate::parser::{envelope_data, now_ms, number, text};
+use crate::parser::{envelope_data, number, text};
 use panban_core::Quote;
 use panban_watchlist::Symbol;
+use tracing::{debug, trace};
 
 /// Most public quote endpoints accept a batch of this size comfortably.
 const BATCH_SIZE: usize = 40;
@@ -77,7 +78,7 @@ async fn fetch_many(
             match fetch_single(client, &symbol).await {
                 Ok(quote) => collected.push(quote),
                 Err(error) => {
-                    tracing::trace!(%symbol, %error, "single quote unavailable");
+                    trace!(%symbol, %error, "single quote unavailable");
                     failures.push(error);
                 }
             }
@@ -88,7 +89,7 @@ async fn fetch_many(
         return Err(failures.into_iter().next().unwrap_or(EastmoneyError::Empty));
     }
     if !failures.is_empty() {
-        tracing::debug!(
+        debug!(
             failed = failures.len(),
             total = symbols.len(),
             "some symbols returned no quote"
@@ -154,7 +155,7 @@ pub fn parse_quote(body: &Value, symbol: &Symbol) -> Result<Quote, EastmoneyErro
         volume: number(data, "f47").unwrap_or(0.0),
         amount: number(data, "f48").unwrap_or(0.0),
         turnover: number(data, "f168"),
-        updated_at: now_ms(),
+        updated_at: panban_core::clock::now_ms(),
     })
 }
 
@@ -203,7 +204,7 @@ pub fn parse_batch(body: &Value, requested: &[Symbol]) -> Result<Vec<Quote>, Eas
             volume: number(row, "f5").unwrap_or(0.0),
             amount: number(row, "f6").unwrap_or(0.0),
             turnover: number(row, "f8"),
-            updated_at: now_ms(),
+            updated_at: panban_core::clock::now_ms(),
         });
     }
     Ok(quotes)

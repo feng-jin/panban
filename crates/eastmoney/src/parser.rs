@@ -64,36 +64,17 @@ pub fn columns_floats(row: &str, expected: usize) -> Option<Vec<f64>> {
 
 /// `2026-12-02 09:30` / `2026-12-02` in Asia/Shanghai to Unix milliseconds.
 pub fn parse_timestamp(text: &str, with_time: bool) -> Option<i64> {
-    use chrono::{FixedOffset, NaiveDate, NaiveDateTime, TimeZone};
+    use chrono::{NaiveDate, NaiveDateTime};
 
-    let offset = FixedOffset::east_opt(8 * 3600)?;
     let text = text.trim();
-    if with_time {
-        let naive = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").ok()?;
-        Some(
-            offset
-                .from_local_datetime(&naive)
-                .single()?
-                .timestamp_millis(),
-        )
+    let naive = if with_time {
+        NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").ok()?
     } else {
         let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
         // Daily bars are stamped at the close so ordering matches trading time.
-        let naive = date.and_hms_opt(15, 0, 0)?;
-        Some(
-            offset
-                .from_local_datetime(&naive)
-                .single()?
-                .timestamp_millis(),
-        )
-    }
-}
-
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
+        date.and_hms_opt(15, 0, 0)?
+    };
+    Some(panban_core::clock::market_ms(naive))
 }
 
 #[cfg(test)]
