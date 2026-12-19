@@ -16,4 +16,9 @@ else
     fi
 fi
 chmod 600 "$OUTPUT"
+if command -v icacls >/dev/null 2>&1; then
+    USERNAME="$(whoami)"
+    icacls "$OUTPUT" /inheritance:r >/dev/null
+    icacls "$OUTPUT" /grant:r "$USERNAME:F" >/dev/null
+fi
 ssh-keygen -y -f "$OUTPUT" >/dev/null
