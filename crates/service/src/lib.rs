@@ -312,6 +312,7 @@ impl ServiceHandle {
                 interval: Duration::from_millis(interval_ms.max(1_000)),
             },
         );
+        tracing::debug!(subscription_id = %id, total = service.session.subscriptions.len(), "subscription added");
         let initial = service.quote_snapshot();
         let events = service.events.subscribe();
         drop(service);

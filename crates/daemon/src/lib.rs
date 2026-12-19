@@ -180,17 +180,25 @@ async fn handle_connection(
                             snapshot: subscription.initial,
                         },
                     );
-                    connection.send(&response).await?;
-                    stream_events(
-                        connection,
-                        service,
-                        subscription.id,
-                        subscription.events,
-                        symbols,
-                        source,
-                        shutdown,
-                    )
-                    .await?;
+                    let subscription_id = subscription.id.clone();
+                    let result = match connection.send(&response).await {
+                        Ok(()) => {
+                            stream_events(
+                                connection,
+                                service.clone(),
+                                subscription_id.clone(),
+                                subscription.events,
+                                symbols,
+                                source,
+                                shutdown,
+                            )
+                            .await
+                        }
+                        Err(error) => Err(error),
+                    };
+                    tracing::debug!(%subscription_id, "subscription stream closed");
+                    service.unsubscribe(&subscription_id).await;
+                    result?;
                 }
                 Err(error) => {
                     connection
@@ -377,8 +385,6 @@ async fn stream_events(
             _ = shutdown.changed() => break,
         }
     }
-    tracing::debug!(%subscription_id, "subscription stream closed");
-    service.unsubscribe(&subscription_id).await;
     Ok(())
 }
 
