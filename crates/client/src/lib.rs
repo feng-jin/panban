@@ -3,13 +3,15 @@
 use std::{
     io,
     path::PathBuf,
-    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
+
+#[cfg(unix)]
+use std::process::Stdio;
 
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_core::{
@@ -173,35 +175,27 @@ impl Client {
             Some(executable) => executable.clone(),
             None => std::env::current_exe().map_err(ClientError::unavailable)?,
         };
-        let mut command = std::process::Command::new(executable);
-        command
-            .arg("daemon")
-            .arg("run")
-            .arg("--profile")
-            .arg(self.profile().root())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null());
-        if std::env::var_os("PANBAN_DAEMON_DEBUG").is_some() {
-            let log = std::fs::File::create(self.profile().root().join("daemon.log"))
-                .map_err(ClientError::unavailable)?;
-            command.stderr(Stdio::from(log));
-        } else {
-            command.stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            return panban_platform::process::spawn_daemon(&executable, self.profile().root())
+                .map_err(ClientError::unavailable);
         }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            command.process_group(0);
+            let mut command = std::process::Command::new(executable);
+            command
+                .arg("daemon")
+                .arg("run")
+                .arg("--profile")
+                .arg(self.profile().root())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0);
+            command.spawn().map_err(ClientError::unavailable)?;
+            Ok(())
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-        }
-        command.spawn().map_err(ClientError::unavailable)?;
-        Ok(())
     }
 
     async fn wait_until_ready(&self) -> Result<Connection, ClientError> {

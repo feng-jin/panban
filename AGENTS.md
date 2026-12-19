@@ -18,7 +18,8 @@
   Refer to a crate by its path, not by a nickname.
 - Dependency direction: `apps/desktop -> {ui, state, client}` and
   `apps/terminal -> {cli, tui, client, daemon}`. `cli`/`tui`/`state` consume
-  `client`; `client -> {protocol, ipc}`; `daemon -> {service, protocol, ipc}`;
+  `client`; `client -> {protocol, ipc}` and, on Windows, `platform` for detached
+  daemon launch; `daemon -> {service, protocol, ipc}`;
   `service -> {core, storage, watchlist, chart}`. Providers are constructed only
   at the daemon entry. `core -> {watchlist, chart}` and
   `storage -> {watchlist, chart, core}`; `eastmoney`/`sina` implement
@@ -42,8 +43,8 @@
   window: those go through `UiRequest` and the view.
 - GPUI owns window creation, rendering, layout, dragging, resizing and geometry.
   `platform` only carries always-on-top, whole-window opacity, click-through,
-  the remaining OS chrome (frameless title bar/rounded backdrop), the tray
-  entry and the global hotkey. Do not add native drag/resize loops or a second
+  the remaining OS chrome (frameless title bar/rounded backdrop), detached daemon
+  launch on Windows, the tray entry and the global hotkey. Do not add native drag/resize loops or a second
   geometry API; use `Window::start_window_move`, `WindowControlArea::Drag` and
   `Window::bounds`.
 - `panban-ui` must stay free of `#[cfg(target_os = ...)]`; platform differences

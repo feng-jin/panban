@@ -1,5 +1,6 @@
 //! Native desktop capabilities that GPUI does not expose: window level,
-//! per-window alpha, click-through, a tray/menu-bar entry and a global hotkey.
+//! per-window alpha, click-through, a tray/menu-bar entry, a global hotkey and
+//! detached daemon launch on Windows.
 //!
 //! This crate deliberately does not depend on GPUI. A window is adopted through
 //! the public [`raw_window_handle`] contract, so nothing here relies on GPUI
@@ -14,6 +15,8 @@ pub mod autostart;
 pub mod events;
 pub mod hotkey;
 pub mod instance;
+#[cfg(target_os = "windows")]
+pub mod process;
 pub mod tray;
 pub mod window;
 

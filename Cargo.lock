@@ -5814,6 +5814,7 @@ dependencies = [
  "panban-core",
  "panban-daemon",
  "panban-ipc",
+ "panban-platform",
  "panban-protocol",
  "panban-service",
  "panban-watchlist",

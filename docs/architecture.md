@@ -46,8 +46,10 @@ dependency.
 - One daemon exists per user profile. `Profile::acquire_lock` is held for the
   entire process and is acquired before migration, storage or IPC binding.
 - Clients first connect, then optionally spawn the helper and wait for readiness.
-  `daemon status` and `daemon stop` never start it; a manual stop marker prevents
-  automatic restart. An explicit Desktop launch clears that marker.
+  Windows uses `ShellExecuteExW` so the daemon cannot inherit a caller's captured
+  pipe handles. The daemon owns its optional debug log. `daemon status` and
+  `daemon stop` never start it; a manual stop marker prevents automatic restart.
+  An explicit Desktop launch clears that marker.
 - IPC uses a Unix domain socket on macOS/Linux and a named pipe on Windows. The
   profile runtime directory and endpoint are restricted to the current user.
 - Requests carry `protocol_version`, `request_id` and typed operations. Writes

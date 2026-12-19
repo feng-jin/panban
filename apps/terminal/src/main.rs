@@ -10,16 +10,22 @@ use panban_service::{Provider, ProviderFactory};
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
-        .with_ansi(false)
-        .try_init();
     let client = match cli.client() {
         Ok(client) => client,
         Err(error) => return report(error, cli.json),
     };
+    let log_path = if std::env::var_os("PANBAN_DAEMON_DEBUG").is_some()
+        && matches!(
+            &cli.command,
+            Some(Command::Daemon {
+                command: DaemonCommand::Run,
+            })
+        ) {
+        Some(client.profile().root().join("daemon.log"))
+    } else {
+        None
+    };
+    init_tracing(log_path);
     let Some(command) = cli.command else {
         let mut command = Cli::command();
         let _ = command.print_help();
@@ -79,6 +85,33 @@ async fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => report(error, json),
+    }
+}
+
+fn init_tracing(log_path: Option<std::path::PathBuf>) {
+    let log = log_path.and_then(|path| match std::fs::File::create(&path) {
+        Ok(file) => Some(file),
+        Err(error) => {
+            eprintln!("panban: 无法创建 daemon 日志 {}：{error}", path.display());
+            None
+        }
+    });
+    let filter =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into());
+    match log {
+        Some(log) => {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_ansi(false)
+                .with_writer(move || log.try_clone().expect("clone daemon log"))
+                .try_init();
+        }
+        None => {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_ansi(false)
+                .try_init();
+        }
     }
 }
 
