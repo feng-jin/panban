@@ -58,6 +58,19 @@ mod macos {
                 .ok_or_else(|| UpdateError::Install("当前不是从 .app 内运行".into()))
         }
 
+        fn relaunch_command(bundle: &Path, pid: u32, custom_profile: bool) -> String {
+            let target = if custom_profile {
+                bundle.join("Contents/MacOS/panban-desktop")
+            } else {
+                bundle.to_path_buf()
+            };
+            let quoted = target.display().to_string().replace('\'', "'\\''");
+            let opener = if custom_profile { "" } else { "open -n " };
+            format!(
+                "for _ in $(seq 1 100); do if ! kill -0 {pid} 2>/dev/null; then exec {opener}'{quoted}'; fi; sleep 0.1; done; exit 1"
+            )
+        }
+
         fn validate_bundle(bundle: &Path, version: &str) -> Result<(), UpdateError> {
             let executable = bundle.join("Contents/MacOS/panban-desktop");
             if !executable.is_file() {
@@ -171,17 +184,16 @@ mod macos {
 
         fn relaunch(&self) -> Result<(), UpdateError> {
             let bundle = Self::current_bundle()?;
-            // `open` on a bundle that is still running only activates the old
-            // process, and the caller quits right after this returns. Hand the
-            // launch to a detached shell that waits for the exit and forces a
-            // new instance with `-n`.
-            let quoted = bundle.display().to_string().replace('\'', "'\\''");
-            let pid = std::process::id();
+            // A custom profile stays on the executable path so LaunchServices
+            // cannot discard its environment. Normal launches still use `open -n`.
+            let command = Self::relaunch_command(
+                &bundle,
+                std::process::id(),
+                std::env::var_os("PANBAN_PROFILE").is_some(),
+            );
             Command::new("/bin/sh")
                 .arg("-c")
-                .arg(format!(
-                    "for _ in $(seq 1 100); do if ! kill -0 {pid} 2>/dev/null; then exec open -n '{quoted}'; fi; sleep 0.1; done; exit 1"
-                ))
+                .arg(command)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -222,6 +234,15 @@ mod macos {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn custom_profile_relaunch_uses_the_executable_path() {
+            let command = MacInstaller::relaunch_command(Path::new("/tmp/PanBan.app"), 42, true);
+            assert!(command.contains("exec '/tmp/PanBan.app/Contents/MacOS/panban-desktop'"));
+            assert!(!command.contains("open -n"));
+            let normal = MacInstaller::relaunch_command(Path::new("/tmp/PanBan.app"), 42, false);
+            assert!(normal.contains("exec open -n '/tmp/PanBan.app'"));
+        }
 
         #[test]
         fn validates_a_real_bundle_before_replacing_the_current_one() {
@@ -314,13 +335,21 @@ mod windows {
             format!("\"{}\"", value.to_string_lossy())
         }
 
-        fn wait_and_start(setup: &Path, arguments: Vec<OsString>, pid: u32) -> String {
+        fn wait_and_start(
+            setup: &Path,
+            arguments: Vec<OsString>,
+            pid: u32,
+            relaunch: Option<&Path>,
+        ) -> String {
             let arguments = arguments
                 .iter()
                 .map(|argument| Self::quote_command_part(argument))
                 .collect::<Vec<_>>()
                 .join(" ");
             let setup = Self::quote_command_part(setup.as_os_str());
+            let relaunch = relaunch
+                .map(|path| format!("start \"\" {}", Self::quote_command_part(path.as_os_str())))
+                .unwrap_or_default();
             format!(
                 r#"@echo off
 setlocal
@@ -332,7 +361,9 @@ timeout /t 1 /nobreak >nul
 )
 exit /b 1
 :install
-start "" /wait {setup} {arguments}"#
+start "" /wait {setup} {arguments}
+	if errorlevel 1 exit /b 1
+	{relaunch}"#
             )
         }
     }
@@ -367,12 +398,21 @@ start "" /wait {setup} {arguments}"#
             }
             let current_exe =
                 std::env::current_exe().map_err(|error| UpdateError::Install(error.to_string()))?;
-            let arguments =
+            let custom_profile = std::env::var_os("PANBAN_PROFILE").is_some();
+            let mut arguments =
                 Self::setup_arguments(&current_exe, &Self::staging()?.join("setup.log"))?;
+            if custom_profile {
+                arguments.push(OsString::from("/AUTORUN=0"));
+            }
             let script = Self::staging()?.join("update.cmd");
             std::fs::write(
                 &script,
-                Self::wait_and_start(&setup, arguments, std::process::id()),
+                Self::wait_and_start(
+                    &setup,
+                    arguments,
+                    std::process::id(),
+                    custom_profile.then_some(current_exe.as_path()),
+                ),
             )
             .map_err(|error| UpdateError::Install(error.to_string()))?;
             use std::os::windows::process::CommandExt as _;
@@ -424,12 +464,32 @@ start "" /wait {setup} {arguments}"#
                 Path::new(r"C:\Temp\PanBan setup.exe"),
                 arguments,
                 1234,
+                None,
             );
             assert!(command.contains("PID eq 1234"));
             assert!(command.contains("tasklist"));
             assert!(command.contains("start \"\" /wait"));
             assert!(command.contains(r#""C:\Temp\PanBan setup.exe""#));
             assert!(command.contains(r#""/DIR=C:\Program Files\PanBan""#));
+        }
+
+        #[test]
+        fn custom_profile_relaunch_skips_installer_autorun() {
+            let mut arguments = WindowsInstaller::setup_arguments(
+                Path::new(r"C:\Temp\PanBanDesktop.exe"),
+                Path::new(r"C:\Temp\setup.log"),
+            )
+            .unwrap();
+            arguments.push(OsString::from("/AUTORUN=0"));
+            let command = WindowsInstaller::wait_and_start(
+                Path::new(r"C:\Temp\PanBan setup.exe"),
+                arguments,
+                1234,
+                Some(Path::new(r"C:\Temp\PanBanDesktop.exe")),
+            );
+            assert!(command.contains("\"/AUTORUN=0\""));
+            assert!(command.contains(r#"start "" "C:\Temp\PanBanDesktop.exe""#));
+            assert!(command.contains("if errorlevel 1 exit /b 1"));
         }
 
         #[test]

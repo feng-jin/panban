@@ -42,10 +42,15 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 [Run]
 ; Interactive installs keep the normal completion-page checkbox. A silent update
 ; uses the second entry instead, so it does not depend on RegisterApplicationRestart.
-Filename: "{app}\PanBanDesktop.exe"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\PanBanDesktop.exe"; Flags: nowait skipifnotsilent
+Filename: "{app}\PanBanDesktop.exe"; Flags: nowait postinstall skipifsilent; Check: AutoRunEnabled
+Filename: "{app}\PanBanDesktop.exe"; Flags: nowait skipifnotsilent; Check: AutoRunEnabled
 
 [Code]
+function AutoRunEnabled: Boolean;
+begin
+  Result := ExpandConstant('{param:AUTORUN|1}') <> '0';
+end;
+
 { The app writes its own HKCU Run value when the user enables launch-at-login;
   the uninstaller has to remove it or a dead path stays behind. }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
