@@ -1,0 +1,17 @@
+[package]
+name = "panban-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Versioned local IPC contracts for PanBan."
+
+[dependencies]
+panban-core.workspace = true
+panban-watchlist.workspace = true
+panban-chart.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

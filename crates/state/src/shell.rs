@@ -217,6 +217,22 @@ impl PanBanApp {
     }
 
     pub(crate) fn save_window(&mut self, name: &str, frame: Frame) -> bool {
+        let window = StoredWindow {
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+        };
+        if let Some(desktop) = self.desktop.as_mut() {
+            return match desktop.save_window(name, window) {
+                Ok(()) => true,
+                Err(error) => {
+                    warn!(%error, name, "failed to persist desktop window state");
+                    self.storage_error = Some(format!("保存窗口位置失败：{error}"));
+                    false
+                }
+            };
+        }
         if self.storage_write_blocked {
             self.storage_error.get_or_insert_with(|| {
                 "本地数据读取失败，本次运行已停止写入以避免覆盖旧数据".to_string()
@@ -291,9 +307,10 @@ impl PanBanApp {
     }
 
     /// Hides the floating window (the menu-bar entry brings it back).
-    pub fn hide_main_window(&mut self) {
+    pub fn hide_main_window(&mut self, cx: &mut Context<Self>) {
         self.persist_window_if_changed();
         self.shell.set_hidden(true);
+        self.restart_quote_subscription(cx);
         self.sync_menu();
     }
 
@@ -307,8 +324,9 @@ impl PanBanApp {
         }
     }
 
-    pub(crate) fn show_main_window(&mut self) {
+    pub(crate) fn show_main_window(&mut self, cx: &mut Context<Self>) {
         self.shell.set_hidden(false);
+        self.restart_quote_subscription(cx);
         self.sync_menu();
     }
 

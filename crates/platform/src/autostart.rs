@@ -9,9 +9,20 @@
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistrationState {
+    Disabled,
+    Current,
+    Other,
+}
+
+pub fn registration_state() -> RegistrationState {
+    imp::registration_state()
+}
+
 /// Whether PanBan is currently registered to start at login.
 pub fn is_enabled() -> bool {
-    imp::is_enabled()
+    registration_state() != RegistrationState::Disabled
 }
 
 /// Registers or removes the login item. `Err` is a message meant for the UI.
@@ -21,7 +32,7 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::PathBuf;
+    use super::{PathBuf, RegistrationState};
     use std::fs;
     use std::path::Path;
 
@@ -55,8 +66,12 @@ mod imp {
             .replace('>', "&gt;")
     }
 
-    pub fn is_enabled() -> bool {
-        plist_path().map(|path| path.exists()).unwrap_or(false)
+    pub fn registration_state() -> RegistrationState {
+        if plist_path().map(|path| path.exists()).unwrap_or(false) {
+            RegistrationState::Current
+        } else {
+            RegistrationState::Disabled
+        }
     }
 
     pub fn set_enabled(enabled: bool) -> Result<(), String> {
@@ -116,6 +131,7 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 mod imp {
+    use super::RegistrationState;
     use windows_sys::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, REG_VALUE_TYPE,
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -149,9 +165,9 @@ mod imp {
         (status == ERROR_SUCCESS).then_some(handle)
     }
 
-    pub fn is_enabled() -> bool {
+    pub fn registration_state() -> RegistrationState {
         let Some(key) = open_key(KEY_QUERY_VALUE) else {
-            return false;
+            return RegistrationState::Disabled;
         };
         let name = wide(VALUE_NAME);
         let mut kind: REG_VALUE_TYPE = 0;
@@ -166,8 +182,34 @@ mod imp {
                 &mut size as *mut u32,
             )
         };
+        if status != ERROR_SUCCESS {
+            unsafe { RegCloseKey(key) };
+            return RegistrationState::Disabled;
+        }
+        let mut buffer = vec![0u16; size as usize / 2 + 1];
+        let status = unsafe {
+            RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind as *mut REG_VALUE_TYPE,
+                buffer.as_mut_ptr().cast(),
+                &mut size as *mut u32,
+            )
+        };
         unsafe { RegCloseKey(key) };
-        status == ERROR_SUCCESS
+        if status != ERROR_SUCCESS {
+            return RegistrationState::Other;
+        }
+        let length = buffer
+            .iter()
+            .position(|value| *value == 0)
+            .unwrap_or(buffer.len());
+        let registered = String::from_utf16_lossy(&buffer[..length]);
+        match exe_path() {
+            Ok(current) if registered == current => RegistrationState::Current,
+            _ => RegistrationState::Other,
+        }
     }
 
     pub fn set_enabled(enabled: bool) -> Result<(), String> {

@@ -1,0 +1,23 @@
+[package]
+name = "panban-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shared daemon client with reconnecting subscriptions for PanBan."
+
+[dependencies]
+panban-core.workspace = true
+panban-watchlist.workspace = true
+panban-chart.workspace = true
+panban-ipc.workspace = true
+panban-protocol.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+panban-daemon.workspace = true
+panban-service.workspace = true
+tempfile.workspace = true

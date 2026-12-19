@@ -2,8 +2,9 @@
 
 - Rust 1.100.0 is pinned in `rust-toolchain.toml`; GPUI publishes no MSRV, so
   the pin names the compiler the workspace is validated against.
-- GUI is GPUI + GPUI Kit (`gpui-kit = "=1.0.0"`). Do not add a second UI
-  toolkit, WebView, Electron, Tauri, Node or Python runtime.
+- Desktop GUI is GPUI + GPUI Kit (`gpui-kit = "=1.0.0"`). Terminal UI is
+  Ratatui + Crossterm. Do not add another desktop toolkit, WebView, Electron,
+  Tauri, Node or Python runtime. CLI, TUI and daemon code must not link GPUI.
 - `patches/accesskit_macos` is a vendored copy of accesskit_macos 0.26.3 with
   the teardown fix from upstream 0.27.2 (accesskit PR #835). Without it, closing
   any window on a Touch Bar Mac aborts the process: GPUI's macOS backend pins
@@ -15,18 +16,20 @@
   `*_window::show` functions own that task, so a view never holds one.
 - Directory name mirrors package name: `crates/<x>` is `panban-<x>`.
   Refer to a crate by its path, not by a nickname.
-- Dependency direction: `apps/desktop -> {ui, state}`,
-  `ui -> {state, core, platform}`, and
-  `state -> {core, platform, storage, updater, watchlist, chart}`.
-  `core -> {watchlist, chart}`; `storage -> {watchlist, chart, core}`, which is
-  how it reaches the market clock. `eastmoney`/`sina` implement the
-  `MarketData` contract from `core` and share `panban-http`; `core`
-  never depends on a transport. `platform` must not depend on GPUI; it adopts a
-  window through `raw-window-handle`.
+- Dependency direction: `apps/desktop -> {ui, state, client}` and
+  `apps/terminal -> {cli, tui, client, daemon}`. `cli`/`tui`/`state` consume
+  `client`; `client -> {protocol, ipc}`; `daemon -> {service, protocol, ipc}`;
+  `service -> {core, storage, watchlist, chart}`. Providers are constructed only
+  at the daemon entry. `core -> {watchlist, chart}` and
+  `storage -> {watchlist, chart, core}`; `eastmoney`/`sina` implement
+  `MarketData` and share `panban-http`. `core` never depends on a transport.
+  `platform` must not depend on GPUI; it adopts a window through
+  `raw-window-handle`.
 - `panban-ui` is views only: it does not depend on `storage`, `updater` or a
-  transport. All SQLite, HTTP and update work lives in `state`; a view that
-  needs a window-level action (rebuild the floating window, open settings) asks
-  for it with `UiRequest` and lets the view perform it.
+  transport. The daemon owns shared SQLite and HTTP state; `state` owns only
+  Desktop interaction, updater and the atomically-written `desktop.json`. A view
+  that needs a window-level action (rebuild the floating window, open settings)
+  asks for it with `UiRequest` and lets the view perform it.
 - Prefer GPUI Kit's semantic controls over clickable `div`s: its menus, tabs,
   button groups and command palette own focus, keyboard navigation, dismissal
   and virtualization. Reserve custom elements for domain behavior such as the
@@ -60,8 +63,10 @@
   in the UI. Never log credentials or full response bodies.
 - A failed storage read is not empty data: make that session read-only rather
   than seeding or overwriting older data. Window saved checkpoints advance only
-  after SQLite succeeds; user changes use preview-versus-commit writes so slider
-  movement does not write a transaction per pointer event.
+  after the atomic Desktop file write succeeds; user changes use
+  preview-versus-commit writes so slider movement does not persist per pointer
+  event. The daemon is the only writer of shared SQLite; clients never fall back
+  to direct storage when IPC is unavailable.
 - Every platform capability must be demonstrated on real hardware before it is
   called supported. Both targets have been validated on real hardware (Windows
   on 2026-12-04). Windows updates stage the existing per-user Inno Setup
@@ -74,14 +79,16 @@ Run these before calling a change done; CI runs the same set.
 
 ```bash
 cargo check --workspace --all-targets                 # fast feedback
-cargo test --workspace                                # 170 tests, ~10s
+cargo test --workspace                                # unit + daemon integration tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ./scripts/arch-guard.sh                               # layering rules, ~1s
 ```
 
 ```bash
-PANBAN_MOCK=1 cargo run                               # deterministic mock data for UI work
+cargo build -p panban-terminal                        # Desktop's daemon helper
+PANBAN_MOCK=1 cargo run                               # Desktop with deterministic mock data
+PANBAN_MOCK=1 cargo run -p panban-terminal -- tui     # terminal client + daemon
 cargo check -p panban-platform --target x86_64-pc-windows-msvc   # Windows code, compile only
 ```
 

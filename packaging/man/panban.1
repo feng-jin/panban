@@ -1,0 +1,76 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH panban 1  "panban 0.5.1"
+.SH NAME
+panban \- PanBan A 股行情、CLI 与终端看板
+.SH SYNOPSIS
+\fBpanban\fR [\fB\-\-profile\fR] [\fB\-\-json\fR] [\fB\-\-timeout\fR] [\fB\-\-source\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+.SH DESCRIPTION
+PanBan A 股行情、CLI 与终端看板
+.SH OPTIONS
+.TP
+\fB\-\-profile\fR \fI<PROFILE>\fR
+
+.TP
+\fB\-\-json\fR
+
+.TP
+\fB\-\-timeout\fR \fI<TIMEOUT>\fR [default: 30]
+
+.TP
+\fB\-\-source\fR \fI<SOURCE>\fR
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+eastmoney
+.IP \(bu 2
+sina
+.RE
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
+.SH SUBCOMMANDS
+.TP
+panban\-list(1)
+.TP
+panban\-quote(1)
+.TP
+panban\-search(1)
+.TP
+panban\-intraday(1)
+.TP
+panban\-kline(1)
+.TP
+panban\-add(1)
+.TP
+panban\-remove(1)
+.TP
+panban\-move(1)
+.TP
+panban\-settings(1)
+.TP
+panban\-health(1)
+.TP
+panban\-capabilities(1)
+.TP
+panban\-version(1)
+.TP
+panban\-migrate(1)
+.TP
+panban\-completions(1)
+.TP
+panban\-manpage(1)
+.TP
+panban\-daemon(1)
+.TP
+panban\-tui(1)
+.TP
+panban\-help(1)
+Print this message or the help of the given subcommand(s)
+.SH VERSION
+v0.5.1

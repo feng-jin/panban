@@ -67,7 +67,7 @@ impl fmt::Display for Market {
 }
 
 /// The board a stock trades on. Display only; it never changes routing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Board {
     ShanghaiMain,
     Star,

@@ -14,6 +14,9 @@ pub trait Installer {
     fn supports_in_place_install(&self) -> bool {
         true
     }
+    fn requires_daemon_stop(&self) -> bool {
+        false
+    }
 }
 
 pub fn current() -> Box<dyn Installer> {
@@ -48,7 +51,7 @@ mod macos {
         fn current_bundle() -> Result<PathBuf, UpdateError> {
             let exe =
                 std::env::current_exe().map_err(|error| UpdateError::Install(error.to_string()))?;
-            // .../PanBan.app/Contents/MacOS/panban -> .../PanBan.app
+            // .../PanBan.app/Contents/MacOS/panban-desktop -> .../PanBan.app
             exe.ancestors()
                 .find(|path| path.extension().is_some_and(|ext| ext == "app"))
                 .map(Path::to_path_buf)
@@ -56,10 +59,10 @@ mod macos {
         }
 
         fn validate_bundle(bundle: &Path, version: &str) -> Result<(), UpdateError> {
-            let executable = bundle.join("Contents/MacOS/panban");
+            let executable = bundle.join("Contents/MacOS/panban-desktop");
             if !executable.is_file() {
                 return Err(UpdateError::Install(
-                    "更新包缺少 Contents/MacOS/panban".into(),
+                    "更新包缺少 Contents/MacOS/panban-desktop".into(),
                 ));
             }
             use std::os::unix::fs::PermissionsExt as _;
@@ -226,7 +229,7 @@ mod macos {
                 .join(format!("panban-mac-installer-test-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             let bundle = root.join("PanBan.app");
-            let executable = bundle.join("Contents/MacOS/panban");
+            let executable = bundle.join("Contents/MacOS/panban-desktop");
             std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
             std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
             let plist = bundle.join("Contents/Info.plist");
@@ -235,7 +238,7 @@ mod macos {
                 r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>panban</string>
+<key>CFBundleExecutable</key><string>panban-desktop</string>
 <key>CFBundleIdentifier</key><string>app.panban.desktop.tests</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>"#,
@@ -339,6 +342,10 @@ start "" /wait {setup} {arguments}"#
             true
         }
 
+        fn requires_daemon_stop(&self) -> bool {
+            true
+        }
+
         fn install(&self, archive: &[u8], _version: &str) -> Result<(), UpdateError> {
             let staging = Self::staging()?;
             let _ = std::fs::remove_dir_all(&staging);
@@ -390,7 +397,7 @@ start "" /wait {setup} {arguments}"#
         #[test]
         fn setup_is_silent_logged_and_targets_the_running_installation() {
             let arguments = WindowsInstaller::setup_arguments(
-                Path::new(r"C:\Users\test\AppData\Local\Programs\PanBan\PanBan.exe"),
+                Path::new(r"C:\Users\test\AppData\Local\Programs\PanBan\PanBanDesktop.exe"),
                 Path::new(r"C:\Users\test\AppData\Local\Temp\setup.log"),
             )
             .unwrap();
@@ -409,7 +416,7 @@ start "" /wait {setup} {arguments}"#
         #[test]
         fn waits_for_the_old_pid_without_a_console_window() {
             let arguments = WindowsInstaller::setup_arguments(
-                Path::new(r"C:\Program Files\PanBan\PanBan.exe"),
+                Path::new(r"C:\Program Files\PanBan\PanBanDesktop.exe"),
                 Path::new(r"C:\Temp\setup log.txt"),
             )
             .unwrap();

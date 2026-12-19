@@ -1,0 +1,104 @@
+#![forbid(unsafe_code)]
+
+use std::{
+    path::Path,
+    process::{Command, Output},
+};
+
+struct DaemonProfile {
+    directory: tempfile::TempDir,
+}
+
+impl DaemonProfile {
+    fn new() -> Self {
+        Self {
+            directory: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.directory.path()
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let output = Command::new(env!("CARGO_BIN_EXE_panban"))
+            .env("PANBAN_MOCK", "1")
+            .env("PANBAN_DAEMON_PATH", env!("CARGO_BIN_EXE_panban"))
+            .env("PANBAN_DAEMON_DEBUG", "1")
+            .arg("--profile")
+            .arg(self.path())
+            .args(args)
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            eprintln!("helper={} args={args:?}", env!("CARGO_BIN_EXE_panban"));
+            if let Ok(log) = std::fs::read_to_string(self.path().join("daemon.log")) {
+                eprintln!("daemon log:\n{log}");
+            }
+        }
+        output
+    }
+}
+
+impl Drop for DaemonProfile {
+    fn drop(&mut self) {
+        let _ = self.run(&["daemon", "stop"]);
+    }
+}
+
+fn json(output: &Output) -> serde_json::Value {
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn cli_auto_starts_and_stops_the_real_daemon() {
+    let profile = DaemonProfile::new();
+    let listed = json(&profile.run(&["list", "--json"]));
+    assert_eq!(listed["output_version"], 1);
+    assert!(listed["data"]["items"].as_array().unwrap().len() >= 4);
+
+    let added = json(&profile.run(&["add", "000001", "--name", "平安银行", "--yes", "--json"]));
+    assert!(added["data"]["items"].as_array().unwrap().len() >= 5);
+
+    let quotes = json(&profile.run(&["quote", "600519", "300750", "--json"]));
+    assert_eq!(quotes["mock"], true);
+    assert_eq!(quotes["quotes"].as_array().unwrap().len(), 2);
+
+    let moved = json(&profile.run(&["move", "000001", "0", "--json"]));
+    assert_eq!(moved["data"]["items"][0]["symbol"]["code"], "000001");
+
+    let status = json(&profile.run(&["daemon", "status", "--json"]));
+    assert_eq!(status["data"]["state"], "running");
+    let restarted = json(&profile.run(&["daemon", "restart", "--json"]));
+    assert_ne!(
+        restarted["data"]["instance_id"],
+        status["data"]["instance_id"]
+    );
+    profile.run(&["daemon", "stop"]);
+    assert!(
+        !profile
+            .run(&["daemon", "status", "--json"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn version_never_initializes_the_daemon() {
+    let profile = DaemonProfile::new();
+    let version = json(&profile.run(&["version", "--json"]));
+    assert_eq!(version["data"]["protocol_version"], 1);
+    assert!(!profile.path().join("daemon.lock").exists());
+    assert!(!profile.path().join("panban.sqlite3").exists());
+
+    let migration = json(&profile.run(&["migrate", "--dry-run", "--json"]));
+    assert_eq!(migration["data"]["from"], 0);
+    assert_eq!(migration["data"]["to"], 3);
+    assert!(!profile.path().join("panban.sqlite3").exists());
+}

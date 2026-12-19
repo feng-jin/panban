@@ -1,0 +1,31 @@
+[package]
+name = "panban-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "PanBan terminal client and local daemon."
+
+[[bin]]
+name = "panban"
+path = "src/main.rs"
+
+[dependencies]
+panban-cli.workspace = true
+panban-tui.workspace = true
+panban-client.workspace = true
+panban-daemon.workspace = true
+panban-service.workspace = true
+panban-core.workspace = true
+panban-protocol.workspace = true
+panban-eastmoney.workspace = true
+panban-sina.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

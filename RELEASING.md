@@ -53,36 +53,46 @@ Pushing the tag starts `.github/workflows/release.yml`.
    queued; the workflow waits for it instead of racing it, and refuses a tag on a
    red commit or one that never triggered CI. The build jobs declare
    `needs: verify`, so no artifact is produced before that.
-1. Builds three artifacts: macOS arm64 (cross-built on an Intel runner), macOS
-   x64, and the Windows Inno Setup installer.
-2. Opens each artifact and checks it: the `.app` has an executable, its
+1. Builds Desktop for macOS arm64 (cross-built on an Intel runner), macOS x64
+   and Windows, plus terminal packages for macOS arm64/x64, Linux x64 and Windows
+   x64. The Desktop bundles include the `panban` daemon helper.
+2. Opens each artifact and checks it: the `.app` contains both executables, its
    architecture matches, `LSMinimumSystemVersion` is still 13.0 and its signature
-   verifies; the installer exists, has a plausible size and carries the version
-   resource. A build that exits 0 can still produce the wrong thing.
+   verifies; the installer carries the version resource; Linux executes a real
+   CLI/daemon query. A build that exits 0 can still produce the wrong thing.
 3. Generates the release body from the commits between the previous tag and this
    one; if `git-cliff` cannot be installed it falls back to a commit list rather
    than publishing an empty body.
-4. Writes `SHA256SUMS`, `updates.json` and its Ed25519 signature, then verifies
-   that signature against the public key compiled into `crates/updater` — the
-   exact check the app performs.
+4. Writes `updates.json` and its Ed25519 signature for Desktop, plus a complete
+   `SHA256SUMS` and `SHA256SUMS.sshsig` covering Desktop, terminal packages and
+   installers. It executes `install.sh` against the local release assets before
+   publishing, proving OpenSSH verification and the installed CLI.
 5. Creates a **draft** release, uploads every asset, attests build provenance,
    and only then publishes. A failed upload therefore never leaves a partial
-   release behind.
+   release behind. Published releases are immutable; draft retries may replace
+   assets, but a published release is never clobbered.
 
 A tag build always compiles from an empty cache: GitHub scopes caches per ref, so
 a tag cannot restore the cache the `main` build saved (measured — an exact key
-match and a prefix fallback both miss). The three platform builds therefore run
+match and a prefix fallback both miss). The platform builds therefore run
 in parallel and the release takes roughly as long as the slowest one.
 
 Re-running without a new tag: **Actions → release → Run workflow** with the tag.
-The job is idempotent (`gh release upload --clobber`), so retrying after a
-transient failure is safe. Two optional inputs:
+Draft retries are idempotent (`gh release upload --clobber`). Once published,
+the release is immutable and a rerun refuses to replace it. Two optional inputs:
 
-- `dry_run` — build and smoke-test the assets, then stop before `publish`. This
-  is how a change to the workflow itself is tested without shipping a version.
+- `dry_run` — build and smoke-test the assets, then stop before `publish`.
+  `source_ref` can name an untagged branch or commit, so a version commit can be
+  rehearsed before its tag exists. This is how workflow changes are tested
+  without shipping a version.
 - `skip_ci_check` — emergency only: publish without waiting for CI. Needed for a
   tag whose CI run has already been pruned (runs are kept 90 days); ordinary
   releases must never use it.
+
+Before publishing, **Actions → release-preflight** verifies the configured
+`PANBAN_RELEASE_SSH_KEY` against `packaging/release-public.key` without creating a
+release. Its native Windows job also builds the terminal, performs signed install
+and reinstall, rejects a tampered package, and exercises the installed daemon.
 
 ## Dependencies
 
@@ -101,8 +111,16 @@ enabled as well.
   `UPDATE_PUBLIC_KEY_HEX` in `crates/updater/src/lib.rs`.
   Missing → the publish job fails by design: an unsigned manifest is not
   installable by the app.
+- `PANBAN_RELEASE_SSH_KEY`: an OpenSSH Ed25519 private key for
+  `SHA256SUMS.sshsig`. Its public half is committed as
+  `packaging/release-public.key` and embedded into the installers. Missing → the
+  publish job refuses to publish unsigned terminal packages.
 - `GITHUB_TOKEN` is provided by Actions; the workflow asks for
   `contents: write`, `id-token: write`, `attestations: write`.
+
+Enable GitHub **Immutable Releases** before the first daemon/CLI release. The
+workflow still limits replacement to draft assets so its behavior is safe even
+before that repository setting is enabled.
 
 ## What is not automated yet
 
@@ -122,6 +140,8 @@ Both are documented in the README. Once a certificate exists, sign in the bundle
 sha256sum -c SHA256SUMS          # macOS: shasum -a 256 -c SHA256SUMS
 python3 scripts/verify_manifest.py updates.json updates.json.sig
 gh attestation verify PanBan-macos-arm64.zip -R feng-jin/panban
+# Signed terminal installation (the release asset carries the release public key):
+curl -fsSL https://github.com/feng-jin/panban/releases/latest/download/install.sh | sh
 ```
 
 ## Rollback

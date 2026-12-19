@@ -19,20 +19,26 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 
 # Optional cross build: PANBAN_TARGET=aarch64-apple-darwin ./scripts/bundle-macos.sh
 TARGET="${PANBAN_TARGET:-}"
-BIN="target/release/panban"
-BUILD=(--release --bin panban --locked)
+BIN="target/release/panban-desktop"
+TERMINAL_BIN="target/release/panban"
+BUILD=(--release --bin panban-desktop --locked)
+TERMINAL_BUILD=(--release -p panban-terminal --bin panban --locked)
 if [ -n "$TARGET" ]; then
     BUILD+=(--target "$TARGET")
-    BIN="target/$TARGET/release/panban"
+    TERMINAL_BUILD+=(--target "$TARGET")
+    BIN="target/$TARGET/release/panban-desktop"
+    TERMINAL_BIN="target/$TARGET/release/panban"
 fi
 
 cargo build "${BUILD[@]}"
+cargo build "${TERMINAL_BUILD[@]}"
 
 APP="$ROOT/dist/PanBan.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-cp "$BIN" "$APP/Contents/MacOS/panban"
+cp "$BIN" "$APP/Contents/MacOS/panban-desktop"
+cp "$TERMINAL_BIN" "$APP/Contents/MacOS/panban"
 cp packaging/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"

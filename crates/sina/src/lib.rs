@@ -66,6 +66,13 @@ impl From<SinaError> for MarketError {
 }
 
 impl MarketData for SinaClient {
+    fn capabilities(&self) -> panban_core::ProviderCapabilities {
+        panban_core::ProviderCapabilities {
+            adjustments: &[Adjustment::None],
+            intraday_history: false,
+        }
+    }
+
     fn search<'a>(&'a self, query: &'a str) -> MarketFuture<'a, Vec<SearchHit>> {
         Box::pin(async move { Ok(crate::search::search(self, query).await?) })
     }

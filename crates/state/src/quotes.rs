@@ -11,16 +11,8 @@ use panban_core::clock::{self, now_ms};
 use panban_core::{DataSource, FeedHealth, FeedStatus, QuoteBook};
 use tracing::{debug, info, trace, warn};
 
-use crate::{DetailState, HIDDEN_REFRESH_SECS, PanBanApp};
+use crate::{DEFAULT_REFRESH_SECS, DetailState, HIDDEN_REFRESH_SECS, PanBanApp};
 
-/// Wake this long after a session edge, so a print published at the edge is
-/// actually in the response. The closing price is set at 15:00; a tick at
-/// 15:00:00 would still see 14:59.
-const SETTLE_MS: u64 = 3_000;
-/// The longest an idle loop sleeps. It sends no request on these wake-ups; the
-/// cap only stops a clock change or a resumed machine from parking the loop
-/// outside the next session.
-const IDLE_WAKE_MS: u64 = 600_000;
 /// Even a failing provider is retried this often, so recovery is quick.
 const MAX_BACKOFF_SECS: u64 = 300;
 
@@ -112,87 +104,158 @@ impl PanBanApp {
         cx.notify();
     }
 
-    /// Waits for native UI actions without polling: `next_event` parks the
-    /// foreground task and a native callback wakes it, so the GPUI event loop is
-    /// woken exactly when an action arrives.
+    pub(crate) fn restart_quote_subscription(&mut self, cx: &mut Context<Self>) {
+        if self.client.is_some() {
+            self.start_quote_loop(cx);
+        }
+    }
+
     pub(crate) fn start_quote_loop(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let mut detail_tick = 0u32;
-            // The session of the previous tick. A change means the market has
-            // just opened or closed, which is worth one refresh on its own:
-            // the closing price is published at the edge, not before it.
-            let mut last_session: Option<clock::SessionState> = None;
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.quote_subscription_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                let Some((provider, symbols, wait, should_poll, trading, session_changed)) = this
-                    .update(cx, |this, _| {
-                        let now = now_ms();
-                        let session = clock::session_state(now);
-                        let trading = clock::in_trading_window(now);
-                        let session_changed = last_session != Some(session);
-                        let edge_in = (clock::next_window_edge(now) - now).max(0) as u64;
-                        let wait = if trading {
-                            let cadence = poll_interval(
-                                this.refresh_interval(),
-                                this.shell.is_hidden(),
-                                this.health.consecutive_failures,
-                            );
-                            // Never sleep past the edge: the last tick of the
-                            // window has to land just after it.
-                            (cadence.as_millis() as u64).min(edge_in + SETTLE_MS)
-                        } else {
-                            // Nothing to fetch between windows; sleep to the
-                            // next edge and send nothing in between.
-                            (edge_in + SETTLE_MS).min(IDLE_WAKE_MS)
-                        };
-                        let should_poll = trading || session_changed;
-                        last_session = Some(session);
-                        (
-                            this.provider.clone(),
-                            this.symbols(),
-                            Duration::from_millis(wait),
-                            should_poll,
-                            trading,
-                            session_changed,
-                        )
-                    })
-                    .ok()
-                else {
+                let ready = async {
+                    let watchlist = client.watchlist().await?;
+                    let settings = client.settings().await?;
+                    let health = client.health().await?;
+                    Ok::<_, panban_client::ClientError>((watchlist, settings, health))
+                }
+                .await;
+                let symbols = match ready {
+                    Ok((watchlist, settings, health)) => this
+                        .update(cx, |app, cx| {
+                            app.data_source = settings.source;
+                            app.settings.refresh_secs = settings.refresh_secs;
+                            app.health = health;
+                            app.source_error = None;
+                            app.apply_watchlist_snapshot(watchlist, cx);
+                            app.symbols()
+                        })
+                        .ok(),
+                    Err(error) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.source_error = Some(error.message);
+                            cx.notify();
+                        });
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                };
+                let Some(symbols) = symbols else {
                     break;
                 };
-                if should_poll && !symbols.is_empty() {
-                    let result = provider.quotes(&symbols).await;
-                    let alive = this
-                        .update(cx, |this, cx| this.apply_quote_result(result, cx))
-                        .is_ok();
-                    if !alive {
-                        break;
+                let interval = this
+                    .update(cx, |app, _| {
+                        poll_interval(app.refresh_interval(), app.shell.is_hidden(), 0)
+                    })
+                    .unwrap_or(Duration::from_secs(DEFAULT_REFRESH_SECS));
+                let subscription = client
+                    .subscribe_quotes(symbols, None, interval.as_millis() as u64)
+                    .await;
+                let mut subscription = match subscription {
+                    Ok(subscription) => subscription,
+                    Err(error) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.source_error = Some(error.message);
+                            cx.notify();
+                        });
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                };
+                if let Some(initial) = subscription.initial() {
+                    let _ = this.update(cx, |app, cx| app.apply_quote_batch(initial, cx));
+                }
+                loop {
+                    let event = subscription.next_event().await;
+                    match event {
+                        Ok(event) => {
+                            let restart = this
+                                .update(cx, |app, cx| match event.kind {
+                                    panban_protocol::EventKind::Quotes(batch) => {
+                                        app.apply_quote_batch(batch, cx);
+                                        false
+                                    }
+                                    panban_protocol::EventKind::Health(health) => {
+                                        app.health = health;
+                                        cx.notify();
+                                        false
+                                    }
+                                    panban_protocol::EventKind::Watchlist(snapshot) => {
+                                        app.apply_watchlist_snapshot(snapshot, cx);
+                                        true
+                                    }
+                                    panban_protocol::EventKind::Settings(settings) => {
+                                        let source_changed = app.data_source != settings.source;
+                                        let cadence_changed =
+                                            app.settings.refresh_secs != settings.refresh_secs;
+                                        app.data_source = settings.source;
+                                        app.settings.refresh_secs = settings.refresh_secs;
+                                        if source_changed {
+                                            app.quotes = QuoteBook::default();
+                                            app.detail = DetailState::default();
+                                        }
+                                        cx.notify();
+                                        source_changed || cadence_changed
+                                    }
+                                    panban_protocol::EventKind::Reset => true,
+                                })
+                                .unwrap_or(false);
+                            if restart {
+                                let _ =
+                                    this.update(cx, |app, cx| app.restart_quote_subscription(cx));
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            let _ = this.update(cx, |app, cx| {
+                                app.source_error = Some(error.message);
+                                cx.notify();
+                            });
+                            break;
+                        }
                     }
                 }
-                if trading {
-                    detail_tick += 1;
-                }
-                let refreshed = this
-                    .update(cx, |this, cx| {
-                        this.sync_menu();
-                        // The intraday series only moves during continuous
-                        // trading, so there is nothing to refresh otherwise.
-                        // The session edge is the exception: the closing price
-                        // prints at 15:00, and both charts need one refresh
-                        // after it or the day ends on the 14:5x print.
-                        if (trading && detail_tick.is_multiple_of(2)) || session_changed {
-                            this.refresh_intraday_if_open(cx);
-                            this.refresh_kline_if_open(session_changed, cx);
-                        }
-                        cx.notify();
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        }));
+    }
+
+    pub(crate) fn start_chart_loop(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let alive = this
+                    .update(cx, |app, cx| {
+                        app.refresh_intraday_if_open(cx);
+                        app.refresh_kline_if_open(false, cx);
                     })
                     .is_ok();
-                if !refreshed {
+                if !alive {
                     break;
                 }
-                cx.background_executor().timer(wait).await;
+                cx.background_executor().timer(Duration::from_secs(3)).await;
             }
         })
         .detach();
+    }
+
+    fn apply_quote_batch(&mut self, batch: panban_protocol::QuoteBatch, cx: &mut Context<Self>) {
+        for quote in &batch.quotes {
+            self.watchlist.update_name(&quote.symbol, &quote.name);
+        }
+        self.quotes.apply(batch.quotes);
+        self.data_source = batch.source;
+        self.mock_mode = batch.mock;
+        if batch.fetched_at > 0 {
+            self.session = clock::session_state(batch.fetched_at);
+            self.health.market_open = self.session.is_open();
+            self.health.record_success(batch.fetched_at);
+            self.last_update_label = clock::format_clock(batch.fetched_at);
+        }
+        self.sync_menu();
+        cx.notify();
     }
 
     pub fn is_mock(&self) -> bool {
@@ -203,6 +266,34 @@ impl PanBanApp {
     /// and refreshes immediately. Persisted so a restart keeps the choice.
     pub fn set_data_source(&mut self, source: DataSource, cx: &mut Context<Self>) {
         if source == self.data_source && !self.mock_mode {
+            return;
+        }
+        if let Some(client) = self.client.clone() {
+            cx.spawn(async move |this, cx| {
+                let result = client.set_source(source).await;
+                let _ = this.update(cx, |app, cx| match result {
+                    Ok(settings) => {
+                        app.data_source = settings.source;
+                        app.settings.refresh_secs = settings.refresh_secs;
+                        app.source_error = None;
+                        app.quotes = QuoteBook::default();
+                        app.detail = DetailState::default();
+                        app.health = FeedHealth {
+                            market_open: clock::is_market_open(now_ms()),
+                            ..Default::default()
+                        };
+                        app.last_update_label = "--:--:--".into();
+                        app.request_quotes_now(cx);
+                        app.restart_quote_subscription(cx);
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        app.source_error = Some(error.message);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
             return;
         }
         let Some(provider) = (self.provider_factory)(source) else {

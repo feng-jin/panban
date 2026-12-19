@@ -118,7 +118,32 @@ impl PanBanApp {
         if !matches!(self.update, UpdateStatus::ReadyToRestart { .. }) {
             return;
         }
-        match panban_updater::installer::current().relaunch() {
+        let installer = panban_updater::installer::current();
+        let stop_daemon = installer.requires_daemon_stop();
+        match installer.relaunch() {
+            Ok(()) if stop_daemon => {
+                if let Some(client) = self.client.clone() {
+                    cx.spawn(async move |this, cx| {
+                        let result = client.stop().await;
+                        let _ = this.update(cx, |app, cx| match result {
+                            Ok(()) => cx.quit(),
+                            Err(error) if error.code == panban_protocol::ErrorCode::Unavailable => {
+                                cx.quit()
+                            }
+                            Err(error) => {
+                                app.update = UpdateStatus::Failed(format!(
+                                    "更新前停止 daemon 失败：{}",
+                                    error.message
+                                ));
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                } else {
+                    cx.quit();
+                }
+            }
             Ok(()) => cx.quit(),
             Err(error) => {
                 self.update = UpdateStatus::Failed(error.to_string());

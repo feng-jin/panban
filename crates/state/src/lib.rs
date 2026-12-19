@@ -23,7 +23,7 @@ use panban_core::{DataSource, FeedHealth, MarketData, QuoteBook, SearchHit};
 use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
 use panban_platform::tray::TrayHandle;
-use panban_storage::{Store, StoredWindow};
+use panban_storage::{DesktopStore, Store, StoredWindow};
 use panban_watchlist::{Symbol, Watchlist};
 use tracing::warn;
 
@@ -213,6 +213,10 @@ pub struct PanBanApp {
     pub stored_main_window: Option<StoredWindow>,
     pub stored_detail_window: Option<StoredWindow>,
     store: Option<Store>,
+    pub(crate) client: Option<panban_client::Client>,
+    pub(crate) desktop: Option<DesktopStore>,
+    pub(crate) watchlist_revision: u64,
+    quote_subscription_task: Option<Task<()>>,
     storage_write_blocked: bool,
     profile_initialized: bool,
     window_save_task: Option<Task<()>>,
@@ -229,14 +233,42 @@ impl PanBanApp {
     /// poll loops. A test builds through [`Self::assemble`], which stops after
     /// the state.
     pub fn new(
-        provider_factory: ProviderFactory,
-        store: Option<Store>,
+        client: panban_client::Client,
+        desktop: Option<DesktopStore>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut app = Self::assemble(provider_factory, store, cx);
+        let remote =
+            Arc::new(panban_client::RemoteMarketData::new(client.clone())) as Arc<dyn MarketData>;
+        let factory: ProviderFactory = Arc::new(move |_| Some(remote.clone()));
+        let mut app = Self::assemble(factory, None, cx);
+        app.client = Some(client);
+        app.desktop = desktop;
+        app.storage_error = if app.desktop.is_some() {
+            None
+        } else {
+            Some("Desktop 配置不可用，本次运行不会保存窗口与桌面设置".into())
+        };
+        app.restore_desktop_state();
+        match panban_platform::autostart::registration_state() {
+            panban_platform::autostart::RegistrationState::Current => {
+                app.settings.launch_at_login = true;
+            }
+            panban_platform::autostart::RegistrationState::Disabled => {
+                app.settings.launch_at_login = false;
+            }
+            panban_platform::autostart::RegistrationState::Other => {
+                let enabled = app.settings.launch_at_login;
+                if let Err(error) = panban_platform::autostart::set_enabled(enabled) {
+                    app.autostart_error = Some(error);
+                }
+            }
+        }
+        app.persist_settings();
+        app.sync_menu();
         app.install_platform();
         app.start_event_loop(cx);
         app.start_quote_loop(cx);
+        app.start_chart_loop(cx);
         app
     }
 
@@ -331,13 +363,13 @@ impl PanBanApp {
                     return true;
                 }
                 if close_shortcut {
-                    app.hide_main_window();
+                    app.hide_main_window(cx);
                     return true;
                 }
                 // Nothing in this window is modal any more: the search palette
                 // and the settings panel are their own windows and handle their
                 // own Escape.
-                app.hide_main_window();
+                app.hide_main_window(cx);
                 true
             });
             if handled {
@@ -377,6 +409,10 @@ impl PanBanApp {
             stored_main_window: None,
             stored_detail_window: None,
             store,
+            client: None,
+            desktop: None,
+            watchlist_revision: 0,
+            quote_subscription_task: None,
             storage_write_blocked,
             profile_initialized: stored_settings
                 .as_ref()
@@ -518,20 +554,20 @@ impl PanBanApp {
                     self.persist_settings();
                     cx.notify();
                 }
-                self.show_main_window();
+                self.show_main_window(cx);
                 self.activate_open_window(cx);
             }
             PlatformEvent::ShowMainWindow => {
-                self.show_main_window();
+                self.show_main_window(cx);
                 self.activate_open_window(cx);
             }
-            PlatformEvent::HideMainWindow => self.hide_main_window(),
+            PlatformEvent::HideMainWindow => self.hide_main_window(cx),
             PlatformEvent::ToggleMainWindow => {
                 if self.shell.is_hidden() {
-                    self.show_main_window();
+                    self.show_main_window(cx);
                     self.activate_open_window(cx);
                 } else {
-                    self.hide_main_window();
+                    self.hide_main_window(cx);
                 }
             }
             PlatformEvent::ToggleAlwaysOnTop => {
@@ -548,7 +584,7 @@ impl PanBanApp {
             }
             PlatformEvent::CheckForUpdates => self.check_updates(cx),
             PlatformEvent::OpenSearch => {
-                self.show_main_window();
+                self.show_main_window(cx);
                 self.activate_open_window(cx);
                 self.open_search(cx);
             }

@@ -10,6 +10,8 @@ description = "PanBan's application state: watchlist, quotes, feed health, setti
 [dependencies]
 gpui-kit.workspace = true
 panban-platform.workspace = true
+panban-client.workspace = true
+panban-protocol.workspace = true
 panban-core.workspace = true
 panban-chart.workspace = true
 panban-watchlist.workspace = true

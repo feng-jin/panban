@@ -11,6 +11,7 @@ description = "Application state and market-data orchestration for PanBan."
 panban-watchlist.workspace = true
 panban-chart.workspace = true
 chrono.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -1,7 +1,9 @@
 [workspace]
 resolver = "3"
+default-members = ["apps/desktop"]
 members = [
     "apps/desktop",
+    "apps/terminal",
     "crates/core",
     "crates/ui",
     "crates/chart",
@@ -13,6 +15,13 @@ members = [
     "crates/platform",
     "crates/storage",
     "crates/watchlist",
+    "crates/protocol",
+    "crates/ipc",
+    "crates/service",
+    "crates/daemon",
+    "crates/client",
+    "crates/cli",
+    "crates/tui",
 ]
 
 [workspace.package]
@@ -51,10 +60,28 @@ panban-http = { path = "crates/http" }
 panban-state = { path = "crates/state" }
 panban-sina = { path = "crates/sina" }
 panban-updater = { path = "crates/updater" }
+panban-protocol = { path = "crates/protocol" }
+panban-ipc = { path = "crates/ipc" }
+panban-service = { path = "crates/service" }
+panban-daemon = { path = "crates/daemon" }
+panban-client = { path = "crates/client" }
+panban-cli = { path = "crates/cli" }
+panban-tui = { path = "crates/tui" }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 futures-lite = "2"
+futures-util = { version = "0.3", features = ["sink"] }
+bytes = "1"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "sync", "time", "io-util", "signal"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+clap = { version = "4.6", features = ["derive"] }
+clap_complete = "4.6"
+clap_mangen = "0.2"
+ratatui = "0.30"
+crossterm = "0.29"
 # Same TLS stack for the quote providers and the updater: native-tls
 # (Security.framework / Schannel). reqwest 0.13 defaults to rustls+aws-lc, whose
 # C build breaks `cargo check --target x86_64-pc-windows-msvc` from macOS.

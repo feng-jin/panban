@@ -28,6 +28,32 @@
 
 macOS 解压后把 `PanBan.app` 拖进「应用程序」。Windows 双击安装包即可，按当前用户安装，不需要管理员权限。
 
+### CLI 与 TUI
+
+macOS / Linux 直接安装预编译终端程序，无需 Rust：
+
+```bash
+curl -fsSL https://github.com/feng-jin/panban/releases/latest/download/install.sh | sh
+```
+
+Windows 使用发布页中的 `panban-cli-windows-x64.zip`，或在 PowerShell 执行：
+
+```powershell
+irm https://github.com/feng-jin/panban/releases/latest/download/install.ps1 | iex
+```
+
+安装器会验证发布签名和二进制 SHA-256。默认安装到用户目录，不要求管理员权限；终端与 Desktop 通过同一个本地 daemon 共享自选股和行情。
+
+```bash
+panban list
+panban quote 600519 300750
+panban search 茅台
+panban tui
+panban --help
+```
+
+查询加 `--json` 可供脚本或 Agent 使用；`panban quote 600519 --watch --jsonl` 持续输出行情快照。Agent 使用说明见 [skills/panban/SKILL.md](skills/panban/SKILL.md)。
+
 ### 首次打开
 
 macOS 没有做 Apple 公证，Windows 安装包也没有代码签名，系统会先拦一下：
@@ -98,10 +124,11 @@ macOS 没有做 Apple 公证，Windows 安装包也没有代码签名，系统�
 
 | 内容 | macOS | Windows |
 | --- | --- | --- |
-| 本地数据 | `~/Library/Application Support/PanBan/panban.sqlite3` | `%APPDATA%\PanBan\panban.sqlite3` |
+| 共享数据 | `~/Library/Application Support/PanBan/panban.sqlite3` | `%APPDATA%\PanBan\panban.sqlite3` |
+| Desktop 配置 | `~/Library/Application Support/PanBan/desktop.json` | `%APPDATA%\PanBan\desktop.json` |
 | 日志 | `~/Library/Logs/PanBan/panban.log` | `%LOCALAPPDATA%\PanBan\logs` |
 
-自选、设置、窗口位置和最近一次的分时 / 日 K 缓存都在这个数据库里；行情不长期保存，重启后先显示缓存再刷新。想彻底重置，退出后删掉数据库文件即可。卸载：macOS 把 `PanBan.app` 移到废纸篓，Windows 在「设置 → 应用」里卸载。
+自选股、共享设置和行情缓存由本地 daemon 写入 SQLite；窗口位置、透明度和 Desktop 布局使用独立配置文件，原子写入。想彻底重置，退出客户端和 daemon 后删除这两个数据文件即可。卸载：macOS 把 `PanBan.app` 移到废纸篓，Windows 在「设置 → 应用」里卸载。
 
 ### 更新
 

@@ -55,7 +55,7 @@ impl MainWindow {
         // A window rebuilt while the floating window was hidden stays hidden:
         // changing the density profile is not a request to show it.
         if app.read(cx).is_hidden() {
-            app.update(cx, |app, _| app.hide_main_window());
+            app.update(cx, |app, cx| app.hide_main_window(cx));
         }
 
         // The floating window is hidden, never destroyed: the tray entry and the
@@ -63,7 +63,7 @@ impl MainWindow {
         // adopted native handle valid for the lifetime of the GPUI window.
         let hide_on_close = app.clone();
         window.on_window_should_close(cx, move |_window, cx| {
-            hide_on_close.update(cx, |app, _| app.hide_main_window());
+            hide_on_close.update(cx, |app, cx| app.hide_main_window(cx));
             false
         });
 

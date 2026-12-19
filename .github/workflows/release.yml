@@ -3,12 +3,16 @@ name: release
 on:
   push:
     tags: ["v*"]
-  # Re-run a failed publish without re-tagging: the workflow is idempotent.
+  # Re-run a failed draft publish without re-tagging; published assets are immutable.
   workflow_dispatch:
     inputs:
       tag:
         description: "Existing tag to (re)publish, e.g. v0.2.0"
         required: true
+        type: string
+      source_ref:
+        description: "Optional branch/commit for a dry-run; defaults to the tag"
+        required: false
         type: string
       dry_run:
         description: "Build and smoke-test the assets, but stop before publishing"
@@ -35,6 +39,7 @@ env:
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: "13.0"
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
 
 jobs:
   # CD must not start before CI has passed on the commit being released.
@@ -53,7 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ env.SOURCE_REF }}
           fetch-depth: 0
       - name: Wait for CI on this commit
         env:
@@ -132,7 +137,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ env.SOURCE_REF }}
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
@@ -141,6 +146,7 @@ jobs:
       # The same script the Intel job uses: an inline copy silently shipped
       # Info.plist's 0.1.0 placeholder as the bundle version.
       - run: PANBAN_TARGET=aarch64-apple-darwin ./scripts/bundle-macos.sh
+      - run: ./scripts/package-terminal.sh macos-arm64 aarch64-apple-darwin
       - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos-arm64.zip
       # A build that exits 0 can still produce an empty, wrong-arch or wrongly
       # versioned bundle. Open it and look.
@@ -150,8 +156,9 @@ jobs:
           rm -rf /tmp/smoke && mkdir -p /tmp/smoke
           ditto -x -k dist/PanBan-macos-arm64.zip /tmp/smoke
           app=/tmp/smoke/PanBan.app
-          test -x "$app/Contents/MacOS/panban" || { echo "::error::no executable inside the bundle"; exit 1; }
-          lipo -info "$app/Contents/MacOS/panban" | grep -q arm64 || { echo "::error::bundle is not arm64"; exit 1; }
+          test -x "$app/Contents/MacOS/panban-desktop" || { echo "::error::no executable inside the bundle"; exit 1; }
+          test -x "$app/Contents/MacOS/panban" || { echo "::error::no terminal helper inside the bundle"; exit 1; }
+          lipo -info "$app/Contents/MacOS/panban-desktop" | grep -q arm64 || { echo "::error::bundle is not arm64"; exit 1; }
           min="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
           [ "$min" = "13.0" ] || { echo "::error::LSMinimumSystemVersion is $min, expected 13.0"; exit 1; }
           codesign --verify --deep --strict "$app" || { echo "::error::the bundle signature does not verify"; exit 1; }
@@ -159,7 +166,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-arm64
-          path: dist/PanBan-macos-arm64.zip
+          path: |
+            dist/PanBan-macos-arm64.zip
+            dist/panban-cli-macos-arm64.tar.gz
 
   macos-x64:
     needs: verify
@@ -169,7 +178,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ env.SOURCE_REF }}
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
@@ -178,6 +187,7 @@ jobs:
       # a prefix fallback both miss). Only a re-run of the same tag is warm.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: ./scripts/bundle-macos.sh
+      - run: ./scripts/package-terminal.sh macos-x64
       - run: ditto -c -k --sequesterRsrc --keepParent dist/PanBan.app dist/PanBan-macos-x64.zip
       # A build that exits 0 can still produce an empty, wrong-arch or wrongly
       # versioned bundle. Open it and look.
@@ -187,8 +197,9 @@ jobs:
           rm -rf /tmp/smoke && mkdir -p /tmp/smoke
           ditto -x -k dist/PanBan-macos-x64.zip /tmp/smoke
           app=/tmp/smoke/PanBan.app
-          test -x "$app/Contents/MacOS/panban" || { echo "::error::no executable inside the bundle"; exit 1; }
-          lipo -info "$app/Contents/MacOS/panban" | grep -q x86_64 || { echo "::error::bundle is not x86_64"; exit 1; }
+          test -x "$app/Contents/MacOS/panban-desktop" || { echo "::error::no executable inside the bundle"; exit 1; }
+          test -x "$app/Contents/MacOS/panban" || { echo "::error::no terminal helper inside the bundle"; exit 1; }
+          lipo -info "$app/Contents/MacOS/panban-desktop" | grep -q x86_64 || { echo "::error::bundle is not x86_64"; exit 1; }
           min="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")"
           [ "$min" = "13.0" ] || { echo "::error::LSMinimumSystemVersion is $min, expected 13.0"; exit 1; }
           codesign --verify --deep --strict "$app" || { echo "::error::the bundle signature does not verify"; exit 1; }
@@ -196,7 +207,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-x64
-          path: dist/PanBan-macos-x64.zip
+          path: |
+            dist/PanBan-macos-x64.zip
+            dist/panban-cli-macos-x64.tar.gz
 
   windows-x64:
     needs: verify
@@ -206,23 +219,25 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ env.SOURCE_REF }}
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo build --release --locked --bin panban
-      # One artifact: the installer is both the first install and the payload
-      # the in-app updater runs silently. A separate portable exe would only
-      # duplicate it.
+      - run: cargo build --release --locked --bin panban-desktop
+      - run: cargo build --release --locked -p panban-terminal --bin panban
       - name: Installer
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/panban.exe dist/PanBan.exe
+          Copy-Item target/release/panban-desktop.exe dist/PanBanDesktop.exe
+          Copy-Item target/release/panban.exe dist/panban.exe
           choco install innosetup -y --no-progress
           $version = "${{ env.RELEASE_TAG }}".TrimStart("v")
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "packaging\windows\PanBan.iss"
+      - name: Package terminal
+        shell: bash
+        run: ./scripts/package-terminal.sh windows-x64
       # The installer is the payload the in-app updater would run, so check it
       # exists, has a plausible size, and carries the version resource.
       - name: Smoke-test the installer
@@ -231,27 +246,58 @@ jobs:
           $exe = Get-ChildItem dist/PanBan-*-setup.exe | Select-Object -First 1
           if (-not $exe) { throw "no installer was produced" }
           if ($exe.Length -lt 1MB) { throw ("installer is only {0:N0} KB" -f ($exe.Length / 1KB)) }
-          $info = (Get-Item dist/PanBan.exe).VersionInfo
+          $info = (Get-Item dist/PanBanDesktop.exe).VersionInfo
           if ($info.ProductName -ne "PanBan") { throw "missing version resource: '$($info.ProductName)'" }
           Write-Host ("ok: {0} ({1:N1} MB)" -f $exe.Name, ($exe.Length / 1MB))
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-setup
-          path: dist/PanBan-*-setup.exe
+          path: |
+            dist/PanBan-*-setup.exe
+            dist/panban-cli-windows-x64.zip
+
+  terminal-linux:
+    needs: verify
+    if: ${{ !cancelled() && needs.verify.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.SOURCE_REF }}
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
+        with:
+          toolchain: "1.100.0"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+      - run: cargo build --release --locked -p panban-terminal --bin panban
+      - run: ./scripts/package-terminal.sh linux-x86_64
+      - name: Smoke-test the terminal and daemon
+        run: |
+          set -euo pipefail
+          ./target/release/panban --version | grep -F "${RELEASE_TAG#v}"
+          profile="$RUNNER_TEMP/panban-terminal-smoke"
+          PANBAN_MOCK=1 ./target/release/panban --profile "$profile" quote 600519 --json | tee quote.json
+          python3 -c 'import json; data=json.load(open("quote.json")); assert data["mock"] is True and len(data["quotes"]) == 1'
+          ./target/release/panban --profile "$profile" daemon stop
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: terminal-linux
+          path: dist/panban-cli-linux-x86_64.tar.gz
 
   publish:
-    needs: [macos-arm64, macos-x64, windows-x64]
-    if: ${{ !cancelled() && github.event.inputs.dry_run != 'true'
+    needs: [macos-arm64, macos-x64, windows-x64, terminal-linux]
+    if: ${{ !cancelled()
       && needs.macos-arm64.result == 'success'
       && needs.macos-x64.result == 'success'
-      && needs.windows-x64.result == 'success' }}
+      && needs.windows-x64.result == 'success'
+      && needs.terminal-linux.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       # Full history: git-cliff needs the previous tag to scope the notes.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ env.SOURCE_REF }}
           fetch-depth: 0
       # Not "assets": that directory exists in the repository (icons, menubar
       # artwork) and a global upload glob would publish the artwork too.
@@ -282,32 +328,67 @@ jobs:
           test -s release-notes.md
           cat release-notes.md
 
+      - name: Generate signed installers
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          PUBLIC_KEY="$(cat packaging/release-public.key)"
+          for script in install.sh install.ps1; do
+            cp "packaging/$script" "release-assets/$script"
+            sed -i "s|__PANBAN_VERSION__|$VERSION|g; s|__PANBAN_RELEASE_PUBLIC_KEY_SSH__|$PUBLIC_KEY|g" "release-assets/$script"
+          done
+          chmod +x release-assets/install.sh
+          bash -n release-assets/install.sh
+
       - name: Manifest and signature
         env:
           UPDATE_KEY: ${{ secrets.PANBAN_UPDATE_KEY }}
+          RELEASE_KEY: ${{ secrets.PANBAN_RELEASE_SSH_KEY }}
         run: |
           if [ -z "$UPDATE_KEY" ]; then
             echo "::error::PANBAN_UPDATE_KEY is missing: an unsigned manifest is not installable, so the release is refused"
             exit 1
           fi
+          if [ -z "$RELEASE_KEY" ]; then
+            echo "::error::PANBAN_RELEASE_SSH_KEY is missing: terminal packages cannot be signed"
+            exit 1
+          fi
+          printf '%s\n' "$RELEASE_KEY" > release-key
+          chmod 600 release-key
+          trap 'rm -f update-key.pem release-key' EXIT
           VERSION="${RELEASE_TAG#v}"
           python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" release-assets feng-jin/panban release-assets
           printf '%s\n' "$UPDATE_KEY" | base64 -d > update-key.pem
           openssl pkeyutl -sign -inkey update-key.pem -rawin -in release-assets/updates.json -out /tmp/manifest.sig
           base64 -w0 /tmp/manifest.sig > release-assets/updates.json.sig
-          rm -f update-key.pem
           echo "manifest signed"
+          trap - EXIT
 
       # The app verifies with the key compiled into crates/updater; prove the
       # published signature matches it instead of learning from a user.
       - name: Verify the signature the app will check
         run: python3 scripts/verify_manifest.py release-assets/updates.json release-assets/updates.json.sig
 
-      - name: Checksums
+      - name: Checksums and signature
         run: |
+          set -euo pipefail
           cd release-assets
-          sha256sum ./*.zip ./*.exe updates.json updates.json.sig > SHA256SUMS
+          sha256sum *.zip *.tar.gz *.exe updates.json updates.json.sig install.sh install.ps1 > SHA256SUMS
+          ssh-keygen -q -Y sign -f ../release-key -n file SHA256SUMS
+          mv SHA256SUMS.sig SHA256SUMS.sshsig
+          rm -f ../update-key.pem ../release-key
           cat SHA256SUMS
+
+      - name: Install the signed terminal release before publishing
+        run: |
+          set -euo pipefail
+          install_root="$(mktemp -d)"
+          PANBAN_INSTALL_DIR="$install_root/bin" \
+            PANBAN_RELEASE_BASE_URL="file://$PWD/release-assets" \
+            ./release-assets/install.sh
+          "$install_root/bin/panban" --version | grep -F "${RELEASE_TAG#v}"
+          PANBAN_MOCK=1 "$install_root/bin/panban" --profile "$install_root/profile" capabilities --json | grep -F '"output_version"'
+          "$install_root/bin/panban" --profile "$install_root/profile" daemon stop
 
       - name: Attest build provenance
         # Supply-chain metadata is a bonus, not a gate: a provenance outage must
@@ -318,6 +399,7 @@ jobs:
           subject-path: release-assets/*
 
       - name: Draft, upload, publish
+        if: ${{ github.event.inputs.dry_run != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -325,7 +407,11 @@ jobs:
           case "$RELEASE_TAG" in *-*) PRERELEASE="--prerelease" ;; esac
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "release exists; replacing its assets"
+            if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" != "true" ]; then
+              echo "::error::release is already published and immutable; cut a new version instead"
+              exit 1
+            fi
+            echo "draft release exists; replacing its assets before publishing"
           else
             gh release create "$RELEASE_TAG" \
               --draft \
@@ -333,6 +419,6 @@ jobs:
               --notes-file release-notes.md
           fi
           gh release upload "$RELEASE_TAG" release-assets/* --clobber
-          # Draft first, publish last: a failed upload never shows a partial
-          # release, and a re-run only has to replace assets.
+          # Draft first, publish last. A published release is immutable; only
+          # draft retries may replace assets.
           gh release edit "$RELEASE_TAG" --draft=false $PRERELEASE

@@ -1,137 +1,140 @@
 # Architecture
 
-> Reader: anyone changing code under `crates/`.
+> Reader: anyone changing code under `apps/` or `crates/`.
 > Read it before: adding a crate, a capability, or a module boundary.
-> Last verified: 2026-12-05.
+> Last verified: 2026-12-19.
 
-A map of the crates, the invariants that hold them together, and where each one
-is enforced.
+PanBan has three user interfaces over one user-local daemon. CLI, TUI, Desktop
+and a future MCP adapter consume the same operations; no client writes the shared
+SQLite database or calls a market provider directly.
 
-## Layers
+## Processes and layers
 
-```
-apps/desktop          entry: logging, single instance, provider factory, run()
+```text
+apps/terminal          panban: CLI + TUI + daemon entry
   |
-panban-ui            GPUI views. No storage, no transport, no updater.
-  |                  4 windows + Kit standard controls + custom charts/drag policy
-panban-state          the only mutable state, split by domain:
-  |                    quotes    poll loop, feed health, data-source switch
-  |                    watchlist rows, ordering, selection, search
-  |                    detail    selected symbol, tab, the two loaded series
-  |                    settings  what the user can change, what survives restart
-  |                    shell     adopted windows, frame, UiRequest queue
-  |                    update    the update channel's application side
+  +--> panban-cli      Clap, human/JSON/JSONL output, exit codes
+  +--> panban-tui      Ratatui, terminal interaction and rendering
+  +--> panban-client   connect/auto-start, handshake, timeout, reconnect
+  +--> panban-daemon   profile lock, IPC server, drain, process lifecycle
+
+apps/desktop           panban-desktop: GPUI bootstrap, updater, bundled helper
   |
-  +--> panban-core       Quote, FeedHealth, MarketData, trading clock
-  +--> panban-chart      IntradayData / KlineData + normalisation
-  +--> panban-watchlist  Symbol / Market / Board, ordering rules
-  +--> panban-storage    SQLite (watchlist, settings, window, caches)
-  +--> panban-updater    manifest, signature, installer
-  +--> panban-platform   tray, hotkey, window attributes, single instance
+  +--> panban-ui       GPUI views
+  +--> panban-state    Desktop interaction state and desktop.json
+  +--> panban-client   the same daemon client
+
+panban-protocol        typed requests, responses, events, protocol/output versions
+panban-ipc             local UDS / Windows named pipe, bounded frames
+panban-service         Service (one-shot operations) + Session (subscriptions)
+  |
+  +--> panban-core     Quote, FeedHealth, MarketData, provider capabilities, clock
+  +--> panban-chart    IntradayData / KlineData + normalisation
+  +--> panban-watchlist Symbol / Market / Board, ordering rules
+  +--> panban-storage  SQLite, migrations, revisions, scoped caches
 
 panban-eastmoney --+
 panban-sina      --+--> panban-http   one throttled, retrying client
 ```
 
-`crates/<x>` is `panban-<x>`; the arch guard fails when it is not.
+`crates/<x>` is `panban-<x>`; the arch guard fails when it is not. It also checks
+the direct layer edges and verifies that the terminal has no transitive GPUI
+dependency.
 
-## Invariants, and where they are enforced
+## Daemon ownership and lifecycle
+
+- One daemon exists per user profile. `Profile::acquire_lock` is held for the
+  entire process and is acquired before migration, storage or IPC binding.
+- Clients first connect, then optionally spawn the helper and wait for readiness.
+  `daemon status` and `daemon stop` never start it; a manual stop marker prevents
+  automatic restart. An explicit Desktop launch clears that marker.
+- IPC uses a Unix domain socket on macOS/Linux and a named pipe on Windows. The
+  profile runtime directory and endpoint are restricted to the current user.
+- Requests carry `protocol_version`, `request_id` and typed operations. Writes
+  use idempotent business keys or a persisted `operation_id`; `base_revision`
+  protects ordering based on an old snapshot.
+- Business revisions persist. Event `sequence`, `subscription_id` and daemon
+  `instance_id` belong to the runtime. A reconnect returns a complete snapshot;
+  there is no event log or replay.
+- `Service` handles one-shot work. `Session` merges quote subscriptions by symbol
+  and uses the shortest allowed interval. All clients see the same QuoteBook and
+  FeedHealth. A one-shot query may reuse data satisfying its freshness policy.
+- Shutdown rejects new work and drains accepted work with a five-second bound.
+  Client lifecycle does not own the daemon. Desktop only coordinates a daemon
+  stop when an update must replace a running helper file.
+
+## Data ownership
+
+| Data | Owner | Persistence |
+| ---- | ----- | ----------- |
+| Watchlist, shared source, refresh cadence | daemon | `panban.sqlite3` with domain revisions |
+| Quote/chart caches | daemon | source/symbol/timeframe/adjustment-scoped tables |
+| Desktop window geometry and native visual settings | Desktop | `desktop.json`, atomic temporary-file replacement |
+| TUI interaction state | TUI | terminal-local state |
+| IPC endpoint, daemon lock and stop marker | daemon/client | profile `run/` and lifecycle files |
+
+Shared writes use idempotent add/remove, revision-CAS reorder and field-level
+settings updates. Cache writes reject older data and narrower history. Requested
+and actual adjustment are separate; unsupported adjustment is an error. Mock
+data is explicit and never silently replaces a provider failure in normal CLI use.
+
+Migration reads `user_version` only after `BEGIN IMMEDIATE`. A future schema is
+rejected, and a running incompatible client is refused at handshake rather than
+allowed to write old data.
+
+## GPUI view invariants
 
 | Invariant | Enforced by |
 | --------- | ----------- |
-| A view cannot reach SQLite, HTTP or the updater | `panban-ui` has no such dependency, so it does not compile |
-| `core` never sees a transport | `panban-core` has no HTTP dependency; providers implement `MarketData` from outside |
-| `platform` never sees GPUI | `panban-platform` depends on `raw-window-handle`, not `gpui-kit` |
-| A view has no platform branches | no `#[cfg(target_os)]` in `crates/ui`; the guard greps for it |
-| The adopted window has one owner | `shell::MainWindow` holds the native handle, the GPUI handle and the id; there is no state where one exists without the others |
-| The state cannot open a window | `Shell` has no `open`; window-level actions are `UiRequest`s the view performs |
-| A window close cannot kill the process | every user-driven close goes through `window_shell::close_later`, which removes the window on the next tick instead of inside the AppKit display cycle |
-| Closing a window cannot abort on a Touch Bar Mac | `patches/accesskit_macos` carries the upstream 0.27.2 teardown fix for the dynamic NSView subclass AppKit's Touch Bar KVO wraps |
-| A slow refresh cannot erase good quotes | `QuoteBook::apply` merges and keeps rows a refresh did not return |
-| Stale async responses are dropped | a `generation` counter per search and per detail load |
-| Window geometry survives close and quit | a 750ms coalescing task plus close/quit flushes; saved checkpoints advance only after SQLite succeeds |
-| First-run defaults cannot overwrite unreadable data | any persistent-read failure makes the session read-only; seeding also requires persisted `profile_initialized` to be false |
-| Persistence failures are visible | `PanBanApp::storage_error` is rendered in the settings window |
-| A chart only shows the configured source | one provider builds the series; nothing outside the `MarketData` it came from is consulted |
-| A daily series always reaches the current session | `KlineData::with_session_bar`; Eastmoney's endpoint already carries today, Sina's does not and fills it from its own snapshot |
-
-`scripts/arch-guard.sh` checks the structural rows; it runs in CI and reads
-*direct* dependencies only, because that is the edge that decides whether a
-lower layer can be called at all.
+| A view cannot reach SQLite, HTTP or the updater | `panban-ui` has no such dependency |
+| `core` never sees a transport | providers implement `MarketData` from outside |
+| `platform` never sees GPUI | it depends on `raw-window-handle`, not GPUI |
+| A view has no platform branches | no `#[cfg(target_os)]` in `crates/ui` |
+| The adopted window has one owner | `shell::MainWindow` holds native handle, GPUI handle and id |
+| The state cannot open a window | window-level actions are `UiRequest`s |
+| A user-driven close cannot kill the process | close is deferred out of the AppKit display cycle |
+| Touch Bar teardown remains safe | `patches/accesskit_macos` carries the upstream 0.27.2 fix |
+| A slow refresh cannot erase good quotes | `QuoteBook::apply` merges partial responses |
+| Stale async responses are dropped | generation counters plus daemon/source identity |
+| A failed persistent read is not empty data | the affected session becomes read-only and reports the error |
+| Window checkpoints are durable | they advance only after the atomic Desktop write succeeds |
 
 ## UI capability ownership
 
-| Module | GPUI Kit owns | PanBan owns |
-| ------ | ------------- | ----------- |
-| `main_window/list.rs` | Context-menu positioning, focus, keyboard and dismissal | Quote rows, reorder drag/drop and FLIP animation |
-| `detail_window.rs` | Tab focus, navigation and selection | Financial Canvas, crosshair, zoom and pan |
-| `settings_window.rs` | Buttons, single-choice groups, switches and sliders | Controlled settings mutations and persistence requests |
-| `search_window.rs` | Query input, remote-result selection, confirmation and virtual scrolling | Remote search, stale-response rejection and watchlist changes |
-| `window_shell.rs` | Application/window activation and title-bar options | The narrow native chrome adapter |
+GPUI Kit owns menus, tabs, focus, keyboard navigation, dismissal and
+virtualization. PanBan owns watchlist drag/drop and financial charts. Ratatui owns
+terminal layout and rendering; Crossterm owns terminal input and raw mode. A
+terminal restore guard leaves raw mode and the alternate screen on every exit.
 
-The search palette uses `Command.filterable(false)`: `CommandState` owns
-transient interaction state, while `PanBanApp` remains the only owner of search
-results. Whole-window level, alpha, click-through, non-destructive hide and the
-blurred native backdrop stay in `platform`; presenting a window and all window
-geometry use GPUI's public API.
+Theme colors, spacing, typography and radii still have one home in
+`crates/ui/src/theme.rs`. Desktop views use `cx.theme()` and the rem scale;
+terminal rendering does not import GPUI theme code.
 
-## How a view is styled
+## Adding a shared capability
 
-One home per decision, so a redraw never invents a value:
+1. Add or extend the typed operation in `protocol`.
+2. Implement it once in `service`, including persistence and error semantics.
+3. Add the `client` method and reconnect behavior where applicable.
+4. Expose the capability in CLI, TUI and Desktop, or record why it is
+   platform-specific. Add the command guidance to `skills/panban/SKILL.md`.
+5. Test the real path `client -> IPC -> daemon -> service`, then run the existing
+   Desktop and provider suites.
 
-| What | Where it comes from | What a view must not do |
-| ---- | ------------------- | ----------------------- |
-| Colour | a role on `cx.theme()` | write `rgba`, `hsla` or a hex value |
-| Spacing | the rem scale (`p_4()`, `gap_2()`, …) | space a layout with `px()` |
-| Type size | the scale classes (`text_xs()`, `text_sm()`, …) | set `text_size(px(…))` |
-| Corner radius | `cx.theme().radius` / `radius_lg` | pick a radius per call site |
-| Icons, menus, switches, sliders, tabs | the GPUI Kit component | rebuild one from a `div` |
-| The palette itself | `crates/ui/src/theme.rs` | read a palette constant anywhere else |
+## Deliberate first-version boundaries
 
-`Theme::font_size` is the single scale control: because every gap and size is
-expressed in rem, changing that one value resizes the whole UI in proportion.
-The floating window's density profiles (`MainLayout`) select steps on the same
-scale; `every_type_step_sits_on_the_framework_scale` keeps them there.
+- Local IPC only; no TCP or remote access.
+- No Redis, external message queue, event persistence or replay.
+- No launchd/systemd/Windows-service requirement; daemon starts on demand.
+- No direct-to-SQLite fallback when the daemon is unavailable.
+- No MCP adapter yet; agents use the documented CLI and `skills/panban`.
+- One workspace version and one `vX.Y.Z` tag produce all client artifacts.
 
-A control built from plain elements must be operable and announceable, not just
-clickable: `role(...)`, `aria_label(...)`, a `tab_stop` focus handle with
-`track_focus`, and the Kit's `focus_ring_style` on keyboard focus. The watchlist
-row in `main_window/list.rs` is the reference — its stable id, role, label,
-handle and single `on_click` give pointer, Enter, Space and assistive-technology
-activation through one path.
+## Verification
 
-## Adding something
+Run the workspace checks in `AGENTS.md`, the real terminal integration tests, the
+macOS bundle and the signed-install smoke test. Windows installer/helper updates
+must also pass `docs/windows-validation.md` on real hardware before release.
 
-- **A quote field or a rule** — `panban-core` (model and rules), then the UI.
-- **A data provider** — a new crate implementing `MarketData`, one arm in the
-  factory in `apps/desktop/src/main.rs`, one variant in `DataSource`. Nothing
-  else changes; the UI and the state never see a transport.
-- **A window capability GPUI lacks** — a method on `WindowController` plus a
-  macOS and a Windows implementation. A capability a platform cannot honour
-  returns `Ok(())` and does nothing; the view must not branch.
-- **A new user setting** — `AppSettings` + `StoredSettings` + a setter in
-  `state/settings.rs` that applies, persists and republishes the tray menu.
-- **A screen element** — a module under `crates/ui`; read state, emit
-  `UiRequest` for anything window-level.
-
-## Things this design deliberately does not do
-
-- No second UI toolkit, WebView, Node or Python runtime.
-- No provider abstraction beyond `MarketData`: the two providers differ in
-  units, adjustment and encoding, and hiding that would hide a product fact.
-- No `cargo`-level split of `state` into sibling types. The domains are modules
-  on one entity because they share the same `Context`, and the fields stay
-  private to the crate root so a child module can reach them.
-- No native drag/resize loop. GPUI owns geometry; `platform` only adds
-  always-on-top, opacity, click-through, chrome and the tray.
-
-## Where the rest of the documentation lives
-
-- [AGENTS.md](../AGENTS.md) — the rules, in the form a contributor (or an agent)
-  must follow.
-- [eastmoney-api.md](eastmoney-api.md) — what the Eastmoney endpoints actually
-  returned.
-- [windows-validation.md](windows-validation.md) — the checklist that decides
-  when Windows may be called supported.
-- [RELEASING.md](../RELEASING.md) — the one path from a commit to a published
-  build.
+- [AGENTS.md](../AGENTS.md) — engineering constraints and commands.
+- [windows-validation.md](windows-validation.md) — real-hardware Windows gates.
+- [RELEASING.md](../RELEASING.md) — tag, signed artifacts and publication.

@@ -9,12 +9,42 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use panban_core::SearchHit;
 use panban_core::clock::now_ms;
-use panban_watchlist::{Symbol, WatchItem};
+use panban_watchlist::{Symbol, WatchItem, Watchlist};
 use tracing::{debug, warn};
 
 use crate::{DetailState, PanBanApp, UiRequest};
+use panban_protocol::WatchlistSnapshot;
 
 impl PanBanApp {
+    pub(crate) fn apply_watchlist_snapshot(
+        &mut self,
+        snapshot: WatchlistSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        self.watchlist = Watchlist::new(snapshot.items);
+        self.watchlist_revision = snapshot.revision;
+        self.ensure_selection(cx);
+        self.sync_menu();
+        cx.notify();
+    }
+
+    pub(crate) fn reload_watchlist(&self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = client.watchlist().await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(snapshot) => app.apply_watchlist_snapshot(snapshot, cx),
+                Err(error) => {
+                    app.search.error = Some(error.message);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn persist_watchlist(&mut self) -> bool {
         if self.storage_write_blocked {
             self.storage_error.get_or_insert_with(|| {
@@ -90,7 +120,7 @@ impl PanBanApp {
 
     pub fn add_symbol(&mut self, hit: &SearchHit, cx: &mut Context<Self>) {
         let item = WatchItem::new(hit.symbol.clone(), hit.name.clone(), now_ms() / 1000);
-        match self.watchlist.add(item) {
+        match self.watchlist.add(item.clone()) {
             Ok(()) => {
                 // The query and its results stay: the palette marks the row as
                 // added instead, so the user can see what just happened and
@@ -99,7 +129,27 @@ impl PanBanApp {
                 // the selected row (and the list scrolls it into view).
                 self.detail.symbol = Some(hit.symbol.clone());
                 debug!(symbol = %hit.symbol, "added to watchlist");
-                self.persist_watchlist();
+                if let Some(client) = self.client.clone() {
+                    cx.spawn(
+                        async move |this, cx| match client.add_watchlist(item).await {
+                            Ok(snapshot) => {
+                                let _ = this.update(cx, |app, cx| {
+                                    app.apply_watchlist_snapshot(snapshot, cx);
+                                    app.restart_quote_subscription(cx);
+                                });
+                            }
+                            Err(error) => {
+                                let _ = this.update(cx, |app, cx| {
+                                    app.search.error = Some(error.message);
+                                    app.reload_watchlist(cx);
+                                });
+                            }
+                        },
+                    )
+                    .detach();
+                } else {
+                    self.persist_watchlist();
+                }
                 self.ensure_selection(cx);
                 self.request_quotes_now(cx);
             }
@@ -133,7 +183,32 @@ impl PanBanApp {
         let to = to.min(len.saturating_sub(1));
         if self.watchlist.reorder(from, to) {
             debug!(symbol = %symbol, from, to, "reordered watchlist");
-            self.persist_watchlist();
+            if let Some(client) = self.client.clone() {
+                let symbols = self
+                    .watchlist
+                    .items()
+                    .iter()
+                    .map(|item| item.symbol.clone())
+                    .collect();
+                let base_revision = self.watchlist_revision;
+                cx.spawn(async move |this, cx| {
+                    match client.reorder_watchlist(symbols, base_revision).await {
+                        Ok(snapshot) => {
+                            let _ = this
+                                .update(cx, |app, cx| app.apply_watchlist_snapshot(snapshot, cx));
+                        }
+                        Err(error) => {
+                            let _ = this.update(cx, |app, cx| {
+                                app.search.error = Some(error.message);
+                                app.reload_watchlist(cx);
+                            });
+                        }
+                    }
+                })
+                .detach();
+            } else {
+                self.persist_watchlist();
+            }
             cx.notify();
             true
         } else {
@@ -146,7 +221,28 @@ impl PanBanApp {
             warn!(%error, "failed to remove from watchlist");
         }
         self.quotes.remove(symbol);
-        self.persist_watchlist();
+        if let Some(client) = self.client.clone() {
+            let symbol = symbol.clone();
+            cx.spawn(
+                async move |this, cx| match client.remove_watchlist(symbol).await {
+                    Ok(snapshot) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.apply_watchlist_snapshot(snapshot, cx);
+                            app.restart_quote_subscription(cx);
+                        });
+                    }
+                    Err(error) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.search.error = Some(error.message);
+                            app.reload_watchlist(cx);
+                        });
+                    }
+                },
+            )
+            .detach();
+        } else {
+            self.persist_watchlist();
+        }
         if self.detail.symbol.as_ref() == Some(symbol) {
             self.detail = DetailState::default();
         }

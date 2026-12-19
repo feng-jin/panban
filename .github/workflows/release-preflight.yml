@@ -1,0 +1,87 @@
+name: release-preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release-key:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Sign and verify a known message
+        env:
+          RELEASE_KEY: ${{ secrets.PANBAN_RELEASE_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$RELEASE_KEY" ] || { echo "::error::PANBAN_RELEASE_SSH_KEY is missing"; exit 1; }
+          printf '%s\n' "$RELEASE_KEY" > release-key
+          chmod 600 release-key
+          trap 'rm -f release-key known-message known-message.sig known-message.sshsig allowed_signers' EXIT
+          printf 'PanBan release key verification\n' > known-message
+          ssh-keygen -q -Y sign -f release-key -n file known-message
+          mv known-message.sig known-message.sshsig
+          printf 'release@panban %s\n' "$(cat packaging/release-public.key)" > allowed_signers
+          ssh-keygen -Y verify -f allowed_signers -I release@panban \
+            -n file -s known-message.sshsig < known-message
+
+  windows-installer:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
+        with:
+          toolchain: "1.100.0"
+      - run: cargo build --release --locked -p panban-terminal --bin panban
+      - name: Package terminal
+        shell: bash
+        run: ./scripts/package-terminal.sh windows-x64
+      - name: Install, reinstall, and reject tampering
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Work = Join-Path $env:RUNNER_TEMP 'panban-installer-test'
+          Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $Work | Out-Null
+          & ssh-keygen -q -t ed25519 -N '""' -f "$Work\test-key"
+          if ($LASTEXITCODE -ne 0) { throw 'ssh-keygen key generation failed' }
+          $PublicKey = (Get-Content "$Work\test-key.pub" -Raw).Trim()
+          $Version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $Installer = "$Work\install.ps1"
+          (Get-Content 'packaging/install.ps1' -Raw) `
+            .Replace('__PANBAN_VERSION__', $Version) `
+            .Replace('__PANBAN_RELEASE_PUBLIC_KEY_SSH__', $PublicKey) |
+            Set-Content -Path $Installer -Encoding utf8
+          Copy-Item 'dist\panban-cli-windows-x64.zip' $Work
+          $Hash = (Get-FileHash -Algorithm SHA256 "$Work\panban-cli-windows-x64.zip").Hash.ToLowerInvariant()
+          Set-Content -Path "$Work\SHA256SUMS" -Value "$Hash  panban-cli-windows-x64.zip" -Encoding ascii
+          & ssh-keygen -q -Y sign -f "$Work\test-key" -n file "$Work\SHA256SUMS"
+          if ($LASTEXITCODE -ne 0) { throw 'test package signing failed' }
+          Move-Item "$Work\SHA256SUMS.sig" "$Work\SHA256SUMS.sshsig"
+          $env:PANBAN_RELEASE_BASE_URL = ([Uri]::new($Work)).AbsoluteUri
+          $InstallDir = "$Work\installed"
+          $env:PANBAN_INSTALL_DIR = $InstallDir
+          & $Installer
+          & $Installer
+          $Binary = "$InstallDir\panban.exe"
+          $Version = & $Binary --version
+          $VersionOutput = & $Binary --version
+          if ($VersionOutput -ne "panban $Version") { throw "unexpected installed version: $VersionOutput" }
+          $env:PANBAN_MOCK = '1'
+          $Profile = "$Work\profile"
+          & $Binary --profile $Profile capabilities --json
+          if ($LASTEXITCODE -ne 0) { throw 'installed CLI could not reach its daemon' }
+          & $Binary --profile $Profile daemon stop
+          [IO.File]::AppendAllBytes("$Work\panban-cli-windows-x64.zip", [byte[]](0))
+          $Rejected = $false
+          try {
+            & $Installer
+          } catch {
+            $Rejected = $true
+          }
+          if (-not $Rejected) { throw 'tampered package was accepted' }
+          Write-Output 'Windows installer signed install, reinstall, daemon, and tamper checks passed'

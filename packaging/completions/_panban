@@ -1,0 +1,953 @@
+#compdef panban
+
+autoload -U is-at-least
+
+_panban() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_panban_commands" \
+"*::: :->panban" \
+&& ret=0
+    case $state in
+    (panban)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:panban-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(quote)
+_arguments "${_arguments_options[@]}" : \
+'--max-age-ms=[]:MAX_AGE_MS:_default' \
+'--interval-ms=[]:INTERVAL_MS:_default' \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--watch[]' \
+'--jsonl[]' \
+'--fresh[]' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::symbols:_default' \
+&& ret=0
+;;
+(search)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':query:_default' \
+&& ret=0
+;;
+(intraday)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':symbol:_default' \
+&& ret=0
+;;
+(kline)
+_arguments "${_arguments_options[@]}" : \
+'--days=[]:DAYS:_default' \
+'--adjustment=[]:ADJUSTMENT:(none forward backward)' \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':symbol:_default' \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+'--name=[]:NAME:_default' \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--yes[]' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':symbol:_default' \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--yes[]' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':symbol:_default' \
+&& ret=0
+;;
+(move)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':symbol:_default' \
+':to:_default' \
+&& ret=0
+;;
+(settings)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_panban__subcmd__settings_commands" \
+"*::: :->settings" \
+&& ret=0
+
+    case $state in
+    (settings)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:panban-settings-command-$line[1]:"
+        case $line[1] in
+            (get)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(set-source)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':source:(eastmoney sina)' \
+&& ret=0
+;;
+(set-refresh)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':seconds:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_panban__subcmd__settings__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:panban-settings-help-command-$line[1]:"
+        case $line[1] in
+            (get)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(set-source)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(set-refresh)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(health)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(capabilities)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(version)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(migrate)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--dry-run[]' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(completions)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':shell:(bash elvish fish powershell zsh)' \
+&& ret=0
+;;
+(manpage)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(daemon)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_panban__subcmd__daemon_commands" \
+"*::: :->daemon" \
+&& ret=0
+
+    case $state in
+    (daemon)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:panban-daemon-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(start)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(restart)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_panban__subcmd__daemon__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:panban-daemon-help-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(start)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(restart)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(tui)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[]:PROFILE:_files' \
+'--timeout=[]:TIMEOUT:_default' \
+'--source=[]:SOURCE:(eastmoney sina)' \
+'--json[]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_panban__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:panban-help-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(quote)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(search)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(intraday)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(kline)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(remove)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(move)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(settings)
+_arguments "${_arguments_options[@]}" : \
+":: :_panban__subcmd__help__subcmd__settings_commands" \
+"*::: :->settings" \
+&& ret=0
+
+    case $state in
+    (settings)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:panban-help-settings-command-$line[1]:"
+        case $line[1] in
+            (get)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(set-source)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(set-refresh)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(health)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(capabilities)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(version)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(migrate)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(completions)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(manpage)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(daemon)
+_arguments "${_arguments_options[@]}" : \
+":: :_panban__subcmd__help__subcmd__daemon_commands" \
+"*::: :->daemon" \
+&& ret=0
+
+    case $state in
+    (daemon)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:panban-help-daemon-command-$line[1]:"
+        case $line[1] in
+            (run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(start)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(restart)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(tui)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_panban_commands] )) ||
+_panban_commands() {
+    local commands; commands=(
+'list:' \
+'quote:' \
+'search:' \
+'intraday:' \
+'kline:' \
+'add:' \
+'remove:' \
+'move:' \
+'settings:' \
+'health:' \
+'capabilities:' \
+'version:' \
+'migrate:' \
+'completions:' \
+'manpage:' \
+'daemon:' \
+'tui:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'panban commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__add_commands] )) ||
+_panban__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban add commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__capabilities_commands] )) ||
+_panban__subcmd__capabilities_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban capabilities commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__completions_commands] )) ||
+_panban__subcmd__completions_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban completions commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon_commands] )) ||
+_panban__subcmd__daemon_commands() {
+    local commands; commands=(
+'run:' \
+'start:' \
+'stop:' \
+'status:' \
+'restart:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'panban daemon commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__help_commands] )) ||
+_panban__subcmd__daemon__subcmd__help_commands() {
+    local commands; commands=(
+'run:' \
+'start:' \
+'stop:' \
+'status:' \
+'restart:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'panban daemon help commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__help__subcmd__help_commands] )) ||
+_panban__subcmd__daemon__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon help help commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__help__subcmd__restart_commands] )) ||
+_panban__subcmd__daemon__subcmd__help__subcmd__restart_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon help restart commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__help__subcmd__run_commands] )) ||
+_panban__subcmd__daemon__subcmd__help__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon help run commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__help__subcmd__start_commands] )) ||
+_panban__subcmd__daemon__subcmd__help__subcmd__start_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon help start commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__help__subcmd__status_commands] )) ||
+_panban__subcmd__daemon__subcmd__help__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon help status commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__help__subcmd__stop_commands] )) ||
+_panban__subcmd__daemon__subcmd__help__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon help stop commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__restart_commands] )) ||
+_panban__subcmd__daemon__subcmd__restart_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon restart commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__run_commands] )) ||
+_panban__subcmd__daemon__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon run commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__start_commands] )) ||
+_panban__subcmd__daemon__subcmd__start_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon start commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__status_commands] )) ||
+_panban__subcmd__daemon__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon status commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__daemon__subcmd__stop_commands] )) ||
+_panban__subcmd__daemon__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban daemon stop commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__health_commands] )) ||
+_panban__subcmd__health_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban health commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help_commands] )) ||
+_panban__subcmd__help_commands() {
+    local commands; commands=(
+'list:' \
+'quote:' \
+'search:' \
+'intraday:' \
+'kline:' \
+'add:' \
+'remove:' \
+'move:' \
+'settings:' \
+'health:' \
+'capabilities:' \
+'version:' \
+'migrate:' \
+'completions:' \
+'manpage:' \
+'daemon:' \
+'tui:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'panban help commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__add_commands] )) ||
+_panban__subcmd__help__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help add commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__capabilities_commands] )) ||
+_panban__subcmd__help__subcmd__capabilities_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help capabilities commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__completions_commands] )) ||
+_panban__subcmd__help__subcmd__completions_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help completions commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__daemon_commands] )) ||
+_panban__subcmd__help__subcmd__daemon_commands() {
+    local commands; commands=(
+'run:' \
+'start:' \
+'stop:' \
+'status:' \
+'restart:' \
+    )
+    _describe -t commands 'panban help daemon commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__daemon__subcmd__restart_commands] )) ||
+_panban__subcmd__help__subcmd__daemon__subcmd__restart_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help daemon restart commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__daemon__subcmd__run_commands] )) ||
+_panban__subcmd__help__subcmd__daemon__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help daemon run commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__daemon__subcmd__start_commands] )) ||
+_panban__subcmd__help__subcmd__daemon__subcmd__start_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help daemon start commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__daemon__subcmd__status_commands] )) ||
+_panban__subcmd__help__subcmd__daemon__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help daemon status commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__daemon__subcmd__stop_commands] )) ||
+_panban__subcmd__help__subcmd__daemon__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help daemon stop commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__health_commands] )) ||
+_panban__subcmd__help__subcmd__health_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help health commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__help_commands] )) ||
+_panban__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help help commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__intraday_commands] )) ||
+_panban__subcmd__help__subcmd__intraday_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help intraday commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__kline_commands] )) ||
+_panban__subcmd__help__subcmd__kline_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help kline commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__list_commands] )) ||
+_panban__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help list commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__manpage_commands] )) ||
+_panban__subcmd__help__subcmd__manpage_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help manpage commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__migrate_commands] )) ||
+_panban__subcmd__help__subcmd__migrate_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help migrate commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__move_commands] )) ||
+_panban__subcmd__help__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help move commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__quote_commands] )) ||
+_panban__subcmd__help__subcmd__quote_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help quote commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__remove_commands] )) ||
+_panban__subcmd__help__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help remove commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__search_commands] )) ||
+_panban__subcmd__help__subcmd__search_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help search commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__settings_commands] )) ||
+_panban__subcmd__help__subcmd__settings_commands() {
+    local commands; commands=(
+'get:' \
+'set-source:' \
+'set-refresh:' \
+    )
+    _describe -t commands 'panban help settings commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__settings__subcmd__get_commands] )) ||
+_panban__subcmd__help__subcmd__settings__subcmd__get_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help settings get commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__settings__subcmd__set-refresh_commands] )) ||
+_panban__subcmd__help__subcmd__settings__subcmd__set-refresh_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help settings set-refresh commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__settings__subcmd__set-source_commands] )) ||
+_panban__subcmd__help__subcmd__settings__subcmd__set-source_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help settings set-source commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__tui_commands] )) ||
+_panban__subcmd__help__subcmd__tui_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help tui commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__help__subcmd__version_commands] )) ||
+_panban__subcmd__help__subcmd__version_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help version commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__intraday_commands] )) ||
+_panban__subcmd__intraday_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban intraday commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__kline_commands] )) ||
+_panban__subcmd__kline_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban kline commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__list_commands] )) ||
+_panban__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban list commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__manpage_commands] )) ||
+_panban__subcmd__manpage_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban manpage commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__migrate_commands] )) ||
+_panban__subcmd__migrate_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban migrate commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__move_commands] )) ||
+_panban__subcmd__move_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban move commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__quote_commands] )) ||
+_panban__subcmd__quote_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban quote commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__remove_commands] )) ||
+_panban__subcmd__remove_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban remove commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__search_commands] )) ||
+_panban__subcmd__search_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban search commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__settings_commands] )) ||
+_panban__subcmd__settings_commands() {
+    local commands; commands=(
+'get:' \
+'set-source:' \
+'set-refresh:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'panban settings commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__settings__subcmd__get_commands] )) ||
+_panban__subcmd__settings__subcmd__get_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban settings get commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__settings__subcmd__help_commands] )) ||
+_panban__subcmd__settings__subcmd__help_commands() {
+    local commands; commands=(
+'get:' \
+'set-source:' \
+'set-refresh:' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'panban settings help commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__settings__subcmd__help__subcmd__get_commands] )) ||
+_panban__subcmd__settings__subcmd__help__subcmd__get_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban settings help get commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__settings__subcmd__help__subcmd__help_commands] )) ||
+_panban__subcmd__settings__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban settings help help commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__settings__subcmd__help__subcmd__set-refresh_commands] )) ||
+_panban__subcmd__settings__subcmd__help__subcmd__set-refresh_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban settings help set-refresh commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__settings__subcmd__help__subcmd__set-source_commands] )) ||
+_panban__subcmd__settings__subcmd__help__subcmd__set-source_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban settings help set-source commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__settings__subcmd__set-refresh_commands] )) ||
+_panban__subcmd__settings__subcmd__set-refresh_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban settings set-refresh commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__settings__subcmd__set-source_commands] )) ||
+_panban__subcmd__settings__subcmd__set-source_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban settings set-source commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__tui_commands] )) ||
+_panban__subcmd__tui_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban tui commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__version_commands] )) ||
+_panban__subcmd__version_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban version commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_panban" ]; then
+    _panban "$@"
+else
+    compdef _panban panban
+fi

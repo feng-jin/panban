@@ -10,6 +10,7 @@ use std::pin::Pin;
 
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_watchlist::{Board, Symbol};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub mod clock;
@@ -34,9 +35,25 @@ pub enum MarketError {
     Unavailable(String),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ProviderCapabilities {
+    pub adjustments: &'static [Adjustment],
+    pub intraday_history: bool,
+}
+
+const ALL_ADJUSTMENTS: &[Adjustment] =
+    &[Adjustment::None, Adjustment::Forward, Adjustment::Backward];
+
 /// A market-data provider. Implementations live outside `core` (Eastmoney,
 /// mock) so the UI and business rules never see a transport.
 pub trait MarketData: Send + Sync {
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            adjustments: ALL_ADJUSTMENTS,
+            intraday_history: false,
+        }
+    }
+
     fn search<'a>(&'a self, query: &'a str) -> MarketFuture<'a, Vec<SearchHit>>;
     fn quotes<'a>(&'a self, symbols: &'a [Symbol]) -> MarketFuture<'a, Vec<Quote>>;
     fn intraday<'a>(&'a self, symbol: &'a Symbol) -> MarketFuture<'a, IntradayData>;
@@ -50,7 +67,8 @@ pub trait MarketData: Send + Sync {
 
 /// Where quotes come from. Selected in settings and persisted; the transport
 /// itself lives outside this crate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DataSource {
     Eastmoney,
     #[default]
@@ -91,7 +109,7 @@ impl DataSource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub symbol: Symbol,
     pub name: String,
@@ -116,7 +134,7 @@ pub fn direction_for(change: f64) -> Direction {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Quote {
     pub symbol: Symbol,
     pub name: String,
@@ -170,7 +188,8 @@ impl Quote {
 }
 
 /// Health of the quote feed, as shown in the window footer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FeedStatus {
     /// Refreshing on schedule.
     Live,
@@ -197,7 +216,7 @@ impl FeedStatus {
 }
 
 /// Rolling health of the quote poll loop.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct FeedHealth {
     pub last_success_ms: Option<i64>,
     pub consecutive_failures: u32,

@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key>
     <string>盘伴 PanBan</string>
     <key>CFBundleExecutable</key>
-    <string>panban</string>
+    <string>panban-desktop</string>
     <key>CFBundleIdentifier</key>
     <string>app.panban.desktop</string>
     <key>CFBundleIconFile</key>

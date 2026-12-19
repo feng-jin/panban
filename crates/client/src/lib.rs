@@ -1,0 +1,698 @@
+#![forbid(unsafe_code)]
+
+use std::{
+    io,
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use panban_chart::{Adjustment, IntradayData, KlineData};
+use panban_core::{
+    DataSource, FeedHealth, MarketData, MarketError, MarketFuture, Quote, SearchHit,
+};
+use panban_ipc::{Connection, Endpoint, Profile};
+use panban_protocol::{
+    DaemonStatus, ErrorCode, Event, EventKind, Operation, ProtocolError, QuoteBatch, Request,
+    Response, ResponseData, SharedSettings, WatchlistSnapshot,
+};
+use panban_watchlist::{Symbol, WatchItem};
+
+#[derive(Debug)]
+pub struct ClientError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl ClientError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn unavailable(error: io::Error) -> Self {
+        Self::new(
+            ErrorCode::Unavailable,
+            format!("无法连接本地 daemon：{error}"),
+        )
+    }
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+impl From<ProtocolError> for ClientError {
+    fn from(error: ProtocolError) -> Self {
+        Self::new(error.code, error.message)
+    }
+}
+
+#[derive(Clone)]
+pub struct Client {
+    endpoint: Endpoint,
+    auto_start: bool,
+    next_id: Arc<AtomicU64>,
+    timeout: Duration,
+    daemon_executable: Option<PathBuf>,
+}
+
+impl Client {
+    pub fn new(profile: Profile) -> Self {
+        Self {
+            endpoint: Endpoint::new(profile),
+            auto_start: true,
+            next_id: Arc::new(AtomicU64::new(1)),
+            timeout: Duration::from_secs(30),
+            daemon_executable: std::env::var_os("PANBAN_DAEMON_PATH").map(PathBuf::from),
+        }
+    }
+
+    pub fn without_autostart(mut self) -> Self {
+        self.auto_start = false;
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn with_daemon_executable(mut self, executable: impl Into<PathBuf>) -> Self {
+        self.daemon_executable = Some(executable.into());
+        self
+    }
+
+    pub fn profile(&self) -> &Profile {
+        self.endpoint.profile()
+    }
+
+    pub async fn request(&self, operation: Operation) -> Result<ResponseData, ClientError> {
+        self.request_with_policy(operation, self.auto_start).await
+    }
+
+    async fn request_with_policy(
+        &self,
+        operation: Operation,
+        auto_start: bool,
+    ) -> Result<ResponseData, ClientError> {
+        let request_id = self.next_request_id();
+        let write = matches!(
+            operation,
+            Operation::WatchlistAdd { .. }
+                | Operation::WatchlistRemove { .. }
+                | Operation::WatchlistReorder { .. }
+                | Operation::SettingsSetSource { .. }
+                | Operation::SettingsSetRefresh { .. }
+        );
+        let future = self.request_once(&request_id, operation, auto_start);
+        let result = match tokio::time::timeout(self.timeout, future).await {
+            Err(_) => Err(ClientError::new(ErrorCode::Timeout, "daemon 请求超时")),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(response)) => response.result.map_err(ClientError::from),
+        };
+        result.map_err(|mut error| {
+            if write
+                && matches!(
+                    error.code,
+                    ErrorCode::Unavailable | ErrorCode::Closed | ErrorCode::Timeout
+                )
+            {
+                error.code = ErrorCode::OutcomeUnknown;
+                error.message = format!("写入结果未知：{}；请查询最新状态后重试", error.message);
+            }
+            error
+        })
+    }
+
+    async fn request_once(
+        &self,
+        request_id: &str,
+        operation: Operation,
+        auto_start: bool,
+    ) -> Result<Response, ClientError> {
+        let mut connection = match Connection::connect(&self.endpoint).await {
+            Ok(connection) => connection,
+            Err(error) if auto_start => {
+                self.spawn_daemon()?;
+                self.wait_until_ready()
+                    .await
+                    .map_err(|_| ClientError::unavailable(error))?
+            }
+            Err(error) => return Err(ClientError::unavailable(error)),
+        };
+        connection
+            .send(&Request::new(request_id, operation))
+            .await
+            .map_err(ClientError::unavailable)?;
+        connection
+            .receive::<Response>()
+            .await
+            .map_err(ClientError::unavailable)?
+            .ok_or_else(|| ClientError::new(ErrorCode::Closed, "daemon 在返回结果前关闭了连接"))
+    }
+
+    fn spawn_daemon(&self) -> Result<(), ClientError> {
+        if self.profile().stop_marker_path().exists() {
+            return Err(ClientError::new(
+                ErrorCode::Unavailable,
+                "daemon 已手动停止；请执行 panban daemon start",
+            ));
+        }
+        let executable = match &self.daemon_executable {
+            Some(executable) => executable.clone(),
+            None => std::env::current_exe().map_err(ClientError::unavailable)?,
+        };
+        let mut command = std::process::Command::new(executable);
+        command
+            .arg("daemon")
+            .arg("run")
+            .arg("--profile")
+            .arg(self.profile().root())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        if std::env::var_os("PANBAN_DAEMON_DEBUG").is_some() {
+            let log = std::fs::File::create(self.profile().root().join("daemon.log"))
+                .map_err(ClientError::unavailable)?;
+            command.stderr(Stdio::from(log));
+        } else {
+            command.stderr(Stdio::null());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        }
+        command.spawn().map_err(ClientError::unavailable)?;
+        Ok(())
+    }
+
+    async fn wait_until_ready(&self) -> Result<Connection, ClientError> {
+        let started = std::time::Instant::now();
+        loop {
+            match Connection::connect(&self.endpoint).await {
+                Ok(connection) => return Ok(connection),
+                Err(error) if started.elapsed() >= Duration::from_secs(5) => {
+                    return Err(ClientError::unavailable(error));
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    }
+
+    fn next_request_id(&self) -> String {
+        format!(
+            "{}-{}",
+            std::process::id(),
+            self.next_id.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    pub async fn ping(&self) -> Result<ResponseData, ClientError> {
+        self.request(Operation::Ping).await
+    }
+
+    pub async fn status(&self) -> Result<DaemonStatus, ClientError> {
+        match self.request_with_policy(Operation::Status, false).await? {
+            ResponseData::Status(status) => Ok(status),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn stop(&self) -> Result<(), ClientError> {
+        match self.request_with_policy(Operation::Shutdown, false).await? {
+            ResponseData::Shutdown => {
+                std::fs::write(self.profile().stop_marker_path(), b"stopped\n")
+                    .map_err(ClientError::unavailable)?;
+                Ok(())
+            }
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn start_daemon(&self) -> Result<(), ClientError> {
+        match std::fs::remove_file(self.profile().stop_marker_path()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ClientError::unavailable(error)),
+        }
+        self.request(Operation::Ping).await.map(|_| ())
+    }
+
+    pub async fn restart_daemon(&self) -> Result<(), ClientError> {
+        let was_running = self.status().await.is_ok();
+        if was_running {
+            self.stop().await?;
+            let started = std::time::Instant::now();
+            loop {
+                if Connection::connect(&self.endpoint).await.is_err() {
+                    break;
+                }
+                if started.elapsed() >= Duration::from_secs(10) {
+                    return Err(ClientError::new(
+                        ErrorCode::Timeout,
+                        "旧 daemon 未在重启期限内释放端点",
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            loop {
+                match self.profile().acquire_lock() {
+                    Ok(lock) => {
+                        drop(lock);
+                        break;
+                    }
+                    Err(_) if started.elapsed() < Duration::from_secs(10) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(error) => return Err(ClientError::unavailable(error)),
+                }
+            }
+        }
+        self.start_daemon().await
+    }
+
+    pub async fn watchlist(&self) -> Result<WatchlistSnapshot, ClientError> {
+        match self.request(Operation::WatchlistList).await? {
+            ResponseData::Watchlist(snapshot) => Ok(snapshot),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn add_watchlist(&self, item: WatchItem) -> Result<WatchlistSnapshot, ClientError> {
+        self.write(Operation::WatchlistAdd {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            item,
+        })
+        .await
+    }
+
+    pub async fn remove_watchlist(&self, symbol: Symbol) -> Result<WatchlistSnapshot, ClientError> {
+        self.write(Operation::WatchlistRemove {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            symbol,
+        })
+        .await
+    }
+
+    pub async fn reorder_watchlist(
+        &self,
+        symbols: Vec<Symbol>,
+        base_revision: u64,
+    ) -> Result<WatchlistSnapshot, ClientError> {
+        self.write(Operation::WatchlistReorder {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            symbols,
+            base_revision,
+        })
+        .await
+    }
+
+    async fn write(&self, operation: Operation) -> Result<WatchlistSnapshot, ClientError> {
+        match self.request(operation).await? {
+            ResponseData::Watchlist(snapshot) => Ok(snapshot),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn quotes(
+        &self,
+        symbols: Vec<Symbol>,
+        source: Option<DataSource>,
+        max_age_ms: Option<i64>,
+        fresh: bool,
+    ) -> Result<QuoteBatch, ClientError> {
+        match self
+            .request(Operation::Quotes {
+                symbols,
+                source,
+                max_age_ms,
+                fresh,
+            })
+            .await?
+        {
+            ResponseData::Quotes(batch) => Ok(batch),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn search(
+        &self,
+        query: impl Into<String>,
+        source: Option<DataSource>,
+    ) -> Result<Vec<SearchHit>, ClientError> {
+        match self
+            .request(Operation::Search {
+                query: query.into(),
+                source,
+            })
+            .await?
+        {
+            ResponseData::Search(hits) => Ok(hits),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn intraday(
+        &self,
+        symbol: Symbol,
+        source: Option<DataSource>,
+    ) -> Result<IntradayData, ClientError> {
+        match self.request(Operation::Intraday { symbol, source }).await? {
+            ResponseData::Intraday(data) => Ok(data),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn kline(
+        &self,
+        symbol: Symbol,
+        limit: usize,
+        adjustment: Adjustment,
+        source: Option<DataSource>,
+    ) -> Result<KlineData, ClientError> {
+        match self
+            .request(Operation::Kline {
+                symbol,
+                limit,
+                adjustment,
+                source,
+            })
+            .await?
+        {
+            ResponseData::Kline(data) => Ok(data),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn settings(&self) -> Result<SharedSettings, ClientError> {
+        match self.request(Operation::SettingsGet).await? {
+            ResponseData::Settings(settings) => Ok(settings),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn set_source(&self, source: DataSource) -> Result<SharedSettings, ClientError> {
+        match self
+            .request(Operation::SettingsSetSource { source })
+            .await?
+        {
+            ResponseData::Settings(settings) => Ok(settings),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn set_refresh_secs(&self, seconds: u64) -> Result<SharedSettings, ClientError> {
+        match self
+            .request(Operation::SettingsSetRefresh { seconds })
+            .await?
+        {
+            ResponseData::Settings(settings) => Ok(settings),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn health(&self) -> Result<FeedHealth, ClientError> {
+        match self.request(Operation::HealthGet).await? {
+            ResponseData::Health(health) => Ok(health),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn subscribe_quotes(
+        &self,
+        symbols: Vec<Symbol>,
+        source: Option<DataSource>,
+        interval_ms: u64,
+    ) -> Result<Subscription, ClientError> {
+        let mut connection = match Connection::connect(&self.endpoint).await {
+            Ok(connection) => connection,
+            Err(_) if self.auto_start => {
+                self.spawn_daemon()?;
+                self.wait_until_ready().await?
+            }
+            Err(error) => return Err(ClientError::unavailable(error)),
+        };
+        Self::send_subscription(&mut connection, symbols.clone(), source, interval_ms).await?;
+        let response = connection
+            .receive::<Response>()
+            .await
+            .map_err(ClientError::unavailable)?
+            .ok_or_else(|| ClientError::new(ErrorCode::Closed, "订阅未建立"))?;
+        let ResponseData::Subscribed {
+            subscription_id,
+            snapshot,
+        } = response.result.map_err(ClientError::from)?
+        else {
+            return Err(unexpected_response());
+        };
+        Ok(Subscription {
+            client: self.clone(),
+            connection,
+            subscription_id,
+            symbols,
+            source,
+            interval_ms,
+            initial: Some(snapshot),
+        })
+    }
+
+    async fn send_subscription(
+        connection: &mut Connection,
+        symbols: Vec<Symbol>,
+        source: Option<DataSource>,
+        interval_ms: u64,
+    ) -> Result<(), ClientError> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        connection
+            .send(&Request::new(
+                request_id,
+                Operation::SubscribeQuotes {
+                    symbols,
+                    source,
+                    interval_ms,
+                },
+            ))
+            .await
+            .map_err(ClientError::unavailable)
+    }
+}
+
+pub struct Subscription {
+    client: Client,
+    connection: Connection,
+    pub subscription_id: String,
+    symbols: Vec<Symbol>,
+    source: Option<DataSource>,
+    interval_ms: u64,
+    initial: Option<QuoteBatch>,
+}
+
+impl Subscription {
+    pub fn initial(&mut self) -> Option<QuoteBatch> {
+        self.initial.take()
+    }
+
+    pub async fn next_event(&mut self) -> Result<Event, ClientError> {
+        match self.connection.receive::<Event>().await {
+            Ok(Some(event)) => Ok(event),
+            Ok(None) | Err(_) => {
+                self.reconnect().await?;
+                let snapshot = self.initial.take().ok_or_else(unexpected_response)?;
+                Ok(Event {
+                    instance_id: String::new(),
+                    sequence: 0,
+                    subscription_id: self.subscription_id.clone(),
+                    kind: EventKind::Quotes(snapshot),
+                })
+            }
+        }
+    }
+
+    async fn reconnect(&mut self) -> Result<(), ClientError> {
+        if self.client.auto_start {
+            self.client.spawn_daemon()?;
+        }
+        let started = std::time::Instant::now();
+        loop {
+            match Connection::connect(&self.client.endpoint).await {
+                Ok(mut connection) => {
+                    Client::send_subscription(
+                        &mut connection,
+                        self.symbols.clone(),
+                        self.source,
+                        self.interval_ms,
+                    )
+                    .await?;
+                    let response = connection
+                        .receive::<Response>()
+                        .await
+                        .map_err(ClientError::unavailable)?
+                        .ok_or_else(|| ClientError::new(ErrorCode::Closed, "订阅恢复失败"))?;
+                    let ResponseData::Subscribed {
+                        subscription_id,
+                        snapshot,
+                    } = response.result.map_err(ClientError::from)?
+                    else {
+                        return Err(unexpected_response());
+                    };
+                    self.connection = connection;
+                    self.subscription_id = subscription_id;
+                    self.initial = Some(snapshot);
+                    return Ok(());
+                }
+                Err(error) if started.elapsed() >= self.client.timeout => {
+                    return Err(ClientError::unavailable(error));
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct RemoteMarketData {
+    client: Client,
+    source: Option<DataSource>,
+}
+
+impl RemoteMarketData {
+    pub fn new(client: Client) -> Self {
+        Self {
+            client,
+            source: None,
+        }
+    }
+
+    pub fn with_source(client: Client, source: DataSource) -> Self {
+        Self {
+            client,
+            source: Some(source),
+        }
+    }
+}
+
+impl MarketData for RemoteMarketData {
+    fn search<'a>(&'a self, query: &'a str) -> MarketFuture<'a, Vec<SearchHit>> {
+        let client = self.client.clone();
+        let query = query.to_owned();
+        Box::pin(async move {
+            client
+                .search(query, self.source)
+                .await
+                .map_err(remote_market_error)
+        })
+    }
+
+    fn quotes<'a>(&'a self, symbols: &'a [Symbol]) -> MarketFuture<'a, Vec<Quote>> {
+        let client = self.client.clone();
+        let symbols = symbols.to_vec();
+        Box::pin(async move {
+            client
+                .quotes(symbols, self.source, None, false)
+                .await
+                .map(|batch| batch.quotes)
+                .map_err(remote_market_error)
+        })
+    }
+
+    fn intraday<'a>(&'a self, symbol: &Symbol) -> MarketFuture<'a, IntradayData> {
+        let client = self.client.clone();
+        let symbol = symbol.clone();
+        Box::pin(async move {
+            client
+                .intraday(symbol, self.source)
+                .await
+                .map_err(remote_market_error)
+        })
+    }
+
+    fn kline<'a>(
+        &'a self,
+        symbol: &Symbol,
+        limit: usize,
+        adjustment: Adjustment,
+    ) -> MarketFuture<'a, KlineData> {
+        let client = self.client.clone();
+        let symbol = symbol.clone();
+        Box::pin(async move {
+            client
+                .kline(symbol, limit, adjustment, self.source)
+                .await
+                .map_err(remote_market_error)
+        })
+    }
+}
+
+fn remote_market_error(error: ClientError) -> MarketError {
+    match error.code {
+        ErrorCode::Busy => MarketError::RateLimited,
+        _ => MarketError::Unavailable(error.message),
+    }
+}
+
+fn unexpected_response() -> ClientError {
+    ClientError::new(ErrorCode::InvalidRequest, "daemon 返回了不匹配的响应")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use panban_core::mock::MockMarketData;
+    use panban_service::{Provider, ProviderFactory};
+
+    fn mock_factory() -> ProviderFactory {
+        Arc::new(|_| {
+            Ok(Provider {
+                market: Arc::new(MockMarketData::new()),
+                mock: true,
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn client_queries_and_stops_an_existing_daemon() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let daemon = tokio::spawn(panban_daemon::run(profile.clone(), mock_factory()));
+        let client = Client::new(profile).without_autostart();
+        let mut snapshot = None;
+        for _ in 0..50 {
+            match client.watchlist().await {
+                Ok(value) => {
+                    snapshot = Some(value);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+        assert!(snapshot.is_some());
+        client.stop().await.unwrap();
+        daemon.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn status_does_not_auto_start_a_daemon() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let client = Client::new(profile).with_timeout(Duration::from_millis(100));
+        assert!(client.status().await.is_err());
+    }
+}

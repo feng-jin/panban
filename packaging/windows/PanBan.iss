@@ -21,16 +21,20 @@ OutputBaseFilename=PanBan-{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\PanBan.exe
+UninstallDisplayIcon={app}\PanBanDesktop.exe
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\..\assets\icon.ico
 
+[InstallDelete]
+Type: files; Name: "{app}\PanBan.exe"
+
 [Files]
-Source: "..\..\dist\PanBan.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\PanBanDesktop.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\panban.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\PanBan"; Filename: "{app}\PanBan.exe"
-Name: "{userdesktop}\PanBan"; Filename: "{app}\PanBan.exe"; Tasks: desktopicon
+Name: "{userprograms}\PanBan"; Filename: "{app}\PanBanDesktop.exe"
+Name: "{userdesktop}\PanBan"; Filename: "{app}\PanBanDesktop.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"
@@ -38,8 +42,8 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 [Run]
 ; Interactive installs keep the normal completion-page checkbox. A silent update
 ; uses the second entry instead, so it does not depend on RegisterApplicationRestart.
-Filename: "{app}\PanBan.exe"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\PanBan.exe"; Flags: nowait skipifnotsilent
+Filename: "{app}\PanBanDesktop.exe"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\PanBanDesktop.exe"; Flags: nowait skipifnotsilent
 
 [Code]
 { The app writes its own HKCU Run value when the user enables launch-at-login;

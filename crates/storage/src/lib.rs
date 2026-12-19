@@ -13,7 +13,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 use tracing::{debug, warn};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+mod desktop;
+pub use desktop::{DesktopSettings, DesktopStore};
+
+pub const CURRENT_SCHEMA_VERSION: i64 = 3;
 /// Bump when cached payloads change shape; old rows are then ignored.
 pub const CACHE_PAYLOAD_VERSION: i64 = 1;
 
@@ -25,6 +28,8 @@ pub enum StorageError {
     Sqlite(#[from] rusqlite::Error),
     #[error("缓存数据损坏：{0}")]
     Corrupt(String),
+    #[error("数据已在其他客户端变化，请重新加载后重试")]
+    Conflict,
     #[error("数据库版本 {0} 高于当前应用支持的版本")]
     UnsupportedVersion(i64),
     #[error("无法确定数据目录：{0}")]
@@ -98,12 +103,18 @@ impl Default for StoredSettings {
 }
 
 /// Position and size of a window in the global top-left coordinate space.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StoredWindow {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchlistState {
+    pub revision: u64,
+    pub items: Vec<WatchItem>,
 }
 
 pub struct Store {
@@ -120,6 +131,25 @@ impl Store {
         let conn = Connection::open(path)
             .map_err(|error| StorageError::Open(format!("{}: {error}", path.display())))?;
         Self::from_connection(conn)
+    }
+
+    pub fn open_readonly(path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(2))?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > CURRENT_SCHEMA_VERSION {
+            return Err(StorageError::UnsupportedVersion(version));
+        }
+        Ok(Self { conn })
+    }
+
+    pub fn copy_for_migration(&self, target: &Path) -> Result<(), StorageError> {
+        let target = target.to_string_lossy().into_owned();
+        self.conn.execute("VACUUM INTO ?", params![target])?;
+        Ok(())
     }
 
     /// The default database path for this platform.
@@ -166,16 +196,17 @@ impl Store {
         Ok(store)
     }
 
-    /// Applies every migration that has not run yet.
+    /// Applies every migration while holding SQLite's write lock. Reading the
+    /// version before that lock would let two first-run processes migrate twice.
     pub fn migrate(&mut self) -> Result<(), StorageError> {
-        let version: i64 = self
+        let tx = self
             .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > CURRENT_SCHEMA_VERSION {
             return Err(StorageError::UnsupportedVersion(version));
         }
         if version < 1 {
-            let tx = self.conn.transaction()?;
             tx.execute_batch(
                 r#"
                 CREATE TABLE watchlist (
@@ -199,11 +230,8 @@ impl Store {
                 );
                 "#,
             )?;
-            tx.pragma_update(None, "user_version", 1)?;
-            tx.commit()?;
         }
         if version < 2 {
-            let tx = self.conn.transaction()?;
             tx.execute_batch(
                 r#"
                 CREATE TABLE kline_cache (
@@ -222,9 +250,49 @@ impl Store {
                 );
                 "#,
             )?;
-            tx.pragma_update(None, "user_version", 2)?;
-            tx.commit()?;
         }
+        if version < 3 {
+            tx.execute_batch(
+                r#"
+                CREATE TABLE domain_state (
+                    name        TEXT    PRIMARY KEY,
+                    revision    INTEGER NOT NULL
+                );
+                INSERT INTO domain_state(name, revision) VALUES
+                    ('watchlist', 0), ('settings', 0);
+                DROP TABLE kline_cache;
+                DROP TABLE intraday_cache;
+                CREATE TABLE kline_cache (
+                    source                  TEXT    NOT NULL,
+                    symbol                  TEXT    NOT NULL,
+                    timeframe               TEXT    NOT NULL,
+                    requested_adjustment    INTEGER NOT NULL,
+                    actual_adjustment       INTEGER NOT NULL,
+                    coverage_start          INTEGER,
+                    coverage_end            INTEGER,
+                    latest_bar_at           INTEGER,
+                    bar_count               INTEGER NOT NULL,
+                    payload                 TEXT    NOT NULL,
+                    fetched_at              INTEGER NOT NULL,
+                    version                 INTEGER NOT NULL,
+                    PRIMARY KEY (source, symbol, timeframe, requested_adjustment)
+                );
+                CREATE TABLE intraday_cache (
+                    source          TEXT    NOT NULL,
+                    symbol          TEXT    NOT NULL,
+                    trade_date      TEXT    NOT NULL,
+                    latest_point_at INTEGER,
+                    point_count     INTEGER NOT NULL,
+                    payload         TEXT    NOT NULL,
+                    fetched_at      INTEGER NOT NULL,
+                    version         INTEGER NOT NULL,
+                    PRIMARY KEY (source, symbol, trade_date)
+                );
+                "#,
+            )?;
+        }
+        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -258,6 +326,86 @@ impl Store {
             items.push(WatchItem::new(Symbol::new(code, market), name, added_at));
         }
         Ok(items)
+    }
+
+    pub fn load_watchlist_state(&self) -> Result<WatchlistState, StorageError> {
+        Ok(WatchlistState {
+            revision: domain_revision(&self.conn, "watchlist")?,
+            items: self.load_watchlist()?,
+        })
+    }
+
+    pub fn add_watchlist(&mut self, item: &WatchItem) -> Result<WatchlistState, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO watchlist(code, market, name, position, added_at)
+             SELECT ?1, ?2, ?3, COALESCE(MAX(position) + 1, 0), ?4 FROM watchlist",
+            params![
+                item.symbol.code,
+                market_key(item.symbol.market),
+                item.name,
+                item.added_at
+            ],
+        )?;
+        if changed == 1 {
+            bump_domain_revision(&tx, "watchlist")?;
+        }
+        let state = watchlist_state(&tx)?;
+        tx.commit()?;
+        Ok(state)
+    }
+
+    pub fn remove_watchlist(&mut self, symbol: &Symbol) -> Result<WatchlistState, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "DELETE FROM watchlist WHERE code = ? AND market = ?",
+            params![symbol.code, market_key(symbol.market)],
+        )?;
+        if changed == 1 {
+            bump_domain_revision(&tx, "watchlist")?;
+        }
+        let state = watchlist_state(&tx)?;
+        tx.commit()?;
+        Ok(state)
+    }
+
+    pub fn reorder_watchlist(
+        &mut self,
+        symbols: &[Symbol],
+        base_revision: u64,
+    ) -> Result<WatchlistState, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if domain_revision(&tx, "watchlist")? != base_revision {
+            return Err(StorageError::Conflict);
+        }
+        let mut expected = watchlist_state(&tx)?.items;
+        expected.sort_by_key(|item| symbol_key(&item.symbol));
+        let mut requested = symbols.to_vec();
+        requested.sort_by_key(symbol_key);
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|item| symbol_key(&item.symbol))
+            .collect();
+        let requested: Vec<String> = requested.iter().map(symbol_key).collect();
+        if expected != requested {
+            return Err(StorageError::Conflict);
+        }
+        for (position, symbol) in symbols.iter().enumerate() {
+            tx.execute(
+                "UPDATE watchlist SET position = ? WHERE code = ? AND market = ?",
+                params![position as i64, symbol.code, market_key(symbol.market)],
+            )?;
+        }
+        bump_domain_revision(&tx, "watchlist")?;
+        let state = watchlist_state(&tx)?;
+        tx.commit()?;
+        Ok(state)
     }
 
     /// Replaces the stored list in one transaction, so the order is preserved
@@ -353,6 +501,35 @@ impl Store {
             MAX_OPACITY,
         );
         Ok(settings)
+    }
+
+    pub fn settings_revision(&self) -> Result<u64, StorageError> {
+        domain_revision(&self.conn, "settings")
+    }
+
+    pub fn save_shared_settings(
+        &mut self,
+        source: panban_core::DataSource,
+        refresh_secs: u64,
+        profile_initialized: bool,
+    ) -> Result<u64, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (key, value) in [
+            ("data_source", source.id().to_string()),
+            ("refresh_secs", refresh_secs.clamp(1, 60).to_string()),
+            ("profile_initialized", profile_initialized.to_string()),
+        ] {
+            tx.execute(
+                "INSERT INTO settings(key, value) VALUES(?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?;
+        }
+        let revision = bump_domain_revision(&tx, "settings")?;
+        tx.commit()?;
+        Ok(revision)
     }
 
     pub fn save_settings(&mut self, settings: &StoredSettings) -> Result<(), StorageError> {
@@ -458,18 +635,36 @@ impl Store {
 
     pub fn save_intraday(
         &mut self,
+        source: panban_core::DataSource,
         data: &IntradayData,
         fetched_at: i64,
     ) -> Result<(), StorageError> {
         let payload = serde_json::to_string(data).map_err(|error| {
             StorageError::Corrupt(format!("serialising intraday cache: {error}"))
         })?;
+        let latest_point_at = data.last().map(|point| point.timestamp);
+        let trade_date = panban_core::clock::market_time(latest_point_at.unwrap_or(fetched_at))
+            .map(|time| time.date_naive().to_string())
+            .ok_or_else(|| StorageError::Corrupt("intraday timestamp is out of range".into()))?;
         self.conn.execute(
-            "INSERT INTO intraday_cache (symbol, payload, fetched_at, version) VALUES (?, ?, ?, ?)
-             ON CONFLICT(symbol) DO UPDATE SET payload = excluded.payload,
-             fetched_at = excluded.fetched_at, version = excluded.version",
+            "INSERT INTO intraday_cache
+             (source, symbol, trade_date, latest_point_at, point_count, payload, fetched_at, version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(source, symbol, trade_date) DO UPDATE SET
+             latest_point_at = excluded.latest_point_at,
+             point_count = excluded.point_count,
+             payload = excluded.payload,
+             fetched_at = excluded.fetched_at,
+             version = excluded.version
+             WHERE (intraday_cache.latest_point_at IS NULL
+                    OR excluded.latest_point_at >= intraday_cache.latest_point_at)
+               AND excluded.point_count >= intraday_cache.point_count",
             params![
+                source.id(),
                 symbol_key(&data.symbol),
+                trade_date,
+                latest_point_at,
+                data.points.len() as i64,
                 payload,
                 fetched_at,
                 CACHE_PAYLOAD_VERSION
@@ -481,6 +676,7 @@ impl Store {
     /// Returns the cached intraday series when it is fresh enough.
     pub fn load_intraday(
         &self,
+        source: panban_core::DataSource,
         symbol: &Symbol,
         max_age_ms: i64,
         now_ms: i64,
@@ -488,8 +684,9 @@ impl Store {
         let row: Option<(String, i64, i64)> = self
             .conn
             .query_row(
-                "SELECT payload, fetched_at, version FROM intraday_cache WHERE symbol = ?",
-                params![symbol_key(symbol)],
+                "SELECT payload, fetched_at, version FROM intraday_cache
+                 WHERE source = ? AND symbol = ? ORDER BY trade_date DESC LIMIT 1",
+                params![source.id(), symbol_key(symbol)],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
@@ -510,20 +707,43 @@ impl Store {
     /// keying on the payload would make a forward-adjusted lookup miss forever.
     pub fn save_kline(
         &mut self,
+        source: panban_core::DataSource,
         data: &KlineData,
         requested: Adjustment,
         fetched_at: i64,
     ) -> Result<(), StorageError> {
         let payload = serde_json::to_string(data)
             .map_err(|error| StorageError::Corrupt(format!("serialising kline cache: {error}")))?;
+        let coverage_start = data.bars.first().map(|bar| bar.timestamp);
+        let coverage_end = data.bars.last().map(|bar| bar.timestamp);
+        let latest_bar_at = data.bars.last().map(|bar| bar.timestamp);
         self.conn.execute(
-            "INSERT INTO kline_cache (symbol, adjustment, payload, fetched_at, version)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(symbol, adjustment) DO UPDATE SET payload = excluded.payload,
-             fetched_at = excluded.fetched_at, version = excluded.version",
+            "INSERT INTO kline_cache
+             (source, symbol, timeframe, requested_adjustment, actual_adjustment,
+              coverage_start, coverage_end, latest_bar_at, bar_count, payload, fetched_at, version)
+             VALUES (?1, ?2, 'day', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(source, symbol, timeframe, requested_adjustment) DO UPDATE SET
+             actual_adjustment = excluded.actual_adjustment,
+             coverage_start = excluded.coverage_start,
+             coverage_end = excluded.coverage_end,
+             latest_bar_at = excluded.latest_bar_at,
+             bar_count = excluded.bar_count,
+             payload = excluded.payload,
+             fetched_at = excluded.fetched_at,
+             version = excluded.version
+             WHERE (kline_cache.latest_bar_at IS NULL OR excluded.latest_bar_at >= kline_cache.latest_bar_at)
+               AND (excluded.bar_count >= kline_cache.bar_count
+                    OR (excluded.coverage_start <= kline_cache.coverage_start
+                        AND excluded.coverage_end >= kline_cache.coverage_end))",
             params![
+                source.id(),
                 symbol_key(&data.symbol),
                 adjustment_key(requested),
+                adjustment_key(data.adjustment),
+                coverage_start,
+                coverage_end,
+                latest_bar_at,
+                data.bars.len() as i64,
                 payload,
                 fetched_at,
                 CACHE_PAYLOAD_VERSION
@@ -534,6 +754,7 @@ impl Store {
 
     pub fn load_kline(
         &self,
+        source: panban_core::DataSource,
         symbol: &Symbol,
         adjustment: Adjustment,
         max_age_ms: i64,
@@ -542,8 +763,9 @@ impl Store {
         let row: Option<(String, i64, i64)> = self
             .conn
             .query_row(
-                "SELECT payload, fetched_at, version FROM kline_cache WHERE symbol = ? AND adjustment = ?",
-                params![symbol_key(symbol), adjustment_key(adjustment)],
+                "SELECT payload, fetched_at, version FROM kline_cache
+                 WHERE source = ? AND symbol = ? AND requested_adjustment = ?",
+                params![source.id(), symbol_key(symbol), adjustment_key(adjustment)],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
@@ -582,6 +804,51 @@ impl Store {
     }
 }
 
+fn domain_revision(conn: &Connection, name: &str) -> Result<u64, StorageError> {
+    let revision: i64 = conn.query_row(
+        "SELECT revision FROM domain_state WHERE name = ?",
+        params![name],
+        |row| row.get(0),
+    )?;
+    Ok(revision.max(0) as u64)
+}
+
+fn bump_domain_revision(tx: &rusqlite::Transaction<'_>, name: &str) -> Result<u64, StorageError> {
+    let revision: i64 = tx.query_row(
+        "UPDATE domain_state SET revision = revision + 1 WHERE name = ? RETURNING revision",
+        params![name],
+        |row| row.get(0),
+    )?;
+    Ok(revision.max(0) as u64)
+}
+
+fn watchlist_state(tx: &rusqlite::Transaction<'_>) -> Result<WatchlistState, StorageError> {
+    let mut statement = tx.prepare(
+        "SELECT code, market, name, added_at FROM watchlist ORDER BY position ASC, code, market",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let code: String = row.get(0)?;
+        let market: String = row.get(1)?;
+        Ok((
+            code,
+            market,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut items = Vec::new();
+    for row in rows {
+        let (code, market, name, added_at) = row?;
+        if let Some(market) = market_from_key(&market) {
+            items.push(WatchItem::new(Symbol::new(code, market), name, added_at));
+        }
+    }
+    Ok(WatchlistState {
+        revision: domain_revision(tx, "watchlist")?,
+        items,
+    })
+}
+
 fn market_key(market: Market) -> &'static str {
     match market {
         Market::Shanghai => "SH",
@@ -615,6 +882,7 @@ fn adjustment_key(adjustment: Adjustment) -> i64 {
 mod tests {
     use super::*;
     use panban_chart::{Bar, IntradayPoint};
+    use panban_core::DataSource;
     use panban_watchlist::Market;
 
     fn store() -> Store {
@@ -831,26 +1099,39 @@ mod tests {
     fn caches_return_data_only_while_fresh() {
         let mut store = store();
         let now = 1_000_000i64;
-        store.save_intraday(&sample_intraday(), now).unwrap();
         store
-            .save_kline(&sample_kline(), Adjustment::Forward, now)
+            .save_intraday(DataSource::Sina, &sample_intraday(), now)
+            .unwrap();
+        store
+            .save_kline(DataSource::Sina, &sample_kline(), Adjustment::Forward, now)
             .unwrap();
 
         assert!(
             store
-                .load_intraday(&sample_intraday().symbol, 60_000, now + 30_000)
+                .load_intraday(
+                    DataSource::Sina,
+                    &sample_intraday().symbol,
+                    60_000,
+                    now + 30_000
+                )
                 .unwrap()
                 .is_some()
         );
         assert!(
             store
-                .load_intraday(&sample_intraday().symbol, 60_000, now + 90_000)
+                .load_intraday(
+                    DataSource::Sina,
+                    &sample_intraday().symbol,
+                    60_000,
+                    now + 90_000
+                )
                 .unwrap()
                 .is_none()
         );
         assert!(
             store
                 .load_kline(
+                    DataSource::Sina,
                     &sample_kline().symbol,
                     Adjustment::Forward,
                     60_000,
@@ -862,7 +1143,13 @@ mod tests {
         // A different adjustment is a different cache entry.
         assert!(
             store
-                .load_kline(&sample_kline().symbol, Adjustment::Backward, 60_000, now)
+                .load_kline(
+                    DataSource::Sina,
+                    &sample_kline().symbol,
+                    Adjustment::Backward,
+                    60_000,
+                    now
+                )
                 .unwrap()
                 .is_none()
         );
@@ -871,20 +1158,33 @@ mod tests {
     #[test]
     fn switching_sources_drops_both_caches() {
         let mut store = store();
-        store.save_intraday(&sample_intraday(), 1_000).unwrap();
         store
-            .save_kline(&sample_kline(), Adjustment::Forward, 1_000)
+            .save_intraday(DataSource::Sina, &sample_intraday(), 1_000)
+            .unwrap();
+        store
+            .save_kline(
+                DataSource::Sina,
+                &sample_kline(),
+                Adjustment::Forward,
+                1_000,
+            )
             .unwrap();
         assert_eq!(store.clear_caches().unwrap(), 2);
         assert!(
             store
-                .load_intraday(&sample_intraday().symbol, i64::MAX, 1_000)
+                .load_intraday(DataSource::Sina, &sample_intraday().symbol, i64::MAX, 1_000)
                 .unwrap()
                 .is_none()
         );
         assert!(
             store
-                .load_kline(&sample_kline().symbol, Adjustment::Forward, i64::MAX, 1_000)
+                .load_kline(
+                    DataSource::Sina,
+                    &sample_kline().symbol,
+                    Adjustment::Forward,
+                    i64::MAX,
+                    1_000
+                )
                 .unwrap()
                 .is_none()
         );
@@ -898,15 +1198,29 @@ mod tests {
         // entry is keyed by the request, so the next lookup still hits.
         let mut data = sample_kline();
         data.adjustment = Adjustment::None;
-        store.save_kline(&data, Adjustment::Forward, now).unwrap();
+        store
+            .save_kline(DataSource::Sina, &data, Adjustment::Forward, now)
+            .unwrap();
         let hit = store
-            .load_kline(&data.symbol, Adjustment::Forward, 60_000, now + 1_000)
+            .load_kline(
+                DataSource::Sina,
+                &data.symbol,
+                Adjustment::Forward,
+                60_000,
+                now + 1_000,
+            )
             .unwrap()
             .expect("cached series");
         assert_eq!(hit.adjustment, Adjustment::None);
         assert!(
             store
-                .load_kline(&data.symbol, Adjustment::Backward, 60_000, now)
+                .load_kline(
+                    DataSource::Sina,
+                    &data.symbol,
+                    Adjustment::Backward,
+                    60_000,
+                    now
+                )
                 .unwrap()
                 .is_none()
         );
@@ -916,14 +1230,16 @@ mod tests {
     fn stale_payload_versions_are_ignored() {
         let mut store = store();
         let now = 1_000_000i64;
-        store.save_intraday(&sample_intraday(), now).unwrap();
+        store
+            .save_intraday(DataSource::Sina, &sample_intraday(), now)
+            .unwrap();
         store
             .conn
             .execute("UPDATE intraday_cache SET version = version + 100", [])
             .unwrap();
         assert!(
             store
-                .load_intraday(&sample_intraday().symbol, i64::MAX, now)
+                .load_intraday(DataSource::Sina, &sample_intraday().symbol, i64::MAX, now)
                 .unwrap()
                 .is_none()
         );
@@ -932,16 +1248,167 @@ mod tests {
     #[test]
     fn pruning_removes_old_rows_only() {
         let mut store = store();
-        store.save_intraday(&sample_intraday(), 1_000).unwrap();
         store
-            .save_kline(&sample_kline(), Adjustment::Forward, 5_000)
+            .save_intraday(DataSource::Sina, &sample_intraday(), 1_000)
+            .unwrap();
+        store
+            .save_kline(
+                DataSource::Sina,
+                &sample_kline(),
+                Adjustment::Forward,
+                5_000,
+            )
             .unwrap();
         assert_eq!(store.prune_caches(2_000).unwrap(), 1);
         assert!(
             store
-                .load_kline(&sample_kline().symbol, Adjustment::Forward, i64::MAX, 5_000)
+                .load_kline(
+                    DataSource::Sina,
+                    &sample_kline().symbol,
+                    Adjustment::Forward,
+                    i64::MAX,
+                    5_000
+                )
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn stale_reorder_cannot_remove_a_concurrent_addition() {
+        let mut store = store();
+        let a = Symbol::new("600519", Market::Shanghai);
+        let b = Symbol::new("300750", Market::Shenzhen);
+        let c = Symbol::new("000001", Market::Shenzhen);
+        store
+            .add_watchlist(&WatchItem::new(a.clone(), "A", 1))
+            .unwrap();
+        store
+            .add_watchlist(&WatchItem::new(b.clone(), "B", 2))
+            .unwrap();
+        let before_c = store.load_watchlist_state().unwrap();
+        store
+            .add_watchlist(&WatchItem::new(c.clone(), "C", 3))
+            .unwrap();
+        assert!(matches!(
+            store.reorder_watchlist(&[b.clone(), a.clone()], before_c.revision),
+            Err(StorageError::Conflict)
+        ));
+        let latest = store.load_watchlist_state().unwrap();
+        let reordered = store
+            .reorder_watchlist(&[b, a, c], latest.revision)
+            .unwrap();
+        assert_eq!(reordered.items.len(), 3);
+        assert_eq!(reordered.items[0].name, "B");
+        assert!(reordered.items.iter().any(|item| item.name == "C"));
+    }
+
+    #[test]
+    fn concurrent_first_open_migrates_only_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("shared.sqlite3");
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| Store::open(&path));
+            let second = scope.spawn(|| Store::open(&path));
+            first.join().unwrap().unwrap();
+            second.join().unwrap().unwrap();
+        });
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn caches_are_isolated_by_source() {
+        let mut store = store();
+        let mut eastmoney = sample_kline();
+        eastmoney.bars[0].close = 1500.0;
+        store
+            .save_kline(
+                DataSource::Sina,
+                &sample_kline(),
+                Adjustment::Forward,
+                1_000,
+            )
+            .unwrap();
+        store
+            .save_kline(
+                DataSource::Eastmoney,
+                &eastmoney,
+                Adjustment::Forward,
+                1_000,
+            )
+            .unwrap();
+        let sina = store
+            .load_kline(
+                DataSource::Sina,
+                &sample_kline().symbol,
+                Adjustment::Forward,
+                i64::MAX,
+                1_000,
+            )
+            .unwrap()
+            .unwrap();
+        let east = store
+            .load_kline(
+                DataSource::Eastmoney,
+                &sample_kline().symbol,
+                Adjustment::Forward,
+                i64::MAX,
+                1_000,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(sina.bars[0].close, 1485.0);
+        assert_eq!(east.bars[0].close, 1500.0);
+    }
+
+    #[test]
+    fn a_shorter_kline_cannot_replace_a_wider_series() {
+        let mut store = store();
+        let symbol = sample_kline().symbol;
+        let mut wide = sample_kline();
+        wide.bars = vec![
+            wide.bars[0],
+            Bar {
+                timestamp: 1_796_175_000_100,
+                ..wide.bars[0]
+            },
+        ];
+        store
+            .save_kline(DataSource::Sina, &wide, Adjustment::Forward, 1_000)
+            .unwrap();
+        let narrow = sample_kline();
+        store
+            .save_kline(DataSource::Sina, &narrow, Adjustment::Forward, 2_000)
+            .unwrap();
+        let loaded = store
+            .load_kline(
+                DataSource::Sina,
+                &symbol,
+                Adjustment::Forward,
+                i64::MAX,
+                2_000,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.bars.len(), 2);
+    }
+
+    #[test]
+    fn shared_settings_do_not_overwrite_desktop_fields() {
+        let mut store = store();
+        store
+            .save_settings(&StoredSettings {
+                opacity: 0.7,
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .save_shared_settings(DataSource::Eastmoney, 5, true)
+            .unwrap();
+        let settings = store.load_settings().unwrap();
+        assert_eq!(settings.opacity, 0.7);
+        assert_eq!(settings.data_source, "eastmoney");
+        assert_eq!(settings.refresh_secs, 5);
     }
 }

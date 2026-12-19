@@ -6,11 +6,11 @@
 
 use gpui_kit::prelude::*;
 use panban_platform::tray::{MenuState, set_menu_state};
-use panban_storage::{MAX_OPACITY, MIN_OPACITY, StoredSettings};
+use panban_storage::{DesktopSettings, MAX_OPACITY, MIN_OPACITY, StoredSettings};
 use panban_watchlist::Watchlist;
 use tracing::warn;
 
-use crate::{PanBanApp, UiRequest};
+use crate::{AppSettings, DisplayStyle, PanBanApp, UiRequest};
 
 impl PanBanApp {
     /// Loads persistent state and reports whether first-run initialization may
@@ -53,7 +53,59 @@ impl PanBanApp {
         complete
     }
 
+    pub(crate) fn restore_desktop_state(&mut self) {
+        let Some(desktop) = &self.desktop else {
+            return;
+        };
+        let settings = desktop.settings().clone();
+        self.settings = AppSettings {
+            always_on_top: settings.always_on_top,
+            opacity: settings.opacity,
+            passthrough: false,
+            compact: settings.compact,
+            locked: settings.locked,
+            refresh_secs: self.settings.refresh_secs,
+            display_style: DisplayStyle::from_id(&settings.display_style).unwrap_or_default(),
+            compact_width: settings.compact_width,
+            standard_width: settings.standard_width,
+            launch_at_login: settings.launch_at_login,
+        };
+        self.detail_opacity = settings.detail_opacity;
+        self.stored_main_window = desktop.load_window("main");
+        self.stored_detail_window = desktop.load_window("detail");
+        if settings.passthrough {
+            self.settings.passthrough = false;
+            self.persist_settings();
+        }
+    }
+
+    fn desktop_settings(&self) -> DesktopSettings {
+        DesktopSettings {
+            always_on_top: self.settings.always_on_top,
+            opacity: self.settings.opacity,
+            detail_opacity: self.detail_opacity,
+            passthrough: self.settings.passthrough,
+            compact: self.settings.compact,
+            locked: self.settings.locked,
+            display_style: self.settings.display_style.id().into(),
+            compact_width: self.settings.compact_width,
+            standard_width: self.settings.standard_width,
+            launch_at_login: self.settings.launch_at_login,
+        }
+    }
+
     pub fn persist_settings(&mut self) -> bool {
+        let settings = self.desktop_settings();
+        if let Some(desktop) = self.desktop.as_mut() {
+            return match desktop.save_settings(&settings) {
+                Ok(()) => true,
+                Err(error) => {
+                    warn!(%error, "failed to persist desktop settings");
+                    self.storage_error = Some(format!("保存 Desktop 设置失败：{error}"));
+                    false
+                }
+            };
+        }
         if self.storage_write_blocked {
             self.storage_error.get_or_insert_with(|| {
                 "本地数据读取失败，本次运行已停止写入以避免覆盖旧数据".to_string()
@@ -210,7 +262,24 @@ impl PanBanApp {
             return;
         }
         self.settings.refresh_secs = secs.clamp(1, 60);
-        self.persist_settings();
+        if let Some(client) = self.client.clone() {
+            let seconds = self.settings.refresh_secs;
+            cx.spawn(async move |this, cx| {
+                let result = client.set_refresh_secs(seconds).await;
+                let _ = this.update(cx, |app, cx| match result {
+                    Ok(settings) => {
+                        app.settings.refresh_secs = settings.refresh_secs;
+                        app.restart_quote_subscription(cx);
+                    }
+                    Err(error) => {
+                        app.source_error = Some(error.message);
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.persist_settings();
+        }
         self.sync_menu();
         cx.notify();
     }

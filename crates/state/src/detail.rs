@@ -113,11 +113,19 @@ impl PanBanApp {
         cx.notify();
     }
 
+    fn requested_adjustment(&self) -> Adjustment {
+        if self.data_source == panban_core::DataSource::Sina {
+            Adjustment::None
+        } else {
+            self.detail.adjustment
+        }
+    }
+
     /// Loads an intraday snapshot from SQLite when it is fresh enough to paint
     /// immediately; the network refresh still runs afterwards.
     fn cached_intraday(&self, symbol: &Symbol) -> Option<IntradayData> {
         let store = self.store.as_ref()?;
-        match store.load_intraday(symbol, 60_000, now_ms()) {
+        match store.load_intraday(self.data_source, symbol, 60_000, now_ms()) {
             Ok(data) => data,
             Err(error) => {
                 warn!(%error, %symbol, "failed to load cached intraday data");
@@ -128,7 +136,13 @@ impl PanBanApp {
 
     fn cached_kline(&self, symbol: &Symbol) -> Option<KlineData> {
         let store = self.store.as_ref()?;
-        match store.load_kline(symbol, self.detail.adjustment, 6 * 3600 * 1000, now_ms()) {
+        match store.load_kline(
+            self.data_source,
+            symbol,
+            self.requested_adjustment(),
+            6 * 3600 * 1000,
+            now_ms(),
+        ) {
             Ok(data) => data,
             Err(error) => {
                 warn!(%error, %symbol, "failed to load cached kline data");
@@ -153,7 +167,7 @@ impl PanBanApp {
         let Some(store) = &mut self.store else {
             return;
         };
-        match store.save_intraday(data, now) {
+        match store.save_intraday(self.data_source, data, now) {
             Ok(()) => self.last_intraday_cache = Some((data.symbol.clone(), now)),
             Err(error) => warn!(%error, "failed to cache intraday data"),
         }
@@ -164,10 +178,12 @@ impl PanBanApp {
         if self.mock_mode {
             return;
         }
+        let source = self.data_source;
+        let adjustment = self.requested_adjustment();
         let Some(store) = &mut self.store else {
             return;
         };
-        if let Err(error) = store.save_kline(data, self.detail.adjustment, now_ms()) {
+        if let Err(error) = store.save_kline(source, data, adjustment, now_ms()) {
             warn!(%error, "failed to cache kline data");
         }
     }
@@ -186,7 +202,7 @@ impl PanBanApp {
             self.detail.kline = LoadState::Loading;
         }
         let provider = self.provider.clone();
-        let adjustment = self.detail.adjustment;
+        let adjustment = self.requested_adjustment();
         cx.spawn(async move |this, cx| {
             let intraday = provider.intraday(&symbol).await;
             let kline = if matches!(
@@ -247,7 +263,7 @@ impl PanBanApp {
         };
         let generation = self.detail.generation;
         let provider = self.provider.clone();
-        let adjustment = self.detail.adjustment;
+        let adjustment = self.requested_adjustment();
         // Keep whatever is already drawn while the fresh series is in flight;
         // blanking the chart for a request that normally answers in a second
         // is worse than a candle that is a few seconds old.
@@ -306,7 +322,7 @@ impl PanBanApp {
         };
         let generation = self.detail.generation;
         let provider = self.provider.clone();
-        let adjustment = self.detail.adjustment;
+        let adjustment = self.requested_adjustment();
         cx.spawn(async move |this, cx| {
             let result = provider.kline(&symbol, 240, adjustment).await;
             let _ = this.update(cx, |this, cx| {

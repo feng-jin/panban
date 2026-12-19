@@ -58,6 +58,23 @@ expect_absent panban-core     "core stays transport-free"  reqwest tokio panban-
 expect_absent panban-platform "platform stays GPUI-free"   gpui-kit gpui gpui_platform gpui-base gpui-component panban-state panban-ui
 expect_absent panban-ui       "ui stays free of I/O"       rusqlite reqwest panban-storage panban-updater
 expect_absent panban-state    "state stays transport-free" reqwest panban-http panban-eastmoney panban-sina
+expect_absent panban-protocol "protocol stays transport-free" tokio gpui-kit gpui panban-storage
+expect_absent panban-ipc      "ipc stays free of business and GPUI" gpui-kit gpui panban-service panban-daemon panban-storage
+expect_absent panban-client   "client stays free of GPUI and direct storage" gpui-kit gpui panban-storage panban-daemon
+expect_absent panban-service  "service stays UI-free" gpui-kit gpui ratatui crossterm clap
+expect_absent panban-daemon   "daemon stays UI-free" gpui-kit gpui ratatui crossterm clap
+expect_absent panban-cli      "cli stays a daemon client" gpui-kit gpui panban-daemon panban-storage panban-eastmoney panban-sina
+expect_absent panban-tui      "tui stays a daemon client" gpui-kit gpui panban-daemon panban-storage panban-eastmoney panban-sina
+expect_absent panban          "desktop leaves provider construction to terminal" panban-eastmoney panban-sina
+
+echo
+echo "Terminal has no transitive GPUI dependency"
+terminal_deps="$(cargo tree -p panban-terminal -e normal --prefix none | awk '{print $1}' | sort -u)"
+if grep -qE '^(gpui|gpui-kit|gpui_platform|gpui-base|gpui-component)$' <<<"$terminal_deps"; then
+    fail "terminal transitively depends on GPUI"
+else
+    pass "terminal stays GPUI-free"
+fi
 
 echo
 echo "Views stay platform-neutral"

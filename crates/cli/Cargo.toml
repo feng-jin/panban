@@ -1,0 +1,25 @@
+[package]
+name = "panban-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Agent-ready command-line interface for PanBan."
+
+[dependencies]
+panban-client.workspace = true
+panban-ipc.workspace = true
+panban-core.workspace = true
+panban-watchlist.workspace = true
+panban-chart.workspace = true
+panban-protocol.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+clap_mangen.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
