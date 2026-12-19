@@ -18,8 +18,7 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$RELEASE_KEY" ] || { echo "::error::PANBAN_RELEASE_SSH_KEY is missing"; exit 1; }
-          printf '%s\n' "$RELEASE_KEY" > release-key
-          chmod 600 release-key
+          printf '%s\n' "$RELEASE_KEY" | ./scripts/prepare-release-key.sh release-key
           trap 'rm -f release-key known-message known-message.sig known-message.sshsig allowed_signers' EXIT
           printf 'PanBan release key verification\n' > known-message
           ssh-keygen -q -Y sign -f release-key -n file known-message
@@ -52,10 +51,10 @@ jobs:
           $PublicKey = (Get-Content "$Work\test-key.pub" -Raw).Trim()
           $Version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
           $Installer = "$Work\install.ps1"
-          (Get-Content 'packaging/install.ps1' -Raw) `
-            .Replace('__PANBAN_VERSION__', $Version) `
-            .Replace('__PANBAN_RELEASE_PUBLIC_KEY_SSH__', $PublicKey) |
-            Set-Content -Path $Installer -Encoding utf8
+          $Content = Get-Content 'packaging/install.ps1' -Raw
+          $Content = $Content.Replace('__PANBAN_VERSION__', $Version)
+          $Content = $Content.Replace('__PANBAN_RELEASE_PUBLIC_KEY_SSH__', $PublicKey)
+          Set-Content -Path $Installer -Value $Content -Encoding utf8
           Copy-Item 'dist\panban-cli-windows-x64.zip' $Work
           $Hash = (Get-FileHash -Algorithm SHA256 "$Work\panban-cli-windows-x64.zip").Hash.ToLowerInvariant()
           Set-Content -Path "$Work\SHA256SUMS" -Value "$Hash  panban-cli-windows-x64.zip" -Encoding ascii
@@ -68,7 +67,6 @@ jobs:
           & $Installer
           & $Installer
           $Binary = "$InstallDir\panban.exe"
-          $Version = & $Binary --version
           $VersionOutput = & $Binary --version
           if ($VersionOutput -ne "panban $Version") { throw "unexpected installed version: $VersionOutput" }
           $env:PANBAN_MOCK = '1'

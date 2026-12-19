@@ -353,8 +353,7 @@ jobs:
             echo "::error::PANBAN_RELEASE_SSH_KEY is missing: terminal packages cannot be signed"
             exit 1
           fi
-          printf '%s\n' "$RELEASE_KEY" > release-key
-          chmod 600 release-key
+          printf '%s\n' "$RELEASE_KEY" | ./scripts/prepare-release-key.sh release-key
           trap 'rm -f update-key.pem release-key' EXIT
           VERSION="${RELEASE_TAG#v}"
           python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" release-assets feng-jin/panban release-assets

@@ -113,8 +113,9 @@ enabled as well.
   installable by the app.
 - `PANBAN_RELEASE_SSH_KEY`: an OpenSSH Ed25519 private key for
   `SHA256SUMS.sshsig`. Its public half is committed as
-  `packaging/release-public.key` and embedded into the installers. Missing → the
-  publish job refuses to publish unsigned terminal packages.
+  `packaging/release-public.key` and embedded into the installers. Raw OpenSSH and
+  base64-wrapped private keys are accepted. Missing → the publish job refuses to
+  publish unsigned terminal packages.
 - `GITHUB_TOKEN` is provided by Actions; the workflow asks for
   `contents: write`, `id-token: write`, `attestations: write`.
 
