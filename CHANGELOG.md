@@ -3,6 +3,36 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.6.0] - 2026-12-19
+
+### Added
+
+- Upgrade GPUI Kit to 1.0 and put the view layer on the framework's terms
+- Add daemon-backed CLI and TUI clients
+
+### Documentation
+
+- Record verified Eastmoney chart responses
+
+### Fixed
+
+- Harden release preflight and dry-runs
+- Restrict release key ACL on Windows
+- Make Windows installer diagnostics actionable
+- Create valid Windows terminal ZIPs
+- Keep Windows pipe listener alive across cancellation
+- Align Linux terminal asset names
+- Detach Windows daemon from captured stdio
+- Honor PANBAN_PROFILE in terminal clients
+- Refresh new symbols outside trading hours
+- Satisfy Windows lint for daemon launch
+- Apply kline limits to cached responses
+- Allow migration dry-run beside daemon
+- Launch Windows daemon without inherited handles
+- Always release daemon subscriptions
+- Make JSON output encoding-independent
+- Preserve custom profile across updates
+
 ## [0.5.1] - 2026-12-08
 
 ### Added
