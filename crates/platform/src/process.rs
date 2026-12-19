@@ -1,12 +1,12 @@
 //! Detached daemon launch without inheriting a caller's captured pipe handles.
 
 use std::{ffi::OsStr, io, os::windows::ffi::OsStrExt, path::Path, ptr};
-use windows_sys::Win32::UI::{
-    Shell::{
-        SEE_MASK_FLAG_NO_UI, SEE_MASK_NO_CONSOLE, SEE_MASK_NOASYNC, SEE_MASK_UNICODE,
-        SHELLEXECUTEINFOW, ShellExecuteExW,
+use windows_sys::Win32::{
+    Foundation::CloseHandle,
+    System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
+        PROCESS_INFORMATION, STARTUPINFOW,
     },
-    WindowsAndMessaging::SW_HIDE,
 };
 
 pub fn spawn_daemon(executable: &Path, profile: &Path) -> io::Result<()> {
@@ -16,39 +16,43 @@ pub fn spawn_daemon(executable: &Path, profile: &Path) -> io::Result<()> {
             "daemon path contains a NUL character",
         ));
     }
-    let operation = wide(OsStr::new("open"));
-    let executable = wide(executable.as_os_str());
-    let mut parameters = Vec::new();
+    let mut command_line = quoted(executable.as_os_str());
     for argument in [
         OsStr::new("daemon"),
         OsStr::new("run"),
         OsStr::new("--profile"),
         profile.as_os_str(),
     ] {
-        if !parameters.is_empty() {
-            parameters.push(b' ' as u16);
-        }
-        parameters.extend(quoted(argument));
+        command_line.push(b' ' as u16);
+        command_line.extend(quoted(argument));
     }
-    parameters.push(0);
-
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NO_CONSOLE | SEE_MASK_NOASYNC | SEE_MASK_UNICODE,
-        hwnd: ptr::null_mut(),
-        lpVerb: operation.as_ptr(),
-        lpFile: executable.as_ptr(),
-        lpParameters: parameters.as_ptr(),
-        nShow: SW_HIDE,
+    command_line.push(0);
+    let executable = wide(executable.as_os_str());
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
     };
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        let status = info.hInstApp as isize;
-        let error = io::Error::last_os_error();
-        return Err(io::Error::new(
-            error.kind(),
-            format!("ShellExecuteExW failed with status {status}: {error}"),
-        ));
+    let mut process = PROCESS_INFORMATION::default();
+    let created = unsafe {
+        CreateProcessW(
+            executable.as_ptr(),
+            command_line.as_mut_ptr(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT,
+            ptr::null(),
+            ptr::null(),
+            &startup,
+            &mut process,
+        )
+    };
+    if created == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    unsafe {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
     }
     Ok(())
 }
@@ -82,4 +86,16 @@ fn quoted(value: &OsStr) -> Vec<u16> {
     output.extend(std::iter::repeat_n(92, backslashes * 2));
     output.push(b'"' as u16);
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_spaces_and_a_trailing_path_separator() {
+        let value = OsStr::new("C:\\Pan Ban\\");
+        let rendered = String::from_utf16(&quoted(value)).unwrap();
+        assert_eq!(rendered, "\"C:\\Pan Ban\\\\\"");
+    }
 }
