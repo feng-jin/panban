@@ -45,6 +45,11 @@ jobs:
       - name: Package terminal
         shell: bash
         run: ./scripts/package-terminal.sh windows-x64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-terminal-preflight
+          path: dist/panban-cli-windows-x64.zip
+          retention-days: 1
       - name: Install, reinstall, and reject tampering
         shell: pwsh
         timeout-minutes: 5
@@ -81,11 +86,22 @@ jobs:
           $VersionOutput = & $Binary --version
           if ($VersionOutput -ne "panban $Version") { throw "unexpected installed version: $VersionOutput" }
           $env:PANBAN_MOCK = '1'
+          $env:PANBAN_DAEMON_DEBUG = '1'
           $Profile = "$Work\profile"
           Write-Host 'Checking installed CLI and daemon'
-          & $Binary --profile $Profile capabilities --json
-          if ($LASTEXITCODE -ne 0) { throw 'installed CLI could not reach its daemon' }
-          & $Binary --profile $Profile daemon stop
+          try {
+            & $Binary --profile $Profile capabilities --json
+            if ($LASTEXITCODE -ne 0) { throw 'installed CLI could not reach its daemon' }
+            & $Binary --profile $Profile daemon status --json
+            if ($LASTEXITCODE -ne 0) { throw 'installed daemon is not running after the query' }
+            & $Binary --profile $Profile daemon stop
+            if ($LASTEXITCODE -ne 0) { throw 'installed daemon did not stop cleanly' }
+          } finally {
+            if (Test-Path "$Profile\daemon.log") {
+              Write-Host 'Daemon log:'
+              Get-Content "$Profile\daemon.log"
+            }
+          }
           Write-Host 'Daemon stopped; testing tamper rejection'
           [IO.File]::AppendAllBytes("$Work\panban-cli-windows-x64.zip", [byte[]](0))
           $Rejected = $false
