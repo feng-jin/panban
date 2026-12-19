@@ -19,9 +19,9 @@ pub struct MigrationReport {
 }
 
 pub fn migrate(profile: &Profile, dry_run: bool) -> io::Result<MigrationReport> {
-    let _lock = profile.acquire_lock()?;
     let database = profile.database_path();
     if !dry_run {
+        let _lock = profile.acquire_lock()?;
         let from = if database.exists() {
             panban_storage::Store::open_readonly(&database)
                 .and_then(|store| store.schema_version())
@@ -441,6 +441,7 @@ mod tests {
         let profile = Profile::new(directory.path()).unwrap();
         let store = panban_storage::Store::open(profile.database_path()).unwrap();
         drop(store);
+        let _lock = profile.acquire_lock().unwrap();
         let report = migrate(&profile, true).unwrap();
         assert_eq!(report.from, panban_storage::CURRENT_SCHEMA_VERSION);
         assert_eq!(report.to, panban_storage::CURRENT_SCHEMA_VERSION);

@@ -80,9 +80,10 @@ settings updates. Cache writes reject older data and narrower history. Requested
 and actual adjustment are separate; unsupported adjustment is an error. Mock
 data is explicit and never silently replaces a provider failure in normal CLI use.
 
-Migration reads `user_version` only after `BEGIN IMMEDIATE`. A future schema is
-rejected, and a running incompatible client is refused at handshake rather than
-allowed to write old data.
+Migration reads `user_version` only after `BEGIN IMMEDIATE`. Dry-run instead uses
+`VACUUM INTO` on a consistent copy and does not require the running daemon's
+profile lock. A future schema is rejected, and a running incompatible client is
+refused at handshake rather than allowed to write old data.
 
 ## GPUI view invariants
 
