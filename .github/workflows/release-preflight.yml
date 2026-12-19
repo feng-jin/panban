@@ -32,6 +32,12 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Prepare the verified release key
+        shell: bash
+        env:
+          RELEASE_KEY: ${{ secrets.PANBAN_RELEASE_SSH_KEY }}
+        run: |
+          printf '%s\n' "$RELEASE_KEY" | ./scripts/prepare-release-key.sh release-key
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
@@ -47,10 +53,8 @@ jobs:
           $Work = Join-Path $env:RUNNER_TEMP 'panban-installer-test'
           Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $Work | Out-Null
-          & ssh-keygen -q -t ed25519 -N '""' -f "$Work\test-key"
-          if ($LASTEXITCODE -ne 0) { throw 'ssh-keygen key generation failed' }
-          Write-Host 'Generated test signing key'
-          $PublicKey = (Get-Content "$Work\test-key.pub" -Raw).Trim()
+          $PublicKey = (Get-Content 'packaging\release-public.key' -Raw).Trim()
+          $SigningKey = (Resolve-Path 'release-key').Path
           $Version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
           $Installer = "$Work\install.ps1"
           $Content = Get-Content 'packaging/install.ps1' -Raw
@@ -60,7 +64,8 @@ jobs:
           Copy-Item 'dist\panban-cli-windows-x64.zip' $Work
           $Hash = (Get-FileHash -Algorithm SHA256 "$Work\panban-cli-windows-x64.zip").Hash.ToLowerInvariant()
           Set-Content -Path "$Work\SHA256SUMS" -Value "$Hash  panban-cli-windows-x64.zip" -Encoding ascii
-          & ssh-keygen -q -Y sign -f "$Work\test-key" -n file "$Work\SHA256SUMS"
+          Write-Host 'Signing test package with the verified release key'
+          & ssh-keygen -q -Y sign -f "$SigningKey" -n file "$Work\SHA256SUMS"
           if ($LASTEXITCODE -ne 0) { throw 'test package signing failed' }
           Move-Item "$Work\SHA256SUMS.sig" "$Work\SHA256SUMS.sshsig"
           $env:PANBAN_RELEASE_BASE_URL = ([Uri]::new($Work)).AbsoluteUri
