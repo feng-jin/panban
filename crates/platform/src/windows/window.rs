@@ -133,6 +133,7 @@ impl NativeWindow {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn set_corner_radius(&self, _radius: f64) -> Result<(), WindowError> {
         // Windows 11 rounds top-level windows itself; Windows 10 has no public
         // per-window radius API. GPUI draws the card's rounded corners.
