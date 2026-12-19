@@ -150,7 +150,7 @@ fn report(error: panban_client::ClientError, json: bool) -> ExitCode {
                 "message": error.message,
             }
         });
-        eprintln!("{}", value);
+        eprintln!("{}", panban_cli::json_text(&value));
     } else {
         eprintln!("panban: {}", error.message);
     }

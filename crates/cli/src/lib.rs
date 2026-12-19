@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{io::Write, path::PathBuf, time::Duration};
+use std::{fmt::Write as _, io::Write, path::PathBuf, time::Duration};
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use panban_chart::Adjustment;
@@ -499,13 +499,29 @@ fn print_json<T: serde::Serialize>(value: &T) -> Result<(), ClientError> {
 }
 
 fn print_value(value: &serde_json::Value) -> Result<(), ClientError> {
-    let text = serde_json::to_string(value).map_err(json_error)?;
+    let text = json_text(value);
     let mut stdout = std::io::stdout().lock();
     match writeln!(stdout, "{text}") {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         Err(error) => Err(ClientError::new(ErrorCode::Closed, error.to_string())),
     }
+}
+
+pub fn json_text(value: &serde_json::Value) -> String {
+    let text = serde_json::to_string(value).expect("a JSON value is serializable");
+    let mut output = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_ascii() {
+            output.push(character);
+        } else {
+            let mut units = [0u16; 2];
+            for unit in character.encode_utf16(&mut units) {
+                write!(output, "\\u{unit:04x}").expect("writing to a JSON string cannot fail");
+            }
+        }
+    }
+    output
 }
 
 fn json_error(error: serde_json::Error) -> ClientError {
@@ -536,6 +552,17 @@ mod tests {
         ]);
         assert_eq!(cli.timeout, 30);
         assert!(cli.json);
+    }
+
+    #[test]
+    fn json_output_is_ascii_and_preserves_unicode() {
+        let value = serde_json::json!({"name": "贵州茅台", "emoji": "🦀"});
+        let text = json_text(&value);
+        assert!(text.is_ascii());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            value
+        );
     }
 
     #[test]
