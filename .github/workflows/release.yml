@@ -270,7 +270,7 @@ jobs:
           toolchain: "1.100.0"
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
       - run: cargo build --release --locked -p panban-terminal --bin panban
-      - run: ./scripts/package-terminal.sh linux-x86_64
+      - run: ./scripts/package-terminal.sh linux-x64
       - name: Smoke-test the terminal and daemon
         run: |
           set -euo pipefail
@@ -282,7 +282,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: terminal-linux
-          path: dist/panban-cli-linux-x86_64.tar.gz
+          path: dist/panban-cli-linux-x64.tar.gz
 
   publish:
     needs: [macos-arm64, macos-x64, windows-x64, terminal-linux]

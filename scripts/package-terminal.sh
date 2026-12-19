@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-LABEL="${1:?usage: package-terminal.sh <macos-arm64|macos-x64|linux-x86_64|windows-x64> [rust-target]}"
+LABEL="${1:?usage: package-terminal.sh <macos-arm64|macos-x64|linux-x64|windows-x64> [rust-target]}"
 TARGET="${2:-}"
 BINARY="panban"
 if [[ "$LABEL" == windows-* ]]; then BINARY="panban.exe"; fi
