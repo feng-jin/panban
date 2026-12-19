@@ -678,6 +678,26 @@ mod tests {
             }
         }
         assert!(snapshot.is_some());
+        let subscription = client
+            .subscribe_quotes(
+                vec![Symbol::new("600519", panban_watchlist::Market::Shanghai)],
+                None,
+                1_000,
+            )
+            .await
+            .unwrap();
+        assert_eq!(client.status().await.unwrap().subscriptions, 1);
+        drop(subscription);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if client.status().await.unwrap().subscriptions == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
         client.stop().await.unwrap();
         daemon.await.unwrap().unwrap();
     }

@@ -377,6 +377,7 @@ async fn stream_events(
             _ = shutdown.changed() => break,
         }
     }
+    tracing::debug!(%subscription_id, "subscription stream closed");
     service.unsubscribe(&subscription_id).await;
     Ok(())
 }

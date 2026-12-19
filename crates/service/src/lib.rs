@@ -326,6 +326,7 @@ impl ServiceHandle {
     pub async fn unsubscribe(&self, id: &str) {
         let mut service = self.inner.lock().await;
         service.session.subscriptions.remove(id);
+        tracing::debug!(subscription_id = %id, remaining = service.session.subscriptions.len(), "subscription removed");
         drop(service);
         self.changed.notify_waiters();
     }
