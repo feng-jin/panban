@@ -89,6 +89,7 @@ struct Subscription {
 struct Session {
     subscriptions: HashMap<String, Subscription>,
     last_market_session: Option<SessionState>,
+    last_symbols: Vec<Symbol>,
 }
 
 pub struct Service {
@@ -147,6 +148,7 @@ impl ServiceHandle {
             session: Session {
                 subscriptions: HashMap::new(),
                 last_market_session: None,
+                last_symbols: Vec::new(),
             },
             instance_id: uuid::Uuid::new_v4().to_string(),
             sequence: 0,
@@ -435,6 +437,8 @@ impl ServiceHandle {
             service.source = source;
             service.quotes = QuoteBook::default();
             service.quotes_fetched_at = None;
+            service.session.last_market_session = None;
+            service.session.last_symbols.clear();
             service.health = FeedHealth {
                 market_open: clock::is_market_open(clock::now_ms()),
                 ..Default::default()
@@ -510,10 +514,9 @@ impl ServiceHandle {
             if plan.should_fetch {
                 let result = plan.provider.quotes(&plan.symbols).await;
                 let mut service = self.inner.lock().await;
-                if result.is_ok()
-                    || service.session.last_market_session == Some(plan.market_session)
-                {
+                if result.is_ok() && plan.source == service.source {
                     service.session.last_market_session = Some(plan.market_session);
+                    service.session.last_symbols = plan.symbols.clone();
                 }
                 match result {
                     Ok(quotes) if plan.source == service.source => {
@@ -640,6 +643,10 @@ impl Service {
     }
 
     fn session_plan(&mut self) -> Option<SessionPlan> {
+        self.session_plan_at(clock::now_ms())
+    }
+
+    fn session_plan_at(&mut self, now: i64) -> Option<SessionPlan> {
         if self.session.subscriptions.is_empty() {
             return None;
         }
@@ -658,7 +665,6 @@ impl Service {
             .map(|subscription| subscription.interval)
             .min()
             .unwrap_or(Duration::from_secs(self.refresh_secs));
-        let now = clock::now_ms();
         let market_session = clock::session_state(now);
         let session_changed = self.session.last_market_session != Some(market_session);
         let trading = clock::in_trading_window(now);
@@ -676,7 +682,10 @@ impl Service {
                     .min(IDLE_WAKE_MS),
             )
         };
-        let should_fetch = !symbols.is_empty() && (trading || session_changed);
+        let symbols_added = symbols
+            .iter()
+            .any(|symbol| !self.session.last_symbols.contains(symbol));
+        let should_fetch = !symbols.is_empty() && (trading || session_changed || symbols_added);
         Some(SessionPlan {
             provider: self.provider.clone(),
             source: self.source,
@@ -776,6 +785,7 @@ mod tests {
         let second_event = tokio::time::timeout(Duration::from_secs(2), second_events.recv()).await;
         assert!(first_event.is_ok());
         assert!(second_event.is_ok());
+        assert!(!service.inner.lock().await.session.last_symbols.is_empty());
         service.stop();
     }
 
@@ -795,5 +805,52 @@ mod tests {
         service.unsubscribe(&first.id).await;
         service.unsubscribe(&second.id).await;
         assert_eq!(service.status().await.unwrap().subscriptions, 0);
+    }
+
+    #[tokio::test]
+    async fn closed_session_fetches_new_symbols_and_source_changes_once() {
+        let (_directory, service) = service();
+        let now = 0;
+        let first = Symbol::new("600519", Market::Shanghai);
+        let added = Symbol::new("000001", Market::Shenzhen);
+        let first_subscription = service
+            .subscribe_quotes(vec![first.clone()], None, 3_000)
+            .await
+            .unwrap();
+
+        let mut inner = service.inner.lock().await;
+        let plan = inner.session_plan_at(now).unwrap();
+        assert!(plan.should_fetch);
+        inner.session.last_market_session = Some(plan.market_session);
+        inner.session.last_symbols = plan.symbols.clone();
+        assert!(!inner.session_plan_at(now).unwrap().should_fetch);
+        drop(inner);
+
+        let added_subscription = service
+            .subscribe_quotes(vec![added.clone()], None, 3_000)
+            .await
+            .unwrap();
+        let mut inner = service.inner.lock().await;
+        let plan = inner.session_plan_at(now).unwrap();
+        assert!(plan.should_fetch);
+        inner.session.last_market_session = Some(plan.market_session);
+        inner.session.last_symbols = plan.symbols.clone();
+        assert!(!inner.session_plan_at(now).unwrap().should_fetch);
+        drop(inner);
+
+        service.unsubscribe(&added_subscription.id).await;
+        let mut inner = service.inner.lock().await;
+        assert!(!inner.session_plan_at(now).unwrap().should_fetch);
+        drop(inner);
+
+        service.set_source(DataSource::Eastmoney).await.unwrap();
+        let mut inner = service.inner.lock().await;
+        assert!(inner.session_plan_at(now).unwrap().should_fetch);
+        let plan = inner.session_plan_at(now).unwrap();
+        inner.session.last_market_session = Some(plan.market_session);
+        inner.session.last_symbols = plan.symbols.clone();
+        assert!(!inner.session_plan_at(now).unwrap().should_fetch);
+        drop(inner);
+        service.unsubscribe(&first_subscription.id).await;
     }
 }
