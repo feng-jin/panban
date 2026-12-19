@@ -20,16 +20,29 @@ impl DaemonProfile {
         self.directory.path()
     }
 
-    fn run(&self, args: &[&str]) -> Output {
-        let output = Command::new(env!("CARGO_BIN_EXE_panban"))
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_panban"));
+        command
             .env("PANBAN_MOCK", "1")
             .env("PANBAN_DAEMON_PATH", env!("CARGO_BIN_EXE_panban"))
-            .env("PANBAN_DAEMON_DEBUG", "1")
-            .arg("--profile")
-            .arg(self.path())
-            .args(args)
-            .output()
-            .unwrap();
+            .env("PANBAN_DAEMON_DEBUG", "1");
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let mut command = self.command();
+        command.arg("--profile").arg(self.path());
+        self.execute(&mut command, args)
+    }
+
+    fn run_with_env(&self, args: &[&str]) -> Output {
+        let mut command = self.command();
+        command.env("PANBAN_PROFILE", self.path());
+        self.execute(&mut command, args)
+    }
+
+    fn execute(&self, command: &mut Command, args: &[&str]) -> Output {
+        let output = command.args(args).output().unwrap();
         if !output.status.success() {
             eprintln!("helper={} args={args:?}", env!("CARGO_BIN_EXE_panban"));
             if let Ok(log) = std::fs::read_to_string(self.path().join("daemon.log")) {
@@ -90,14 +103,14 @@ fn cli_auto_starts_and_stops_the_real_daemon() {
 }
 
 #[test]
-fn version_never_initializes_the_daemon() {
+fn profile_env_is_used_without_initializing_the_daemon() {
     let profile = DaemonProfile::new();
-    let version = json(&profile.run(&["version", "--json"]));
+    let version = json(&profile.run_with_env(&["version", "--json"]));
     assert_eq!(version["data"]["protocol_version"], 1);
     assert!(!profile.path().join("daemon.lock").exists());
     assert!(!profile.path().join("panban.sqlite3").exists());
 
-    let migration = json(&profile.run(&["migrate", "--dry-run", "--json"]));
+    let migration = json(&profile.run_with_env(&["migrate", "--dry-run", "--json"]));
     assert_eq!(migration["data"]["from"], 0);
     assert_eq!(migration["data"]["to"], 3);
     assert!(!profile.path().join("panban.sqlite3").exists());

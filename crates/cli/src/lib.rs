@@ -28,9 +28,10 @@ pub struct Cli {
 
 impl Cli {
     pub fn client(&self) -> Result<Client, ClientError> {
-        let profile = match &self.profile {
-            Some(path) => panban_ipc::Profile::new(path.clone()),
-            None => panban_ipc::Profile::default_location(),
+        let profile = match (&self.profile, std::env::var_os("PANBAN_PROFILE")) {
+            (Some(path), _) => panban_ipc::Profile::new(path.clone()),
+            (None, Some(path)) => panban_ipc::Profile::new(PathBuf::from(path)),
+            (None, None) => panban_ipc::Profile::default_location(),
         }
         .map_err(|error| ClientError::new(ErrorCode::InvalidRequest, error.to_string()))?;
         Ok(Client::new(profile).with_timeout(Duration::from_secs(self.timeout.max(1))))
