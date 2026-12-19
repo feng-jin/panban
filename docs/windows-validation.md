@@ -3,7 +3,7 @@
 > Reader: whoever changes `platform`, the tray, the hotkey or the installer.
 > Read it before: claiming a platform capability, or shipping a release that
 > touches platform code.
-> Last verified: 2026-12-05.
+> Last verified: 2026-12-19.
 
 AGENTS.md says a platform capability is *supported* only after it runs on real
 hardware. This file turns that rule into something a tester can execute.
@@ -58,10 +58,11 @@ that has never been run stays blank, not "looks fine".
 | 21 | Watchlist survives an update | Install a newer build over the old one | Rows and settings are intact | The data lives outside the install directory | pass, Windows 11 26300.9974, 2026-12-05 |
 | 22 | No console flash | Launch from Explorer (release build) | No console window appears | `windows_subsystem = "windows"` on release builds only | |
 | 23 | Offline start | Disable the network, start PanBan | The window opens, the footer reports the failure honestly | Providers fail into `MarketError`; the UI shows a state instead of a blank | |
-| 24 | **Named-pipe IPC** | Run `panban list --json`, then `panban daemon status --json` | The first command auto-starts one daemon; status reports one running instance | Profile lock is held for the daemon lifetime; pipe ACL and path need real Windows validation | |
+| 24 | **Named-pipe IPC** | Run `panban list --json`, then `panban daemon status --json` | The first command auto-starts one daemon; status reports one running instance | Profile lock is held for the daemon lifetime; pipe ACL and path need real Windows validation | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-19 |
 | 25 | Shared daemon state | Keep Desktop and TUI open, then add/remove/reorder from CLI | Both interfaces receive the same snapshot; no row is lost | Client subscriptions and revision CAS | |
-| 26 | Manual daemon stop | Run `daemon stop`, then `daemon status` | Status reports unavailable without starting anything; clients do not immediately restart it | The profile stop marker suppresses auto-start | |
+| 26 | Manual daemon stop | Run `daemon stop`, then `daemon status` | Status reports unavailable without starting anything; clients do not immediately restart it | The profile stop marker suppresses auto-start | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-19 |
 | 27 | **Update with running helper** | Keep daemon running, install a newer Desktop over it | Accepted writes drain, helper is replaced, the new Desktop restores daemon and watchlist | Running `panban.exe` cannot be overwritten; the stop marker prevents a mid-install auto-start | |
+| 28 | **Daemon crash recovery** | Keep Desktop and `quote --watch` open, then force-stop the daemon | Both reconnect to one new instance; watch emits a restored snapshot; stopping watch leaves only Desktop subscribed | Reconnect, profile lock and subscription cleanup are exercised together | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-19 |
 
 ## Update installation
 
