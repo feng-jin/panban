@@ -166,7 +166,7 @@ pub enum Listener {
     #[cfg(windows)]
     Windows {
         pipe_name: String,
-        server: Option<tokio::net::windows::named_pipe::NamedPipeServer>,
+        server: tokio::net::windows::named_pipe::NamedPipeServer,
     },
 }
 
@@ -192,10 +192,7 @@ impl Listener {
             let server = tokio::net::windows::named_pipe::ServerOptions::new()
                 .first_pipe_instance(true)
                 .create(&pipe_name)?;
-            Ok(Self::Windows {
-                pipe_name,
-                server: Some(server),
-            })
+            Ok(Self::Windows { pipe_name, server })
         }
     }
 
@@ -208,13 +205,10 @@ impl Listener {
             }
             #[cfg(windows)]
             Self::Windows { pipe_name, server } => {
-                let current = server.take().ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::BrokenPipe, "named pipe listener is closed")
-                })?;
-                current.connect().await?;
+                server.connect().await?;
                 let next = tokio::net::windows::named_pipe::ServerOptions::new()
                     .create(pipe_name.as_str())?;
-                *server = Some(next);
+                let current = std::mem::replace(server, next);
                 Ok(Connection::new(Box::new(current)))
             }
         }
@@ -252,13 +246,16 @@ mod tests {
         assert!(profile.acquire_lock().is_ok());
     }
 
-    #[cfg(unix)]
     #[tokio::test]
-    async fn framed_messages_round_trip_over_the_local_socket() {
+    async fn framed_messages_round_trip_after_cancelling_accept() {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::new(directory.path()).unwrap();
         let endpoint = Endpoint::new(profile);
         let mut listener = Listener::bind(&endpoint).unwrap();
+        tokio::select! {
+            _ = listener.accept() => panic!("accept completed without a client"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+        }
         let server = tokio::spawn(async move {
             let mut connection = listener.accept().await.unwrap();
             let value: panban_protocol::Request = connection.receive().await.unwrap().unwrap();
