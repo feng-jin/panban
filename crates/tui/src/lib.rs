@@ -10,7 +10,7 @@ use crossterm::{
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_client::{Client, ClientError, Subscription};
 use panban_core::{DataSource, Quote, SearchHit, clock};
-use panban_protocol::{ErrorCode, EventKind, SharedSettings, WatchlistSnapshot};
+use panban_protocol::{ErrorCode, EventKind, QuoteBatch, SharedSettings, WatchlistSnapshot};
 use panban_watchlist::{Symbol, WatchItem};
 use ratatui::{
     Terminal,
@@ -104,7 +104,23 @@ impl App {
         }
     }
 
+    fn apply_quote_batch(&mut self, batch: QuoteBatch) {
+        self.apply_quotes(batch.quotes);
+        self.status = format!(
+            "{} · {}",
+            batch.source.label(),
+            if batch.mock {
+                "模拟数据"
+            } else {
+                "共享行情"
+            }
+        );
+    }
+
     async fn handle_key(&mut self, key: KeyEvent) -> KeyOutcome {
+        if key.kind == event::KeyEventKind::Release {
+            return KeyOutcome::None;
+        }
         match self.mode {
             Mode::Search => return self.handle_search_key(key).await,
             Mode::Detail => {
@@ -341,6 +357,9 @@ pub async fn run(client: Client) -> Result<(), ClientError> {
     let settings = client.settings().await?;
     let mut app = App::new(client, snapshot, settings);
     let mut subscription = subscribe(&app).await?;
+    if let Some(initial) = subscription.initial() {
+        app.apply_quote_batch(initial);
+    }
     loop {
         terminal.draw(|frame| draw(frame, &app)).map_err(io_error)?;
         tokio::select! {
@@ -349,10 +368,7 @@ pub async fn run(client: Client) -> Result<(), ClientError> {
                     Ok(event) => {
                         let mut resubscribe = false;
                         match event.kind {
-                            EventKind::Quotes(batch) => {
-                                app.apply_quotes(batch.quotes);
-                                app.status = format!("{} · {}", batch.source.label(), if batch.mock { "模拟数据" } else { "共享行情" });
-                            }
+                            EventKind::Quotes(batch) => app.apply_quote_batch(batch),
                             EventKind::Watchlist(snapshot) => {
                                 app.apply_snapshot(snapshot);
                                 resubscribe = true;
@@ -628,5 +644,84 @@ mod tests {
     fn sparkline_normalizes_flat_and_invalid_series() {
         assert_eq!(spark_values([10.0, 10.0].into_iter()), vec![0, 0]);
         assert_eq!(spark_values([f64::NAN].into_iter()), Vec::<u64>::new());
+    }
+
+    #[tokio::test]
+    async fn key_releases_never_run_actions() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = panban_ipc::Profile::new(directory.path()).unwrap();
+        let client = Client::new(profile);
+        let mut app = App {
+            client,
+            items: vec![WatchItem::new(
+                Symbol::new("600519", Market::Shanghai),
+                "贵州茅台",
+                0,
+            )],
+            revision: 0,
+            selected: 0,
+            quotes: HashMap::new(),
+            settings: SharedSettings {
+                source: DataSource::Sina,
+                refresh_secs: 3,
+                revision: 0,
+            },
+            mode: Mode::Detail,
+            query: String::new(),
+            hits: Vec::new(),
+            search_selected: 0,
+            detail: None,
+            status: String::new(),
+        };
+        let release = |code| KeyEvent {
+            code,
+            modifiers: event::KeyModifiers::empty(),
+            kind: event::KeyEventKind::Release,
+            state: event::KeyEventState::empty(),
+        };
+        assert_eq!(
+            app.handle_key(release(KeyCode::Esc)).await,
+            KeyOutcome::None
+        );
+        assert_eq!(app.mode, Mode::Detail);
+        app.mode = Mode::List;
+        assert_eq!(
+            app.handle_key(release(KeyCode::Esc)).await,
+            KeyOutcome::None
+        );
+        app.mode = Mode::Search;
+        assert_eq!(
+            app.handle_key(release(KeyCode::Char('x'))).await,
+            KeyOutcome::None
+        );
+        assert!(app.query.is_empty());
+    }
+
+    #[test]
+    fn initial_quote_snapshot_marks_mock_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = panban_ipc::Profile::new(directory.path()).unwrap();
+        let mut app = App::new(
+            Client::new(profile),
+            WatchlistSnapshot {
+                revision: 0,
+                items: Vec::new(),
+            },
+            SharedSettings {
+                source: DataSource::Sina,
+                refresh_secs: 3,
+                revision: 0,
+            },
+        );
+        app.apply_quote_batch(QuoteBatch {
+            source: DataSource::Sina,
+            quotes: Vec::new(),
+            as_of: None,
+            fetched_at: 0,
+            cached: false,
+            stale: false,
+            mock: true,
+        });
+        assert_eq!(app.status, "新浪财经 · 模拟数据");
     }
 }

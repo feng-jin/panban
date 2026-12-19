@@ -48,13 +48,13 @@ jobs:
         shell: pwsh
         run: |
           if ($env:PANBAN_UPDATE_PUBLIC_KEY_HEX -notmatch '^[0-9a-f]{64}$') { throw 'expected a raw Ed25519 public key' }
-          cargo build --locked --bin panban-desktop
+          cargo build --locked --profile ci --bin panban-desktop
           if ($LASTEXITCODE -ne 0) { throw 'Desktop fixture build failed' }
-          cargo build --locked -p panban-terminal --bin panban
+          cargo build --locked --profile ci -p panban-terminal --bin panban
           if ($LASTEXITCODE -ne 0) { throw 'helper fixture build failed' }
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/debug/panban-desktop.exe dist/PanBanDesktop.exe
-          Copy-Item target/debug/panban.exe dist/panban.exe
+          Copy-Item target/ci/panban-desktop.exe dist/PanBanDesktop.exe
+          Copy-Item target/ci/panban.exe dist/panban.exe
           $Current = [version](Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
           $FixtureVersion = '{0}.{1}.{2}' -f $Current.Major, $Current.Minor, ($Current.Build + 1)
           choco install innosetup -y --no-progress
