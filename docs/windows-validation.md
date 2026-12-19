@@ -3,7 +3,7 @@
 > Reader: whoever changes `platform`, the tray, the hotkey or the installer.
 > Read it before: claiming a platform capability, or shipping a release that
 > touches platform code.
-> Last verified: 2026-12-19.
+> Last verified: 2026-12-20.
 
 AGENTS.md says a platform capability is *supported* only after it runs on real
 hardware. This file turns that rule into something a tester can execute.
@@ -45,7 +45,7 @@ that has never been run stays blank, not "looks fine".
 | 8 | **Tray menu** | Right-click the notification icon | Menu appears at the cursor, on top of other windows | **Classic Win32 pitfall:** `SetForegroundWindow` + `TrackPopupMenu(TPM_RETURNCMD)` + `PostMessageW(WM_NULL)`. If the menu does not dismiss on outside clicks, this trio is why | |
 | 9 | Tray menu checkmarks | Toggle a setting from the tray | The checkmark reflects the new state on the next open | The menu is rebuilt per right-click from `menu_state()`, so this should hold | |
 | 10 | Tray icon cleanup | Quit from the tray | The icon disappears immediately | `TrayRegistration::drop` posts `WM_DESTROY` and joins the tray thread; a panic there would leave a ghost icon | |
-| 11 | **Global hotkey** | Press `Ctrl+Shift+Space` from another app | The window appears | `RegisterHotKey` on a `HWND_MESSAGE` window owned by its own thread; `WM_HOTKEY` is dispatched there and only enqueues a `PlatformEvent` | |
+| 11 | **Global hotkey** | Press `Ctrl+Shift+Space` from another app | The window appears | `RegisterHotKey` on a `HWND_MESSAGE` window owned by its own thread; `WM_HOTKEY` is dispatched there and only enqueues a `PlatformEvent` | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20 |
 | 12 | Hotkey conflict | Start another app that owns `Ctrl+Shift+Space`, then PanBan | PanBan starts; settings shows the shortcut error | `HotkeyError::Rejected` is surfaced through `hotkey_error` | |
 | 13 | Drag the window | Drag the title area | The window follows the cursor | GPUI owns the drag (`app_owns_titlebar_drag`); `platform` adds no native loop | |
 | 14 | Resize | Drag an edge | The window resizes, and the size is remembered after restart | GPUI + atomic `desktop.json` | |
@@ -53,17 +53,17 @@ that has never been run stays blank, not "looks fine".
 | 16 | Launch at login | Enable it, sign out and back in | PanBan starts | Writes `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\PanBan` | |
 | 17 | Launch-at-login truth | Delete the Run value by hand, restart the app | The switch reads off | The registry is the source of truth and is reconciled on startup | |
 | 18 | Update check | Settings → 检查更新 | "已是最新" or an available version | The check is network-only and platform-neutral | |
-| 19 | Update install | From an older build: Settings → 检查更新 → 下载并更新 → 重启并更新 | The app downloads, verifies, installs and starts the new build without a browser or elevation | Inno Setup uses `/SILENT`, `/NORESTART`, the current `/DIR` and the existing single-instance `AppMutex`; errors stay visible and `setup.log` is in the staging directory | pass, Windows 11 26300.9974, 2026-12-05, 0.3.2 → 0.4.0 |
+| 19 | Update install | From an older build: Settings → 检查更新 → 下载并更新 → 重启并更新 | The app downloads, verifies, installs and starts the new build without a browser or elevation | Inno Setup uses `/SILENT`, `/NORESTART`, the current `/DIR` and the existing single-instance `AppMutex`; errors stay visible and `setup.log` is in the staging directory | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20; 0.6.0 → 0.6.1 debug fixture with a signed local manifest |
 | 20 | Data and logs | After a run, look at the paths | `%APPDATA%\\PanBan\\panban.sqlite3`, `%APPDATA%\\PanBan\\desktop.json`, `%LOCALAPPDATA%\\PanBan\\logs\\panban.log` | | |
-| 21 | Watchlist survives an update | Install a newer build over the old one | Rows and settings are intact | The data lives outside the install directory | pass, Windows 11 26300.9974, 2026-12-05; 0.5.1 → 0.6.0 with custom profile, 2026-12-19 |
-| 22 | No console flash | Launch from Explorer (release build) | No console window appears | `windows_subsystem = "windows"` on release builds only | |
+| 21 | Watchlist survives an update | Install a newer build over the old one | Rows and settings are intact | The data lives outside the install directory | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20; 0.6.0 → 0.6.1 debug fixture, custom profile, identical items and revision 9 |
+| 22 | No console flash | Launch from Explorer (release build) | No console window appears | `windows_subsystem = "windows"` on release builds only | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20; debug fixture switched to the Windows GUI subsystem |
 | 23 | Offline start | Disable the network, start PanBan | The window opens, the footer reports the failure honestly | Providers fail into `MarketError`; the UI shows a state instead of a blank | |
 | 24 | **Named-pipe IPC** | Run `panban list --json`, then `panban daemon status --json` | The first command auto-starts one daemon; status reports one running instance | Profile lock is held for the daemon lifetime; pipe ACL and path need real Windows validation | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-19 |
 | 25 | Shared daemon state | Keep Desktop and `quote --watch` open, then add/remove/reorder from another CLI | Both interfaces receive the same snapshot; no row is lost | Client subscriptions and revision CAS | |
 | 26 | Manual daemon stop | Run `daemon stop`, then `daemon status` | Status reports unavailable without starting anything; clients do not immediately restart it | The profile stop marker suppresses auto-start | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-19 |
-| 27 | **Update with running helper** | Keep daemon running, install a newer Desktop over it | Accepted writes drain, helper is replaced, the new Desktop restores daemon and watchlist | Running `panban.exe` cannot be overwritten; the stop marker prevents a mid-install auto-start | |
+| 27 | **Update with running helper** | Keep daemon running, install a newer Desktop over it | Accepted writes drain, helper is replaced, the new Desktop restores daemon and watchlist | Running `panban.exe` cannot be overwritten; the stop marker prevents a mid-install auto-start | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20; a second watch blocked the update, then install/restart succeeded after it exited; setup.log records helper installation |
 | 28 | **Daemon crash recovery** | Keep Desktop and `quote --watch` open, then force-stop the daemon | Both reconnect to one new instance; watch emits a restored snapshot; stopping watch leaves only Desktop subscribed | Reconnect, profile lock and subscription cleanup are exercised together | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-19 |
-| 29 | **CLI PATH registration** | Settings → 命令行: install, then remove the CLI | The current Desktop directory is prepended once and removed without changing other user PATH entries | Registry type is preserved; `%VAR%` entries are expanded for comparison; environment changes are broadcast | |
+| 29 | **CLI PATH registration** | Settings → 命令行: install, then remove the CLI | The current Desktop directory is prepended once and removed without changing other user PATH entries | Registry type is preserved; `%VAR%` entries are expanded for comparison; environment changes are broadcast | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20; Ctrl+, opened Settings, a new terminal ran `panban --version` and `capabilities --json`; duplicate removal preserved REG_EXPAND_SZ and other entries |
 
 ## Update installation
 

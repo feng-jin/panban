@@ -9,10 +9,13 @@ section, trimmed.
 
 - Upgrade GPUI Kit to 1.0 and put the view layer on the framework's terms
 - Add daemon-backed CLI and TUI clients
+- Let desktop manage the cli
 
 ### Documentation
 
 - Record verified Eastmoney chart responses
+- Record Windows daemon validation
+- Record Windows 0.6.0 data preservation
 
 ### Fixed
 
@@ -32,6 +35,13 @@ section, trimmed.
 - Always release daemon subscriptions
 - Make JSON output encoding-independent
 - Preserve custom profile across updates
+- Generate release notes before tagging
+- Remember resized main window across rebuilds
+- Coordinate helper updates with active clients
+- Make helper update draining atomic
+- Handle terminal key releases and initial quotes
+- Expose settings and restore terminal snapshots
+- Keep desktop cli controls accessible
 
 ## [0.5.1] - 2026-12-08
 
