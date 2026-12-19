@@ -12,8 +12,15 @@ TAG="${1:?usage: scripts/release_notes.sh <tag>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-PREV="$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)"
-RANGE="${PREV:+$PREV..}$TAG"
+if git rev-parse --verify --quiet "${TAG}^{commit}" >/dev/null; then
+    END="$TAG"
+    PREV="$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)"
+else
+    # A dry-run intentionally has no tag yet; HEAD is the future tag target.
+    END="HEAD"
+    PREV="$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
+fi
+RANGE="${PREV:+$PREV..}$END"
 
 if command -v git-cliff >/dev/null 2>&1; then
     # `--tag` labels the section; `--strip header` drops the document title so
