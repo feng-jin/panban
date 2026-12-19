@@ -71,6 +71,7 @@ jobs:
           $env:PANBAN_RELEASE_BASE_URL = ([Uri]::new($Work)).AbsoluteUri
           $InstallDir = "$Work\installed"
           $env:PANBAN_INSTALL_DIR = $InstallDir
+          $env:PANBAN_INSTALL_TRACE = '1'
           Write-Host 'Starting first signed install'
           & $Installer
           Write-Host 'First install passed; reinstalling'
