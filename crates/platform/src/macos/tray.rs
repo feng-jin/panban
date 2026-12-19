@@ -2,8 +2,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSControlStateValue, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem,
-    NSVariableStatusItemLength,
+    NSAccessibility, NSControlStateValue, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar,
+    NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{MainThreadMarker, NSBundle, NSData, NSString};
 
@@ -152,6 +152,7 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
     let status_bar = NSStatusBar::systemStatusBar();
     let item = status_bar.statusItemWithLength(NSVariableStatusItemLength);
     if let Some(button) = item.button(mtm) {
+        button.setAccessibilityLabel(Some(&NSString::from_str("盘伴")));
         match menu_bar_image() {
             Some(image) => button.setImage(Some(&image)),
             None => button.setTitle(&NSString::from_str("盘")),

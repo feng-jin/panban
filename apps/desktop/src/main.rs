@@ -7,6 +7,8 @@ use tracing::{error, info};
 
 mod logging;
 
+gpui_kit::actions!(panban, [OpenSettings, QuitApplication]);
+
 fn main() {
     logging::init();
     info!(
@@ -64,6 +66,20 @@ fn main() {
                 panban_client::Client::new(profile).with_daemon_executable(daemon_helper());
             info!("building application state");
             let app = cx.new(|cx| panban_state::PanBanApp::new(client, desktop, cx));
+            let settings_app = app.clone();
+            cx.on_action(move |_: &OpenSettings, cx| {
+                panban_ui::settings_window::show(settings_app.clone(), cx)
+            });
+            cx.on_action(|_: &QuitApplication, cx| cx.quit());
+            cx.bind_keys([
+                gpui_kit::KeyBinding::new("cmd-,", OpenSettings, None),
+                gpui_kit::KeyBinding::new("cmd-q", QuitApplication, None),
+            ]);
+            cx.set_menus([gpui_kit::Menu::new("盘伴").items([
+                gpui_kit::MenuItem::action("设置…", OpenSettings),
+                gpui_kit::MenuItem::separator(),
+                gpui_kit::MenuItem::action("退出盘伴", QuitApplication),
+            ])]);
             info!("opening the main window");
             panban_ui::main_window::open(app, None, true, cx);
             panban_platform::app_icon::install();

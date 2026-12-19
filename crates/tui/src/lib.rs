@@ -356,10 +356,7 @@ pub async fn run(client: Client) -> Result<(), ClientError> {
     let snapshot = client.watchlist().await?;
     let settings = client.settings().await?;
     let mut app = App::new(client, snapshot, settings);
-    let mut subscription = subscribe(&app).await?;
-    if let Some(initial) = subscription.initial() {
-        app.apply_quote_batch(initial);
-    }
+    let mut subscription = subscribe(&mut app).await?;
     loop {
         terminal.draw(|frame| draw(frame, &app)).map_err(io_error)?;
         tokio::select! {
@@ -383,7 +380,7 @@ pub async fn run(client: Client) -> Result<(), ClientError> {
                             EventKind::Reset => resubscribe = true,
                         }
                         if resubscribe {
-                            subscription = subscribe(&app).await?;
+                            subscription = subscribe(&mut app).await?;
                         }
                     }
                     Err(error) => app.status = error.message,
@@ -398,7 +395,7 @@ pub async fn run(client: Client) -> Result<(), ClientError> {
                     match app.handle_key(key).await {
                         KeyOutcome::None => {}
                         KeyOutcome::Quit => break,
-                        KeyOutcome::Resubscribe => subscription = subscribe(&app).await?,
+                        KeyOutcome::Resubscribe => subscription = subscribe(&mut app).await?,
                     }
                 }
             }
@@ -407,10 +404,15 @@ pub async fn run(client: Client) -> Result<(), ClientError> {
     Ok(())
 }
 
-async fn subscribe(app: &App) -> Result<Subscription, ClientError> {
-    app.client
+async fn subscribe(app: &mut App) -> Result<Subscription, ClientError> {
+    let mut subscription = app
+        .client
         .subscribe_quotes(app.symbols(), None, app.settings.refresh_secs * 1000)
-        .await
+        .await?;
+    if let Some(initial) = subscription.initial() {
+        app.apply_quote_batch(initial);
+    }
+    Ok(subscription)
 }
 
 fn draw(frame: &mut ratatui::Frame, app: &App) {
