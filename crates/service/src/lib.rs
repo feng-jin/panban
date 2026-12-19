@@ -194,7 +194,7 @@ impl ServiceHandle {
         if !service.session.subscriptions.is_empty() {
             return Err(ServiceError::new(
                 ErrorCode::Busy,
-                "其他 CLI/TUI 客户端仍在订阅行情；请先退出它们，再重启并更新",
+                "其他客户端仍在订阅行情；请先退出它们，再重启并更新",
             ));
         }
         self.shutdown.send_replace(true);

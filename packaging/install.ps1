@@ -10,6 +10,17 @@ function Write-InstallTrace([string]$Message) {
 }
 $BaseUrl = if ($env:PANBAN_RELEASE_BASE_URL) { $env:PANBAN_RELEASE_BASE_URL } else { "https://github.com/feng-jin/panban/releases/download/v$Version" }
 $InstallDir = if ($env:PANBAN_INSTALL_DIR) { $env:PANBAN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\PanBan\bin' }
+$ManagedCandidates = @((Join-Path $InstallDir 'panban.exe'))
+$ExistingCli = Get-Command panban.exe -ErrorAction SilentlyContinue
+if ($ExistingCli -and $ExistingCli.CommandType -eq 'Application') {
+    $ManagedCandidates += $ExistingCli.Source
+}
+foreach ($Candidate in $ManagedCandidates | Select-Object -Unique) {
+    $CandidateDirectory = Split-Path $Candidate -Parent
+    if (Test-Path (Join-Path $CandidateDirectory 'PanBanDesktop.exe')) {
+        throw "The CLI at $Candidate is managed by PanBan Desktop. Update or remove it from Desktop settings."
+    }
+}
 $Asset = 'panban-cli-windows-x64.zip'
 $Temp = Join-Path ([IO.Path]::GetTempPath()) "panban-install-$PID"
 Remove-Item -Recurse -Force $Temp -ErrorAction SilentlyContinue
@@ -48,7 +59,7 @@ try {
     New-Item -ItemType Directory -Force $InstallDir | Out-Null
     Copy-Item $Binary (Join-Path $InstallDir 'panban.exe') -Force
     Write-Output "installed PanBan $Version to $(Join-Path $InstallDir 'panban.exe')"
-    Write-Output "Ensure $InstallDir is in PATH, then run: panban tui"
+    Write-Output "Ensure $InstallDir is in PATH, then run: panban --help"
 } catch {
     Write-Host ($_.Exception.ToString())
     throw

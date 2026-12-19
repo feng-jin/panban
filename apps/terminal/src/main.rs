@@ -74,7 +74,6 @@ async fn main() -> ExitCode {
                     error.to_string(),
                 )
             }),
-        Command::Tui => panban_tui::run(client).await,
         Command::Completions { shell } => {
             panban_cli::write_completions(shell, &mut std::io::stdout().lock());
             Ok(())

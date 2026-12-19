@@ -298,4 +298,42 @@ impl PanBanApp {
         }
         cx.notify();
     }
+
+    pub fn refresh_cli_registration(&mut self) {
+        match panban_platform::cli_install::registration() {
+            Ok(registration) => self.cli_registration = Some(registration),
+            Err(error) => {
+                warn!(%error, "failed to read the CLI registration");
+                self.cli_registration = None;
+                self.cli_message = Some(error);
+            }
+        }
+    }
+
+    pub fn install_cli(&mut self, cx: &mut Context<Self>) {
+        let replace_existing = self.cli_registration.as_ref().is_some_and(|registration| {
+            registration.state == panban_platform::cli_install::CliRegistrationState::Other
+        });
+        match panban_platform::cli_install::install(replace_existing) {
+            Ok(message) => self.cli_message = Some(message),
+            Err(error) => {
+                warn!(%error, "failed to install the CLI");
+                self.cli_message = Some(error);
+            }
+        }
+        self.refresh_cli_registration();
+        cx.notify();
+    }
+
+    pub fn remove_cli(&mut self, cx: &mut Context<Self>) {
+        match panban_platform::cli_install::remove() {
+            Ok(message) => self.cli_message = Some(message),
+            Err(error) => {
+                warn!(%error, "failed to remove the CLI");
+                self.cli_message = Some(error);
+            }
+        }
+        self.refresh_cli_registration();
+        cx.notify();
+    }
 }

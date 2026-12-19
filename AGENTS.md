@@ -2,9 +2,9 @@
 
 - Rust 1.100.0 is pinned in `rust-toolchain.toml`; GPUI publishes no MSRV, so
   the pin names the compiler the workspace is validated against.
-- Desktop GUI is GPUI + GPUI Kit (`gpui-kit = "=1.0.0"`). Terminal UI is
-  Ratatui + Crossterm. Do not add another desktop toolkit, WebView, Electron,
-  Tauri, Node or Python runtime. CLI, TUI and daemon code must not link GPUI.
+- Desktop GUI is GPUI + GPUI Kit (`gpui-kit = "=1.0.0"`). Do not add another
+  desktop toolkit, WebView, Electron, Tauri, Node or Python runtime. CLI and
+  daemon code must not link GPUI.
 - `patches/accesskit_macos` is a vendored copy of accesskit_macos 0.26.3 with
   the teardown fix from upstream 0.27.2 (accesskit PR #835). Without it, closing
   any window on a Touch Bar Mac aborts the process: GPUI's macOS backend pins
@@ -17,7 +17,7 @@
 - Directory name mirrors package name: `crates/<x>` is `panban-<x>`.
   Refer to a crate by its path, not by a nickname.
 - Dependency direction: `apps/desktop -> {ui, state, client}` and
-  `apps/terminal -> {cli, tui, client, daemon}`. `cli`/`tui`/`state` consume
+  `apps/terminal -> {cli, client, daemon}`. `cli`/`state` consume
   `client`; `client -> {protocol, ipc}` and, on Windows, `platform` for detached
   daemon launch; `daemon -> {service, protocol, ipc}`;
   `service -> {core, storage, watchlist, chart}`. Providers are constructed only
@@ -44,7 +44,8 @@
 - GPUI owns window creation, rendering, layout, dragging, resizing and geometry.
   `platform` only carries always-on-top, whole-window opacity, click-through,
   the remaining OS chrome (frameless title bar/rounded backdrop), detached daemon
-  launch on Windows, the tray entry and the global hotkey. Do not add native drag/resize loops or a second
+  launch on Windows, the tray entry, the global hotkey and CLI entry registration.
+  Do not add native drag/resize loops or a second
   geometry API; use `Window::start_window_move`, `WindowControlArea::Drag` and
   `Window::bounds`.
 - `panban-ui` must stay free of `#[cfg(target_os = ...)]`; platform differences
@@ -89,7 +90,7 @@ cargo fmt --all -- --check
 ```bash
 cargo build -p panban-terminal                        # Desktop's daemon helper
 PANBAN_MOCK=1 cargo run                               # Desktop with deterministic mock data
-PANBAN_MOCK=1 cargo run -p panban-terminal -- tui     # terminal client + daemon
+PANBAN_MOCK=1 cargo run -p panban-terminal -- quote 600519 --watch # CLI watch + daemon
 cargo check -p panban-platform --target x86_64-pc-windows-msvc   # Windows code, compile only
 ```
 

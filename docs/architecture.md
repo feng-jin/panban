@@ -2,19 +2,18 @@
 
 > Reader: anyone changing code under `apps/` or `crates/`.
 > Read it before: adding a crate, a capability, or a module boundary.
-> Last verified: 2026-12-19.
+> Last verified: 2026-12-20.
 
-PanBan has three user interfaces over one user-local daemon. CLI, TUI, Desktop
-and a future MCP adapter consume the same operations; no client writes the shared
-SQLite database or calls a market provider directly.
+PanBan has two user interfaces over one user-local daemon. CLI and Desktop
+consume the same operations; no client writes the shared SQLite database or
+calls a market provider directly.
 
 ## Processes and layers
 
 ```text
-apps/terminal          panban: CLI + TUI + daemon entry
+apps/terminal          panban: CLI + daemon entry
   |
   +--> panban-cli      Clap, human/JSON/JSONL output, exit codes
-  +--> panban-tui      Ratatui, terminal interaction and rendering
   +--> panban-client   connect/auto-start, handshake, timeout, reconnect
   +--> panban-daemon   profile lock, IPC server, drain, process lifecycle
 
@@ -68,6 +67,14 @@ dependency.
   refuses to stop while another subscription remains. A refusal or failed
   installer handoff restores the Desktop subscription.
 
+## CLI registration
+
+Desktop can explicitly register the bundled CLI without copying it. macOS uses a
+`~/.local/bin/panban` symlink to the app helper; Windows manages the current user's
+PATH and broadcasts the environment change. Existing CLI installations are shown
+as conflicts, replacement is explicit, and removal only touches this Desktop's
+entry. Desktop updates keep the same helper version and registration path.
+
 ## Data ownership
 
 | Data | Owner | Persistence |
@@ -75,7 +82,6 @@ dependency.
 | Watchlist, shared source, refresh cadence | daemon | `panban.sqlite3` with domain revisions |
 | Quote/chart caches | daemon | source/symbol/timeframe/adjustment-scoped tables |
 | Desktop window geometry and native visual settings | Desktop | `desktop.json`, atomic temporary-file replacement |
-| TUI interaction state | TUI | terminal-local state |
 | IPC endpoint, daemon lock and stop marker | daemon/client | profile `run/` and lifecycle files |
 
 Shared writes use idempotent add/remove, revision-CAS reorder and field-level
@@ -108,20 +114,18 @@ refused at handshake rather than allowed to write old data.
 ## UI capability ownership
 
 GPUI Kit owns menus, tabs, focus, keyboard navigation, dismissal and
-virtualization. PanBan owns watchlist drag/drop and financial charts. Ratatui owns
-terminal layout and rendering; Crossterm owns terminal input and raw mode. A
-terminal restore guard leaves raw mode and the alternate screen on every exit.
+virtualization. PanBan owns watchlist drag/drop and financial charts.
 
-Theme colors, spacing, typography and radii still have one home in
-`crates/ui/src/theme.rs`. Desktop views use `cx.theme()` and the rem scale;
-terminal rendering does not import GPUI theme code.
+Theme colors, spacing, typography and radii have one home in
+`crates/ui/src/theme.rs`. Desktop views use `cx.theme()` and the rem scale; CLI
+human/JSON/JSONL output does not import GPUI theme code.
 
 ## Adding a shared capability
 
 1. Add or extend the typed operation in `protocol`.
 2. Implement it once in `service`, including persistence and error semantics.
 3. Add the `client` method and reconnect behavior where applicable.
-4. Expose the capability in CLI, TUI and Desktop, or record why it is
+4. Expose the capability in CLI and Desktop, or record why it is
    platform-specific. Add the command guidance to `skills/panban/SKILL.md`.
 5. Test the real path `client -> IPC -> daemon -> service`, then run the existing
    Desktop and provider suites.

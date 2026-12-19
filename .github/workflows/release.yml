@@ -370,6 +370,14 @@ jobs:
           "$install_root/bin/panban" --version | grep -F "${RELEASE_TAG#v}"
           PANBAN_MOCK=1 "$install_root/bin/panban" --profile "$install_root/profile" capabilities --json | grep -F '"output_version"'
           "$install_root/bin/panban" --profile "$install_root/profile" daemon stop
+          managed_root="$install_root/managed"
+          mkdir -p "$managed_root/bin"
+          ln -s "$managed_root/PanBan.app/Contents/MacOS/panban" "$managed_root/bin/panban"
+          if PANBAN_INSTALL_DIR="$managed_root/bin" ./release-assets/install.sh > "$install_root/managed.out" 2>&1; then
+            echo "standalone installer overwrote a Desktop-managed CLI"
+            exit 1
+          fi
+          grep -F 'managed by PanBan Desktop' "$install_root/managed.out"
 
       - name: Attest build provenance
         # Supply-chain metadata is a bonus, not a gate: a provenance outage must

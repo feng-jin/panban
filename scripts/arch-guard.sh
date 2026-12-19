@@ -61,10 +61,9 @@ expect_absent panban-state    "state stays transport-free" reqwest panban-http p
 expect_absent panban-protocol "protocol stays transport-free" tokio gpui-kit gpui panban-storage
 expect_absent panban-ipc      "ipc stays free of business and GPUI" gpui-kit gpui panban-service panban-daemon panban-storage
 expect_absent panban-client   "client stays free of GPUI and direct storage" gpui-kit gpui panban-storage panban-daemon
-expect_absent panban-service  "service stays UI-free" gpui-kit gpui ratatui crossterm clap
-expect_absent panban-daemon   "daemon stays UI-free" gpui-kit gpui ratatui crossterm clap
+expect_absent panban-service  "service stays UI-free" gpui-kit gpui clap
+expect_absent panban-daemon   "daemon stays UI-free" gpui-kit gpui clap
 expect_absent panban-cli      "cli stays a daemon client" gpui-kit gpui panban-daemon panban-storage panban-eastmoney panban-sina
-expect_absent panban-tui      "tui stays a daemon client" gpui-kit gpui panban-daemon panban-storage panban-eastmoney panban-sina
 expect_absent panban          "desktop leaves provider construction to terminal" panban-eastmoney panban-sina
 
 echo

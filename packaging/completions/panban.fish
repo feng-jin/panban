@@ -47,7 +47,6 @@ complete -c panban -n "__fish_panban_needs_command" -f -a "migrate"
 complete -c panban -n "__fish_panban_needs_command" -f -a "completions"
 complete -c panban -n "__fish_panban_needs_command" -f -a "manpage"
 complete -c panban -n "__fish_panban_needs_command" -f -a "daemon"
-complete -c panban -n "__fish_panban_needs_command" -f -a "tui"
 complete -c panban -n "__fish_panban_needs_command" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c panban -n "__fish_panban_using_subcommand list" -l profile -r -F
 complete -c panban -n "__fish_panban_using_subcommand list" -l timeout -r
@@ -224,30 +223,23 @@ complete -c panban -n "__fish_panban_using_subcommand daemon; and __fish_seen_su
 complete -c panban -n "__fish_panban_using_subcommand daemon; and __fish_seen_subcommand_from help" -f -a "status"
 complete -c panban -n "__fish_panban_using_subcommand daemon; and __fish_seen_subcommand_from help" -f -a "restart"
 complete -c panban -n "__fish_panban_using_subcommand daemon; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
-complete -c panban -n "__fish_panban_using_subcommand tui" -l profile -r -F
-complete -c panban -n "__fish_panban_using_subcommand tui" -l timeout -r
-complete -c panban -n "__fish_panban_using_subcommand tui" -l source -r -f -a "eastmoney\t''
-sina\t''"
-complete -c panban -n "__fish_panban_using_subcommand tui" -l json
-complete -c panban -n "__fish_panban_using_subcommand tui" -s h -l help -d 'Print help'
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "list"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "quote"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "search"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "intraday"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "kline"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "add"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "remove"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "move"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "settings"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "health"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "capabilities"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "version"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "migrate"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "completions"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "manpage"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "daemon"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "tui"
-complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon tui help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "list"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "quote"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "search"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "intraday"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "kline"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "add"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "remove"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "move"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "settings"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "health"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "capabilities"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "version"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "migrate"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "completions"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "manpage"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "daemon"
+complete -c panban -n "__fish_panban_using_subcommand help; and not __fish_seen_subcommand_from list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c panban -n "__fish_panban_using_subcommand help; and __fish_seen_subcommand_from settings" -f -a "get"
 complete -c panban -n "__fish_panban_using_subcommand help; and __fish_seen_subcommand_from settings" -f -a "set-source"
 complete -c panban -n "__fish_panban_using_subcommand help; and __fish_seen_subcommand_from settings" -f -a "set-refresh"

@@ -48,8 +48,12 @@ jobs:
         shell: pwsh
         run: |
           if ($env:PANBAN_UPDATE_PUBLIC_KEY_HEX -notmatch '^[0-9a-f]{64}$') { throw 'expected a raw Ed25519 public key' }
-          cargo rustc --locked --profile ci -p panban --bin panban-desktop -- -C link-args=/SUBSYSTEM:WINDOWS
+          cargo build --locked --profile ci -p panban --bin panban-desktop
           if ($LASTEXITCODE -ne 0) { throw 'Desktop fixture build failed' }
+          $EditBin = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products "*" -requires "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" -find "VC\Tools\MSVC\*\bin\Hostx64\x64\editbin.exe" | Select-Object -First 1
+          if (-not $EditBin) { throw 'editbin was not found' }
+          & $EditBin "/SUBSYSTEM:WINDOWS" "target/ci/panban-desktop.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'GUI subsystem update failed' }
           cargo build --locked --profile ci -p panban-terminal --bin panban
           if ($LASTEXITCODE -ne 0) { throw 'helper fixture build failed' }
           New-Item -ItemType Directory -Force dist | Out-Null
@@ -142,7 +146,24 @@ jobs:
               Get-Content "$Profile\daemon.log"
             }
           }
-          Write-Host 'Daemon stopped; testing tamper rejection'
+          Write-Host 'Daemon stopped; checking Desktop-managed CLI conflict'
+          $DesktopMarker = "$InstallDir\PanBanDesktop.exe"
+          $PreviousPath = $env:PATH
+          Set-Content -Path $DesktopMarker -Value 'presence-only' -Encoding ascii
+          try {
+            $env:PATH = "$InstallDir;$PreviousPath"
+            $ManagedRejected = $false
+            try {
+              & $Installer
+            } catch {
+              $ManagedRejected = $true
+            }
+            if (-not $ManagedRejected) { throw 'a Desktop-managed CLI was overwritten by the standalone installer' }
+          } finally {
+            Remove-Item $DesktopMarker -Force -ErrorAction SilentlyContinue
+            $env:PATH = $PreviousPath
+          }
+          Write-Host 'Desktop-managed CLI conflict passed; testing tamper rejection'
           [IO.File]::AppendAllBytes("$Work\panban-cli-windows-x64.zip", [byte[]](0))
           $Rejected = $false
           try {

@@ -15,14 +15,14 @@ use gpui_kit::component::{Disableable as _, Selectable as _, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::DataSource;
-use panban_platform::{NativeWindow, WindowController};
+use panban_platform::{NativeWindow, WindowController, cli_install::CliRegistrationState};
 use tracing::{error, info, warn};
 
 use crate::theme;
 use panban_state::{DisplayStyle, PanBanApp, REFRESH_CHOICES};
 
 const WIDTH: f32 = 340.0;
-const HEIGHT: f32 = 796.0;
+const HEIGHT: f32 = 876.0;
 
 pub struct SettingsWindow {
     app: Entity<PanBanApp>,
@@ -173,8 +173,7 @@ impl SettingsWindow {
     /// in one place.
     fn section(cx: &App, title: &'static str) -> impl IntoElement {
         div()
-            // Four headings come from this one line; the title keeps the label
-            // inside each of them distinct in the accessibility tree.
+            // The title keeps each section distinct in the accessibility tree.
             .id(title)
             .mt_4()
             .mb_0p5()
@@ -241,6 +240,8 @@ impl Render for SettingsWindow {
         let hotkey_error = app.hotkey_error.clone();
         let autostart_error = app.autostart_error.clone();
         let storage_error = app.storage_error.clone();
+        let cli_registration = app.cli_registration.clone();
+        let cli_message = app.cli_message.clone();
         let data_source = app.data_source;
         let source_error = app.source_error.clone();
         let mock_mode = app.is_mock();
@@ -254,6 +255,21 @@ impl Render for SettingsWindow {
         let launch_at_login = settings.launch_at_login;
         let opacity_percent = format!("{:.0}%", settings.opacity * 100.0);
         let detail_opacity_percent = format!("{:.0}%", app.detail_opacity * 100.0);
+        let cli_available = cli_registration.is_some();
+        let cli_action = match &cli_registration {
+            Some(registration) => match registration.state {
+                CliRegistrationState::Disabled => "安装命令行工具…",
+                CliRegistrationState::Current => "移除命令行工具",
+                CliRegistrationState::Other => "改用内置 CLI…",
+            },
+            None => "命令行状态不可用",
+        };
+        let cli_description = match &cli_registration {
+            Some(registration) if registration.state == CliRegistrationState::Other => {
+                format!("当前优先使用：{}", registration.path.display())
+            }
+            _ => "使用 Desktop 内置的 panban，与当前版本一起更新".to_string(),
+        };
 
         let install_supported = PanBanApp::can_self_update();
         let update_busy = app.update.is_busy();
@@ -511,6 +527,59 @@ impl Render for SettingsWindow {
                                     ),
                             )
                             .child(div().flex().items_center().gap_1().child(refresh_chips)),
+                    )
+                    .child(Self::section(cx, "命令行"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .py_2p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .child(theme::text("panban").text_base())
+                                            .child(
+                                                theme::caption(
+                                                    cx.theme().muted_foreground,
+                                                    cli_description,
+                                                )
+                                                .text_xs(),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("settings-cli")
+                                            .label(cli_action)
+                                            .small()
+                                            .disabled(!cli_available)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.app.update(cx, |app, cx| {
+                                                    if app.cli_registration.as_ref().is_some_and(
+                                                        |registration| {
+                                                            registration.state
+                                                                == CliRegistrationState::Current
+                                                        },
+                                                    ) {
+                                                        app.remove_cli(cx);
+                                                    } else {
+                                                        app.install_cli(cx);
+                                                    }
+                                                });
+                                            })),
+                                    ),
+                            )
+                            .when_some(cli_message, |this, message| {
+                                this.child(
+                                    theme::caption(cx.theme().muted_foreground, message).text_xs(),
+                                )
+                            }),
                     )
                     .child(Self::section(cx, "行情"))
                     .child(

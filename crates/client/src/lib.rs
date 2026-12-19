@@ -252,7 +252,7 @@ impl Client {
             if started.elapsed() >= Duration::from_secs(2) {
                 return Err(ClientError::new(
                     ErrorCode::Busy,
-                    "其他 CLI/TUI 客户端仍在订阅行情；请先退出它们，再重启并更新",
+                    "其他客户端仍在订阅行情；请先退出它们，再重启并更新",
                 ));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;

@@ -28,7 +28,7 @@
 
 macOS 解压后把 `PanBan.app` 拖进「应用程序」。Windows 双击安装包即可，按当前用户安装，不需要管理员权限。
 
-### CLI 与 TUI
+### CLI 与 Desktop 联动
 
 macOS 直接安装预编译终端程序，无需 Rust：
 
@@ -42,13 +42,15 @@ Windows 使用发布页中的 `panban-cli-windows-x64.zip`，或在 PowerShell �
 irm https://github.com/feng-jin/panban/releases/latest/download/install.ps1 | iex
 ```
 
-安装器会验证发布签名和二进制 SHA-256。默认安装到用户目录，不要求管理员权限；终端与 Desktop 通过同一个本地 daemon 共享自选股和行情。
+安装器会验证发布签名和二进制 SHA-256。默认安装到用户目录，不要求管理员权限；CLI 与 Desktop 通过同一个本地 daemon 共享自选股和行情。
+
+已安装 Desktop 时，也可以在「设置 → 命令行」中安装或移除 `panban`。它使用 Desktop 内置的同一版本，随 Desktop 一起更新。
 
 ```bash
 panban list
 panban quote 600519 300750
 panban search 茅台
-panban tui
+panban kline 600519 --days 240
 panban --help
 ```
 

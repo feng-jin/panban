@@ -12,6 +12,7 @@
 
 pub mod app_icon;
 pub mod autostart;
+pub mod cli_install;
 pub mod events;
 pub mod hotkey;
 pub mod instance;

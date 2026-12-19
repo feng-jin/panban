@@ -92,7 +92,8 @@ the release is immutable and a rerun refuses to replace it. Two optional inputs:
 Before publishing, **Actions → release-preflight** verifies the configured
 `PANBAN_RELEASE_SSH_KEY` against `packaging/release-public.key` without creating a
 release. Its native Windows job also builds the terminal, performs signed install
-and reinstall, rejects a tampered package, and exercises the installed daemon.
+and reinstall, rejects a tampered package and an overwrite of a Desktop-managed
+CLI, and exercises the installed daemon.
 
 For a local install/relaunch rehearsal, debug builds accept
 `PANBAN_UPDATE_MANIFEST_URL` and a compile-time `PANBAN_UPDATE_PUBLIC_KEY_HEX`.

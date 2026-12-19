@@ -208,6 +208,8 @@ pub struct PanBanApp {
     pub hotkey_error: Option<String>,
     /// Last launch-at-login failure, surfaced in settings.
     pub autostart_error: Option<String>,
+    pub cli_registration: Option<panban_platform::cli_install::CliRegistration>,
+    pub cli_message: Option<String>,
     pub last_update_label: String,
     pub session: SessionState,
     pub stored_main_window: Option<StoredWindow>,
@@ -265,6 +267,7 @@ impl PanBanApp {
         }
         app.persist_settings();
         app.sync_menu();
+        app.refresh_cli_registration();
         app.install_platform();
         app.start_event_loop(cx);
         app.start_quote_loop(cx);
@@ -404,6 +407,8 @@ impl PanBanApp {
             hotkey_label,
             hotkey_error: None,
             autostart_error: None,
+            cli_registration: None,
+            cli_message: None,
             last_update_label: "--:--:--".to_string(),
             session: clock::session_state(now),
             stored_main_window: None,

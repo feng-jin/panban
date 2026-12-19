@@ -12,7 +12,7 @@ use panban_protocol::{
 use panban_watchlist::{Symbol, WatchItem, Watchlist};
 
 #[derive(Debug, Parser)]
-#[command(name = "panban", version, about = "PanBan A 股行情、CLI 与终端看板")]
+#[command(name = "panban", version, about = "PanBan A 股行情与命令行工具")]
 pub struct Cli {
     #[arg(long, global = true)]
     pub profile: Option<PathBuf>,
@@ -134,7 +134,6 @@ pub enum Command {
         #[command(subcommand)]
         command: DaemonCommand,
     },
-    Tui,
 }
 
 #[derive(Debug, Subcommand)]
@@ -345,8 +344,7 @@ pub async fn execute(
         Command::Migrate { .. }
         | Command::Completions { .. }
         | Command::Manpage
-        | Command::Daemon { .. }
-        | Command::Tui => {
+        | Command::Daemon { .. } => {
             return Err(ClientError::new(
                 ErrorCode::InvalidRequest,
                 "该命令由终端入口执行",

@@ -8,6 +8,11 @@ case "$PUBLIC_KEY_SSH" in __*__|"") echo "installer public key is unresolved; us
 VERSION="${VERSION#v}"
 BASE_URL="${PANBAN_RELEASE_BASE_URL:-https://github.com/feng-jin/panban/releases/download/v$VERSION}"
 INSTALL_DIR="${PANBAN_INSTALL_DIR:-$HOME/.local/bin}"
+CLI_PATH="$INSTALL_DIR/panban"
+if [ -L "$CLI_PATH" ] && readlink "$CLI_PATH" | awk '/\/PanBan\.app\/Contents\/MacOS\/panban$/ { found=1 } END { exit !found }'; then
+  printf '%s\n' 'This CLI is managed by PanBan Desktop. Update or remove it from Desktop settings.' >&2
+  exit 2
+fi
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -76,5 +81,5 @@ fi
 printf 'installed PanBan %s to %s\n' "$VERSION" "$INSTALL_DIR/panban"
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
-  *) printf 'add %s to PATH, then run: panban tui\n' "$INSTALL_DIR" ;;
+  *) printf 'add %s to PATH, then run: panban --help\n' "$INSTALL_DIR" ;;
 esac
