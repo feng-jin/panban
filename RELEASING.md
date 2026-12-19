@@ -94,6 +94,13 @@ Before publishing, **Actions → release-preflight** verifies the configured
 release. Its native Windows job also builds the terminal, performs signed install
 and reinstall, rejects a tampered package, and exercises the installed daemon.
 
+For a local install/relaunch rehearsal, debug builds accept
+`PANBAN_UPDATE_MANIFEST_URL` and a compile-time `PANBAN_UPDATE_PUBLIC_KEY_HEX`.
+The preflight's optional `update_test_public_key` input builds a Windows fixture
+at the next patch version; its short-lived artifact is never published. Release
+builds ignore both settings, covered by an updater test. Keep the disposable
+private key outside the local HTTP server's directory.
+
 ## Dependencies
 
 Version updates are manual: `cargo update`, then CI verifies the result.

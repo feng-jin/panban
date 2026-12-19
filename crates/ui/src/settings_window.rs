@@ -261,6 +261,7 @@ impl Render for SettingsWindow {
             panban_state::UpdateStatus::Available { .. } if install_supported => "下载并更新",
             panban_state::UpdateStatus::ReadyToRestart { .. } if install_supported => "重启并更新",
             panban_state::UpdateStatus::Downloading { .. } => "下载中…",
+            panban_state::UpdateStatus::Restarting { .. } => "正在重启…",
             _ => "检查更新",
         };
         let (update_text, update_color) = match &app.update {
@@ -285,6 +286,10 @@ impl Render for SettingsWindow {
             panban_state::UpdateStatus::ReadyToRestart { version } => (
                 format!("{version} 已就绪，重启完成更新"),
                 cx.theme().primary,
+            ),
+            panban_state::UpdateStatus::Restarting { version } => (
+                format!("正在协调 {version} 更新…"),
+                cx.theme().muted_foreground,
             ),
             panban_state::UpdateStatus::Failed(error) => {
                 (error.clone(), cx.theme().warning_foreground)

@@ -97,3 +97,16 @@ impl UpdateClient {
             .map_err(|error| UpdateError::Network(error.to_string()))
     }
 }
+
+#[cfg(all(test, not(debug_assertions)))]
+mod tests {
+    #[test]
+    fn production_configuration_ignores_test_overrides() {
+        assert_eq!(
+            crate::UPDATE_PUBLIC_KEY_HEX,
+            "75f25df7a8bbbbec5114173694a612d6607e6450665428aa17a626409391e4e9"
+        );
+        let client = super::UpdateClient::new().unwrap();
+        assert_eq!(client.manifest_url, crate::manifest_url());
+    }
+}

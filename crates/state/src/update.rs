@@ -25,12 +25,18 @@ pub enum UpdateStatus {
     ReadyToRestart {
         version: String,
     },
+    Restarting {
+        version: String,
+    },
     Failed(String),
 }
 
 impl UpdateStatus {
     pub fn is_busy(&self) -> bool {
-        matches!(self, Self::Checking | Self::Downloading { .. })
+        matches!(
+            self,
+            Self::Checking | Self::Downloading { .. } | Self::Restarting { .. }
+        )
     }
 }
 
@@ -115,9 +121,11 @@ impl PanBanApp {
     /// Starts the platform installer or freshly installed build and exits only
     /// after that handoff succeeds.
     pub fn relaunch_after_update(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.update, UpdateStatus::ReadyToRestart { .. }) {
+        let UpdateStatus::ReadyToRestart { version } = self.update.clone() else {
             return;
-        }
+        };
+        self.update = UpdateStatus::Restarting { version };
+        cx.notify();
         if !panban_updater::installer::current().requires_daemon_stop() {
             match panban_updater::installer::current().relaunch() {
                 Ok(()) => cx.quit(),
@@ -132,14 +140,17 @@ impl PanBanApp {
             );
             return;
         };
-        let owns_subscription = self.quote_subscription_task.is_some();
+        let had_subscription = self.quote_subscription_task.take().is_some();
         cx.spawn(async move |this, cx| {
-            let stopped = match client.stop_for_update(owns_subscription).await {
+            let stopped = match client.stop_for_update().await {
                 Ok(()) => true,
                 Err(error) if error.code == panban_protocol::ErrorCode::Unavailable => false,
                 Err(error) => {
                     let _ = this.update(cx, |app, cx| {
                         app.update = UpdateStatus::Failed(error.message);
+                        if had_subscription {
+                            app.restart_quote_subscription(cx);
+                        }
                         cx.notify();
                     });
                     return;
@@ -150,9 +161,9 @@ impl PanBanApp {
                     Ok(()) => cx.quit(),
                     Err(error) => {
                         app.update_failed(error, cx);
-                        if stopped {
+                        if had_subscription {
                             cx.spawn(async move |this, cx| {
-                                if let Err(error) = client.start_daemon().await {
+                                if stopped && let Err(error) = client.start_daemon().await {
                                     let _ = this.update(cx, |app, cx| {
                                         app.source_error = Some(error.message);
                                         cx.notify();
@@ -193,6 +204,12 @@ mod tests {
         assert!(!UpdateStatus::UpToDate.is_busy());
         assert!(
             !UpdateStatus::ReadyToRestart {
+                version: "1.0.0".into()
+            }
+            .is_busy()
+        );
+        assert!(
+            UpdateStatus::Restarting {
                 version: "1.0.0".into()
             }
             .is_busy()

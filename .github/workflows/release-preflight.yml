@@ -55,14 +55,16 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/debug/panban-desktop.exe dist/PanBanDesktop.exe
           Copy-Item target/debug/panban.exe dist/panban.exe
+          $Current = [version](Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          $FixtureVersion = '{0}.{1}.{2}' -f $Current.Major, $Current.Minor, ($Current.Build + 1)
           choco install innosetup -y --no-progress
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=0.6.1" "packaging\windows\PanBan.iss"
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$FixtureVersion" "packaging\windows\PanBan.iss"
           if ($LASTEXITCODE -ne 0) { throw 'fixture installer build failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-update-fixture
-          path: dist/PanBan-0.6.1-setup.exe
+          path: dist/PanBan-*-setup.exe
           retention-days: 1
 
   windows-installer:

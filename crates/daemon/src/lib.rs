@@ -162,6 +162,14 @@ async fn handle_connection(
         return connection.send(&response).await;
     }
     let request_id = request.request_id.clone();
+    if *shutdown.borrow() && !matches!(request.operation, Operation::Ping | Operation::Status) {
+        return connection
+            .send(&Response::error(
+                request_id,
+                ProtocolError::new(ErrorCode::Closed, "daemon 正在停止"),
+            ))
+            .await;
+    }
     match request.operation {
         Operation::SubscribeQuotes {
             symbols,
@@ -209,9 +217,13 @@ async fn handle_connection(
             Ok(())
         }
         operation => {
-            let result = tokio::select! {
-                result = dispatch(operation, service.clone()) => result,
-                _ = shutdown.changed() => Err(ProtocolError::new(ErrorCode::Closed, "daemon 正在停止")),
+            let result = if matches!(&operation, Operation::Shutdown | Operation::ShutdownIfIdle) {
+                dispatch(operation, service.clone()).await
+            } else {
+                tokio::select! {
+                    result = dispatch(operation, service.clone()) => result,
+                    _ = shutdown.changed() => Err(ProtocolError::new(ErrorCode::Closed, "daemon 正在停止")),
+                }
             };
             let response = match result {
                 Ok(data) => Response::ok(request_id, data),
@@ -240,6 +252,10 @@ async fn dispatch(
         )),
         Operation::Shutdown => {
             service.stop();
+            Ok(ResponseData::Shutdown)
+        }
+        Operation::ShutdownIfIdle => {
+            service.stop_if_idle().await.map_err(ProtocolError::from)?;
             Ok(ResponseData::Shutdown)
         }
         Operation::Capabilities => Ok(ResponseData::Capabilities(

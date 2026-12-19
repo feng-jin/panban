@@ -32,6 +32,7 @@ pub enum Operation {
     Ping,
     Status,
     Shutdown,
+    ShutdownIfIdle,
     Capabilities,
     WatchlistList,
     WatchlistAdd {

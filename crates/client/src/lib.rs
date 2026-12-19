@@ -232,24 +232,36 @@ impl Client {
 
     pub async fn stop(&self) -> Result<(), ClientError> {
         match self.request_with_policy(Operation::Shutdown, false).await? {
-            ResponseData::Shutdown => {
-                std::fs::write(self.profile().stop_marker_path(), b"stopped\n")
-                    .map_err(ClientError::unavailable)?;
-                Ok(())
-            }
+            ResponseData::Shutdown => self.mark_stopped(),
             _ => Err(unexpected_response()),
         }
     }
 
-    pub async fn stop_for_update(&self, owns_subscription: bool) -> Result<(), ClientError> {
-        let status = self.status().await?;
-        if status.subscriptions > usize::from(owns_subscription) {
-            return Err(ClientError::new(
-                ErrorCode::Busy,
-                "其他 CLI/TUI 客户端仍在订阅行情；请先退出它们，再重启并更新",
-            ));
+    pub async fn stop_for_update(&self) -> Result<(), ClientError> {
+        let started = std::time::Instant::now();
+        loop {
+            if self.status().await?.subscriptions == 0 {
+                return match self
+                    .request_with_policy(Operation::ShutdownIfIdle, false)
+                    .await?
+                {
+                    ResponseData::Shutdown => self.mark_stopped(),
+                    _ => Err(unexpected_response()),
+                };
+            }
+            if started.elapsed() >= Duration::from_secs(2) {
+                return Err(ClientError::new(
+                    ErrorCode::Busy,
+                    "其他 CLI/TUI 客户端仍在订阅行情；请先退出它们，再重启并更新",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        self.stop().await
+    }
+
+    fn mark_stopped(&self) -> Result<(), ClientError> {
+        std::fs::write(self.profile().stop_marker_path(), b"stopped\n")
+            .map_err(ClientError::unavailable)
     }
 
     pub async fn start_daemon(&self) -> Result<(), ClientError> {
@@ -737,22 +749,12 @@ mod tests {
             }
         }
         let subscription = subscription.expect("daemon subscription");
-        let error = client.stop_for_update(false).await.unwrap_err();
+        let error = client.stop_for_update().await.unwrap_err();
         assert_eq!(error.code, ErrorCode::Busy);
         assert_eq!(client.status().await.unwrap().subscriptions, 1);
         assert!(!profile.stop_marker_path().exists());
         drop(subscription);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                if client.status().await.unwrap().subscriptions == 0 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        client.stop_for_update(false).await.unwrap();
+        client.stop_for_update().await.unwrap();
         daemon.await.unwrap().unwrap();
     }
 

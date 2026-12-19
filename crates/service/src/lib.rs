@@ -189,6 +189,18 @@ impl ServiceHandle {
         self.shutdown.send_replace(true);
     }
 
+    pub async fn stop_if_idle(&self) -> Result<(), ServiceError> {
+        let service = self.inner.lock().await;
+        if !service.session.subscriptions.is_empty() {
+            return Err(ServiceError::new(
+                ErrorCode::Busy,
+                "其他 CLI/TUI 客户端仍在订阅行情；请先退出它们，再重启并更新",
+            ));
+        }
+        self.shutdown.send_replace(true);
+        Ok(())
+    }
+
     pub fn shutdown_receiver(&self) -> watch::Receiver<bool> {
         self.shutdown.subscribe()
     }
@@ -298,6 +310,9 @@ impl ServiceHandle {
         interval_ms: u64,
     ) -> Result<QuoteSubscription, ServiceError> {
         let mut service = self.inner.lock().await;
+        if *self.shutdown.borrow() {
+            return Err(ServiceError::new(ErrorCode::Closed, "daemon 正在停止"));
+        }
         if source.is_some_and(|source| source != service.source) {
             return Err(ServiceError::new(
                 ErrorCode::Unsupported,

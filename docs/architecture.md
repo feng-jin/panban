@@ -64,9 +64,9 @@ dependency.
   FeedHealth. A one-shot query may reuse data satisfying its freshness policy.
 - Shutdown rejects new work and drains accepted work with a five-second bound.
   Client lifecycle does not own the daemon. Before an update replaces a running
-  Windows helper, Desktop refuses to stop a daemon serving other subscriptions;
-  after an orderly stop, a failed installer handoff restores the daemon and the
-  Desktop subscription.
+  Windows helper, Desktop drops its own subscription and the daemon atomically
+  refuses to stop while another subscription remains. A refusal or failed
+  installer handoff restores the Desktop subscription.
 
 ## Data ownership
 
