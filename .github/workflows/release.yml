@@ -256,42 +256,13 @@ jobs:
             dist/PanBan-*-setup.exe
             dist/panban-cli-windows-x64.zip
 
-  terminal-linux:
-    needs: verify
-    if: ${{ !cancelled() && needs.verify.result != 'failure' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ env.SOURCE_REF }}
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
-        with:
-          toolchain: "1.100.0"
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
-      - run: cargo build --release --locked -p panban-terminal --bin panban
-      - run: ./scripts/package-terminal.sh linux-x64
-      - name: Smoke-test the terminal and daemon
-        run: |
-          set -euo pipefail
-          ./target/release/panban --version | grep -F "${RELEASE_TAG#v}"
-          profile="$RUNNER_TEMP/panban-terminal-smoke"
-          PANBAN_MOCK=1 ./target/release/panban --profile "$profile" quote 600519 --json | tee quote.json
-          python3 -c 'import json; data=json.load(open("quote.json")); assert data["mock"] is True and len(data["quotes"]) == 1'
-          ./target/release/panban --profile "$profile" daemon stop
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: terminal-linux
-          path: dist/panban-cli-linux-x64.tar.gz
-
   publish:
-    needs: [macos-arm64, macos-x64, windows-x64, terminal-linux]
+    needs: [macos-arm64, macos-x64, windows-x64]
     if: ${{ !cancelled()
       && needs.macos-arm64.result == 'success'
       && needs.macos-x64.result == 'success'
-      && needs.windows-x64.result == 'success'
-      && needs.terminal-linux.result == 'success' }}
-    runs-on: ubuntu-latest
+      && needs.windows-x64.result == 'success' }}
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       # Full history: git-cliff needs the previous tag to scope the notes.
@@ -335,7 +306,7 @@ jobs:
           PUBLIC_KEY="$(cat packaging/release-public.key)"
           for script in install.sh install.ps1; do
             cp "packaging/$script" "release-assets/$script"
-            sed -i "s|__PANBAN_VERSION__|$VERSION|g; s|__PANBAN_RELEASE_PUBLIC_KEY_SSH__|$PUBLIC_KEY|g" "release-assets/$script"
+            perl -pi -e "s|__PANBAN_VERSION__|$VERSION|g; s|__PANBAN_RELEASE_PUBLIC_KEY_SSH__|$PUBLIC_KEY|g" "release-assets/$script"
           done
           chmod +x release-assets/install.sh
           bash -n release-assets/install.sh
@@ -359,7 +330,7 @@ jobs:
           python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" release-assets feng-jin/panban release-assets
           printf '%s\n' "$UPDATE_KEY" | base64 -d > update-key.pem
           openssl pkeyutl -sign -inkey update-key.pem -rawin -in release-assets/updates.json -out /tmp/manifest.sig
-          base64 -w0 /tmp/manifest.sig > release-assets/updates.json.sig
+          openssl base64 -A -in /tmp/manifest.sig -out release-assets/updates.json.sig
           echo "manifest signed"
           trap - EXIT
 
@@ -372,7 +343,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum *.zip *.tar.gz *.exe updates.json updates.json.sig install.sh install.ps1 > SHA256SUMS
+          shasum -a 256 *.zip *.tar.gz *.exe updates.json updates.json.sig install.sh install.ps1 > SHA256SUMS
           ssh-keygen -q -Y sign -f ../release-key -n file SHA256SUMS
           mv SHA256SUMS.sig SHA256SUMS.sshsig
           rm -f ../update-key.pem ../release-key

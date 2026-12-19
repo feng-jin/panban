@@ -30,7 +30,7 @@ macOS 解压后把 `PanBan.app` 拖进「应用程序」。Windows 双击安装�
 
 ### CLI 与 TUI
 
-macOS / Linux 直接安装预编译终端程序，无需 Rust：
+macOS 直接安装预编译终端程序，无需 Rust：
 
 ```bash
 curl -fsSL https://github.com/feng-jin/panban/releases/latest/download/install.sh | sh

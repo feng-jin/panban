@@ -13,7 +13,7 @@ OS="$(uname -s)"
 ARCH="$(uname -m)"
 case "$OS" in
   Darwin) OS=macos ;;
-  Linux) OS=linux ;;
+  Linux) echo "Linux packages are not included in this release; use macOS or Windows" >&2; exit 2 ;;
   *) echo "unsupported OS: $OS; use install.ps1 on Windows" >&2; exit 2 ;;
 esac
 case "$ARCH" in

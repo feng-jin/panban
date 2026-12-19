@@ -54,12 +54,12 @@ Pushing the tag starts `.github/workflows/release.yml`.
    red commit or one that never triggered CI. The build jobs declare
    `needs: verify`, so no artifact is produced before that.
 1. Builds Desktop for macOS arm64 (cross-built on an Intel runner), macOS x64
-   and Windows, plus terminal packages for macOS arm64/x64, Linux x64 and Windows
-   x64. The Desktop bundles include the `panban` daemon helper.
+   and Windows, plus terminal packages for macOS arm64/x64 and Windows x64. The
+   Desktop bundles include the `panban` daemon helper.
 2. Opens each artifact and checks it: the `.app` contains both executables, its
    architecture matches, `LSMinimumSystemVersion` is still 13.0 and its signature
-   verifies; the installer carries the version resource; Linux executes a real
-   CLI/daemon query. A build that exits 0 can still produce the wrong thing.
+   verifies; the installer carries the version resource. A build that exits 0 can
+   still produce the wrong thing.
 3. Generates the release body from the commits between the previous tag and this
    one; if `git-cliff` cannot be installed it falls back to a commit list rather
    than publishing an empty body.
