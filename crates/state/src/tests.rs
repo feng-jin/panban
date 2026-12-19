@@ -167,6 +167,26 @@ fn frame_rounds_gpui_bounds_to_logical_points() {
     );
 }
 #[test]
+fn main_window_records_the_latest_restore_checkpoint() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, Some(memory_store()));
+    app.update(&mut cx, |app, cx| {
+        app.record_frame(
+            Bounds::new(point(px(40.0), px(60.0)), size(px(150.0), px(84.0))),
+            cx,
+        );
+    });
+    assert_eq!(
+        app.update(&mut cx, |app, _| app.stored_main_window),
+        Some(panban_storage::StoredWindow {
+            x: 40,
+            y: 60,
+            width: 150,
+            height: 84,
+        })
+    );
+}
+#[test]
 fn the_detail_window_remembers_where_it_was_left() {
     let mut cx = TestAppContext::single();
     let app = headless(&mut cx, Some(memory_store()));

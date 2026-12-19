@@ -39,7 +39,7 @@ pub(crate) struct Shell {
     search: Option<AnyWindowHandle>,
     /// Last observed frame, in logical points.
     frame: Option<Frame>,
-    /// The frame already written to SQLite.
+    /// The frame already written to Desktop storage.
     saved_frame: Option<Frame>,
     /// The same bookkeeping for the detail window, which the user also drags.
     detail_frame: Option<Frame>,
@@ -148,7 +148,7 @@ impl Shell {
     }
 
     /// The frame that still has to be written. The checkpoint advances only
-    /// after SQLite confirms the write.
+    /// after Desktop storage confirms the write.
     pub fn unsaved_frame(&self) -> Option<Frame> {
         self.frame.filter(|frame| self.saved_frame != Some(*frame))
     }
@@ -302,6 +302,13 @@ impl PanBanApp {
 
     /// Records the latest GPUI window bounds and schedules a coalesced write.
     pub fn record_frame(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let frame = Frame::from_bounds(bounds);
+        self.stored_main_window = Some(StoredWindow {
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+        });
         self.shell.remember(bounds);
         self.schedule_window_save(cx);
     }
