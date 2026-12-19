@@ -48,7 +48,7 @@ jobs:
         shell: pwsh
         run: |
           if ($env:PANBAN_UPDATE_PUBLIC_KEY_HEX -notmatch '^[0-9a-f]{64}$') { throw 'expected a raw Ed25519 public key' }
-          cargo build --locked --profile ci --bin panban-desktop
+          cargo rustc --locked --profile ci --bin panban-desktop -- -C link-args=/SUBSYSTEM:WINDOWS
           if ($LASTEXITCODE -ne 0) { throw 'Desktop fixture build failed' }
           cargo build --locked --profile ci -p panban-terminal --bin panban
           if ($LASTEXITCODE -ne 0) { throw 'helper fixture build failed' }
