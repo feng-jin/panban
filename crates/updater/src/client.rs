@@ -31,10 +31,19 @@ impl UpdateClient {
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .map_err(|error| UpdateError::Network(error.to_string()))?;
-        Ok(Self {
-            http,
-            manifest_url: manifest_url(),
-        })
+        #[cfg(debug_assertions)]
+        let manifest_url = match std::env::var("PANBAN_UPDATE_MANIFEST_URL") {
+            Ok(url) => url,
+            Err(std::env::VarError::NotPresent) => manifest_url(),
+            Err(error) => {
+                return Err(UpdateError::Network(format!(
+                    "PANBAN_UPDATE_MANIFEST_URL 无法读取：{error}"
+                )));
+            }
+        };
+        #[cfg(not(debug_assertions))]
+        let manifest_url = manifest_url();
+        Ok(Self { http, manifest_url })
     }
 
     pub fn check(&self, current_version: &str) -> Result<CheckOutcome, UpdateError> {

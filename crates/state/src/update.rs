@@ -118,38 +118,61 @@ impl PanBanApp {
         if !matches!(self.update, UpdateStatus::ReadyToRestart { .. }) {
             return;
         }
-        let installer = panban_updater::installer::current();
-        let stop_daemon = installer.requires_daemon_stop();
-        match installer.relaunch() {
-            Ok(()) if stop_daemon => {
-                if let Some(client) = self.client.clone() {
-                    cx.spawn(async move |this, cx| {
-                        let result = client.stop().await;
-                        let _ = this.update(cx, |app, cx| match result {
-                            Ok(()) => cx.quit(),
-                            Err(error) if error.code == panban_protocol::ErrorCode::Unavailable => {
-                                cx.quit()
-                            }
-                            Err(error) => {
-                                app.update = UpdateStatus::Failed(format!(
-                                    "更新前停止 daemon 失败：{}",
-                                    error.message
-                                ));
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .detach();
-                } else {
-                    cx.quit();
-                }
+        if !panban_updater::installer::current().requires_daemon_stop() {
+            match panban_updater::installer::current().relaunch() {
+                Ok(()) => cx.quit(),
+                Err(error) => self.update_failed(error, cx),
             }
-            Ok(()) => cx.quit(),
-            Err(error) => {
-                self.update = UpdateStatus::Failed(error.to_string());
-                cx.notify();
-            }
+            return;
         }
+        let Some(client) = self.client.clone() else {
+            self.update_failed(
+                panban_updater::UpdateError::Install("更新客户端不可用".into()),
+                cx,
+            );
+            return;
+        };
+        let owns_subscription = self.quote_subscription_task.is_some();
+        cx.spawn(async move |this, cx| {
+            let stopped = match client.stop_for_update(owns_subscription).await {
+                Ok(()) => true,
+                Err(error) if error.code == panban_protocol::ErrorCode::Unavailable => false,
+                Err(error) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.update = UpdateStatus::Failed(error.message);
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let _ = this.update(cx, |app, cx| {
+                match panban_updater::installer::current().relaunch() {
+                    Ok(()) => cx.quit(),
+                    Err(error) => {
+                        app.update_failed(error, cx);
+                        if stopped {
+                            cx.spawn(async move |this, cx| {
+                                if let Err(error) = client.start_daemon().await {
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.source_error = Some(error.message);
+                                        cx.notify();
+                                    });
+                                }
+                                let _ =
+                                    this.update(cx, |app, cx| app.restart_quote_subscription(cx));
+                            })
+                            .detach();
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn update_failed(&mut self, error: panban_updater::UpdateError, cx: &mut Context<Self>) {
+        self.update = UpdateStatus::Failed(error.to_string());
+        cx.notify();
     }
 }
 

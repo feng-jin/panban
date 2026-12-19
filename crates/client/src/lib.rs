@@ -241,6 +241,17 @@ impl Client {
         }
     }
 
+    pub async fn stop_for_update(&self, owns_subscription: bool) -> Result<(), ClientError> {
+        let status = self.status().await?;
+        if status.subscriptions > usize::from(owns_subscription) {
+            return Err(ClientError::new(
+                ErrorCode::Busy,
+                "其他 CLI/TUI 客户端仍在订阅行情；请先退出它们，再重启并更新",
+            ));
+        }
+        self.stop().await
+    }
+
     pub async fn start_daemon(&self) -> Result<(), ClientError> {
         match std::fs::remove_file(self.profile().stop_marker_path()) {
             Ok(()) => {}
@@ -699,6 +710,49 @@ mod tests {
         .await
         .unwrap();
         client.stop().await.unwrap();
+        daemon.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_update_does_not_stop_another_clients_subscription() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let daemon = tokio::spawn(panban_daemon::run(profile.clone(), mock_factory()));
+        let client = Client::new(profile.clone()).without_autostart();
+        let mut subscription = None;
+        for _ in 0..50 {
+            match client
+                .subscribe_quotes(
+                    vec![Symbol::new("600519", panban_watchlist::Market::Shanghai)],
+                    None,
+                    1_000,
+                )
+                .await
+            {
+                Ok(value) => {
+                    subscription = Some(value);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+        let subscription = subscription.expect("daemon subscription");
+        let error = client.stop_for_update(false).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Busy);
+        assert_eq!(client.status().await.unwrap().subscriptions, 1);
+        assert!(!profile.stop_marker_path().exists());
+        drop(subscription);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if client.status().await.unwrap().subscriptions == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        client.stop_for_update(false).await.unwrap();
         daemon.await.unwrap().unwrap();
     }
 

@@ -2,6 +2,11 @@ name: release-preflight
 
 on:
   workflow_dispatch:
+    inputs:
+      update_test_public_key:
+        description: Disposable Ed25519 public key (64 hex characters) for a debug update fixture
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -26,6 +31,39 @@ jobs:
           printf 'release@panban %s\n' "$(cat packaging/release-public.key)" > allowed_signers
           ssh-keygen -Y verify -f allowed_signers -I release@panban \
             -n file -s known-message.sshsig < known-message
+
+  windows-update-fixture:
+    if: ${{ inputs.update_test_public_key != '' }}
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build a debug-only update fixture
+        env:
+          PANBAN_UPDATE_PUBLIC_KEY_HEX: ${{ inputs.update_test_public_key }}
+        shell: pwsh
+        run: |
+          if ($env:PANBAN_UPDATE_PUBLIC_KEY_HEX -notmatch '^[0-9a-f]{64}$') { throw 'expected a raw Ed25519 public key' }
+          cargo build --locked --bin panban-desktop
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop fixture build failed' }
+          cargo build --locked -p panban-terminal --bin panban
+          if ($LASTEXITCODE -ne 0) { throw 'helper fixture build failed' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/debug/panban-desktop.exe dist/PanBanDesktop.exe
+          Copy-Item target/debug/panban.exe dist/panban.exe
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=0.6.1" "packaging\windows\PanBan.iss"
+          if ($LASTEXITCODE -ne 0) { throw 'fixture installer build failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-update-fixture
+          path: dist/PanBan-0.6.1-setup.exe
+          retention-days: 1
 
   windows-installer:
     runs-on: windows-2022

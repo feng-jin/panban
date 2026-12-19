@@ -63,8 +63,10 @@ dependency.
   and uses the shortest allowed interval. All clients see the same QuoteBook and
   FeedHealth. A one-shot query may reuse data satisfying its freshness policy.
 - Shutdown rejects new work and drains accepted work with a five-second bound.
-  Client lifecycle does not own the daemon. Desktop only coordinates a daemon
-  stop when an update must replace a running helper file.
+  Client lifecycle does not own the daemon. Before an update replaces a running
+  Windows helper, Desktop refuses to stop a daemon serving other subscriptions;
+  after an orderly stop, a failed installer handoff restores the daemon and the
+  Desktop subscription.
 
 ## Data ownership
 

@@ -14,8 +14,17 @@ pub const REPO_SLUG: &str = "feng-jin/panban";
 
 /// Ed25519 public key used to sign `updates.json.sig`. The matching private key
 /// stays offline; a hijacked release cannot be installed without it.
+#[cfg(not(debug_assertions))]
 pub const UPDATE_PUBLIC_KEY_HEX: &str =
     "75f25df7a8bbbbec5114173694a612d6607e6450665428aa17a626409391e4e9";
+
+/// Local end-to-end packages can use a disposable key. Release builds always
+/// compile in the production key and ignore this setting.
+#[cfg(debug_assertions)]
+pub const UPDATE_PUBLIC_KEY_HEX: &str = match option_env!("PANBAN_UPDATE_PUBLIC_KEY_HEX") {
+    Some(key) => key,
+    None => "75f25df7a8bbbbec5114173694a612d6607e6450665428aa17a626409391e4e9",
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
