@@ -156,6 +156,12 @@ impl KlineData {
         self
     }
 
+    pub fn keep_latest(mut self, limit: usize) -> Self {
+        let excess = self.bars.len().saturating_sub(limit.max(1));
+        self.bars.drain(..excess);
+        self
+    }
+
     pub fn last(&self) -> Option<&Bar> {
         self.bars.last()
     }

@@ -52,7 +52,7 @@ async fn fetch(
         ("fltt", "2".to_string()),
     ];
     let body = client.get_json(&url, &params).await?;
-    parse_klines(&body, symbol, adjustment)
+    Ok(parse_klines(&body, symbol, adjustment)?.keep_latest(limit.clamp(1, 1000)))
 }
 
 pub fn parse_klines(
@@ -148,6 +148,17 @@ mod tests {
         assert!((first.low - 1465.20).abs() < 1e-9);
         // Bars are stamped at the market close.
         assert_eq!(first.timestamp, 1_796_022_000_000);
+    }
+
+    #[test]
+    fn history_limit_keeps_the_most_recent_bars() {
+        let body: Value = serde_json::from_str(KLINES).unwrap();
+        let data = parse_klines(&body, &symbol(), Adjustment::Forward)
+            .unwrap()
+            .keep_latest(2);
+        assert_eq!(data.bars.len(), 2);
+        assert!((data.bars[0].close - 1481.06).abs() < 1e-9);
+        assert!((data.bars[1].close - 1481.78).abs() < 1e-9);
     }
 
     #[test]

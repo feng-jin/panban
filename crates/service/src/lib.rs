@@ -413,10 +413,10 @@ impl ServiceHandle {
                         .store
                         .save_kline(source, &data, adjustment, clock::now_ms())?;
                 }
-                Ok(data)
+                Ok(data.keep_latest(limit))
             }
             Err(error) => match cached {
-                Some(data) => Ok(data),
+                Some(data) => Ok(data.keep_latest(limit)),
                 None => Err(ServiceError::provider(error)),
             },
         }
