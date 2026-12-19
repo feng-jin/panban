@@ -86,7 +86,7 @@ impl MainWindow {
             // into view; otherwise adding to a long list looks like nothing
             // happened.
             let count = app.read(cx).watchlist.len();
-            if count > this.row_count {
+            if this.row_count > 0 && count > this.row_count {
                 this.scroll.scroll_to_item(count - 1);
             }
             this.row_count = count;

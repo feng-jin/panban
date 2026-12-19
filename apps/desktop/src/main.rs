@@ -73,6 +73,7 @@ fn main() {
             cx.on_action(|_: &QuitApplication, cx| cx.quit());
             cx.bind_keys([
                 gpui_kit::KeyBinding::new("cmd-,", OpenSettings, None),
+                gpui_kit::KeyBinding::new("ctrl-,", OpenSettings, None),
                 gpui_kit::KeyBinding::new("cmd-q", QuitApplication, None),
             ]);
             cx.set_menus([gpui_kit::Menu::new("盘伴").items([

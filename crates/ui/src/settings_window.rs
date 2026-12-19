@@ -531,50 +531,34 @@ impl Render for SettingsWindow {
                     .child(Self::section(cx, "命令行"))
                     .child(
                         div()
+                            .w_full()
+                            .min_w(px(0.0))
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .py_2p5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .child(theme::text("panban").text_base())
-                                            .child(
-                                                theme::caption(
-                                                    cx.theme().muted_foreground,
-                                                    cli_description,
-                                                )
-                                                .text_xs(),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new("settings-cli")
-                                            .label(cli_action)
-                                            .small()
-                                            .disabled(!cli_available)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.app.update(cx, |app, cx| {
-                                                    if app.cli_registration.as_ref().is_some_and(
-                                                        |registration| {
-                                                            registration.state
-                                                                == CliRegistrationState::Current
-                                                        },
-                                                    ) {
-                                                        app.remove_cli(cx);
-                                                    } else {
-                                                        app.install_cli(cx);
-                                                    }
-                                                });
-                                            })),
-                                    ),
-                            )
+                            .child(theme::setting_row(
+                                cx,
+                                "panban",
+                                cli_description,
+                                Button::new("settings-cli")
+                                    .label(cli_action)
+                                    .small()
+                                    .disabled(!cli_available)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.app.update(cx, |app, cx| {
+                                            if app.cli_registration.as_ref().is_some_and(
+                                                |registration| {
+                                                    registration.state
+                                                        == CliRegistrationState::Current
+                                                },
+                                            ) {
+                                                app.remove_cli(cx);
+                                            } else {
+                                                app.install_cli(cx);
+                                            }
+                                        });
+                                    })),
+                            ))
                             .when_some(cli_message, |this, message| {
                                 this.child(
                                     theme::caption(cx.theme().muted_foreground, message).text_xs(),

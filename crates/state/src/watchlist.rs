@@ -21,6 +21,11 @@ impl PanBanApp {
         snapshot: WatchlistSnapshot,
         cx: &mut Context<Self>,
     ) {
+        debug!(
+            revision = snapshot.revision,
+            items = snapshot.items.len(),
+            "received watchlist snapshot"
+        );
         self.watchlist = Watchlist::new(snapshot.items);
         self.watchlist_revision = snapshot.revision;
         self.ensure_selection(cx);

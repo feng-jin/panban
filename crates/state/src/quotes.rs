@@ -123,6 +123,7 @@ impl PanBanApp {
                     Ok::<_, panban_client::ClientError>((watchlist, settings, health))
                 }
                 .await;
+                debug!(ready = ready.is_ok(), "daemon startup query completed");
                 let symbols = match ready {
                     Ok((watchlist, settings, health)) => this
                         .update(cx, |app, cx| {

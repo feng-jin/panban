@@ -256,7 +256,7 @@ pub fn close_button(id: &'static str) -> Button {
 pub fn setting_row(
     cx: &App,
     title: &'static str,
-    subtitle: &'static str,
+    subtitle: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> impl IntoElement {
     div()
@@ -270,6 +270,8 @@ pub fn setting_row(
         .child(
             div()
                 .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .gap_0p5()
