@@ -311,6 +311,12 @@ jobs:
           chmod +x release-assets/install.sh
           bash -n release-assets/install.sh
 
+      - name: Select OpenSSL 3
+        run: |
+          brew install openssl@3
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          openssl version
+
       - name: Manifest and signature
         env:
           UPDATE_KEY: ${{ secrets.PANBAN_UPDATE_KEY }}
