@@ -177,8 +177,8 @@ impl Client {
         };
         #[cfg(windows)]
         {
-            return panban_platform::process::spawn_daemon(&executable, self.profile().root())
-                .map_err(ClientError::unavailable);
+            panban_platform::process::spawn_daemon(&executable, self.profile().root())
+                .map_err(ClientError::unavailable)
         }
         #[cfg(unix)]
         {

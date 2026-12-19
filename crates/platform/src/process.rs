@@ -68,18 +68,18 @@ fn quoted(value: &OsStr) -> Vec<u16> {
         match unit {
             92 => backslashes += 1,
             34 => {
-                output.extend(std::iter::repeat(92).take(backslashes * 2 + 1));
+                output.extend(std::iter::repeat_n(92, backslashes * 2 + 1));
                 output.push(34);
                 backslashes = 0;
             }
             _ => {
-                output.extend(std::iter::repeat(92).take(backslashes));
+                output.extend(std::iter::repeat_n(92, backslashes));
                 backslashes = 0;
                 output.push(unit);
             }
         }
     }
-    output.extend(std::iter::repeat(92).take(backslashes * 2));
+    output.extend(std::iter::repeat_n(92, backslashes * 2));
     output.push(b'"' as u16);
     output
 }
