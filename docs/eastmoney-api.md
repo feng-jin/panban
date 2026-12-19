@@ -2,11 +2,11 @@
 
 > 读者：要改 `crates/eastmoney` 解析的人。
 > 什么时候看它：字段含义不明、解析失败、接口返回变了。
-> 最后核实：2026-12-02（下面全部来自当天的实测）。
+> 最后核实：2026-12-19（分时与日 K 的当前结果见 §4、§5）。
 
-All statements below come from real `curl` calls made from macOS on **2026-12-02**
-(Asia/Shanghai). Anything not actually observed is marked **NOT VERIFIED** — it is not
-guessed. Response bodies are trimmed to the relevant fields.
+Unless a later date is shown, statements below come from real `curl` calls made from
+macOS on **2026-12-02** (Asia/Shanghai). Anything not actually observed is marked
+**NOT VERIFIED** — it is not guessed. Response bodies are trimmed to the relevant fields.
 
 Client: `curl 8.7.1 (x86_64-apple-darwin26.0)`, plain HTTP/1.1, no `ut` unless stated.
 
@@ -15,9 +15,9 @@ Client: `curl 8.7.1 (x86_64-apple-darwin26.0)`, plain HTTP/1.1, no `ut` unless s
 | # | Capability | Endpoint | Status |
 |---|------------|----------|--------|
 | 1 | Realtime single quote | `push2.eastmoney.com/api/qt/stock/get` | **VERIFIED** (600519, 3 variants) |
-| 2 | Batch quote | `push2.eastmoney.com/api/qt/ulist.np/get` | **BLOCKED — no successful call** |
-| 3 | Intraday 分时 | `push2.eastmoney.com/api/qt/stock/trends2/get` | **BLOCKED — no successful call** |
-| 4 | Daily K-line | `push2his.eastmoney.com/api/qt/stock/kline/get` | **BLOCKED — no successful call** |
+| 2 | Batch quote | `push2.eastmoney.com/api/qt/ulist.np/get` | **BLOCKED on 2026-12-02**; client-side fallback verified on 2026-12-19 |
+| 3 | Intraday 分时 | `push2.eastmoney.com/api/qt/stock/trends2/get` | **VERIFIED** (600519, 2026-12-19) |
+| 4 | Daily K-line | `push2his.eastmoney.com/api/qt/stock/kline/get` | **VERIFIED** (600519, `fqt=0/1/2`, 2026-12-19) |
 | 5 | Stock search | `searchapi.eastmoney.com/api/suggest/get` | **VERIFIED** (10 queries) |
 
 Between 14:56 and 15:01 local the `push2*` API paths answered normally; from ~15:02 onward
@@ -34,10 +34,10 @@ and 15:40:53. It is path-scoped, not network-scoped: in the same minute
 `https://push2.eastmoney.com/` returned **404** (server answering) and
 `https://searchapi.eastmoney.com/...` returned **200**.
 
-Consequently **capabilities 2 (batch `ulist.np`/`clist`), 3 (`trends2`) and 4 (`kline`) remain
-UNVERIFIED** — no successful response was ever obtained, so their parameter sets, response
-shapes, column orders, point counts and per-field scaling are deliberately left undocumented
-rather than guessed.
+During that 2026-12-02 session, capabilities 2 (batch `ulist.np`/`clist`), 3 (`trends2`)
+and 4 (`kline`) were unverified. Sections 4 and 5 record the successful 2026-12-19
+rechecks. The raw batch endpoint remains unverified because the client can fall back to
+per-symbol requests.
 
 Data collection was stopped at **15:43** at the lead's request, to avoid prolonging the block.
 No requests were issued after that point.
@@ -169,26 +169,23 @@ ever obtained, so the parameter set, the maximum secids per request, and per-fie
 for this endpoint **cannot be stated from evidence and are deliberately omitted here.**
 There is no confirmation that 1/10/30/50/100 secids work.
 
-## 4. Intraday 分时 — **NOT VERIFIED (blocked)**
+## 4. Intraday 分时 — **VERIFIED**
 
-Attempted `https://push2.eastmoney.com/api/qt/stock/trends2/get` with
-`secid`, `fields1=f1`, `fields2=f51,f53`, `ndays=1`, `iscr=0`.
-**HTTP 000 / empty reply on every attempt.** Therefore the `data.preClose` /
-`data.trends` shape, the comma column order, points per day, timestamp format and
-volume/amount units for this endpoint are **not documented here** — they were never seen.
+On **2026-12-19**, the daemon's `trends2/get` request for 600519 returned a non-empty
+minute series on macOS. The response passed the existing `IntradayData` timestamp and
+sanitisation checks. The earlier 2026-12-02 probes used the same parameters (`secid`,
+`fields1=f1`, `fields2=f51,f53`, `ndays=1`, `iscr=0`) but returned HTTP 000.
 
-## 5. Daily K-line — **NOT VERIFIED (blocked)**
+## 5. Daily K-line — **VERIFIED**
 
-Attempted (both hosts, several times):
+On **2026-12-19**, `push2his.eastmoney.com/api/qt/stock/kline/get` returned non-empty
+600519 daily series for `fqt=0`, `fqt=1` and `fqt=2`. The client validated the requested
+adjustment and returned the requested 20 most recent bars.
 
-```
-https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.600519&fields1=f1,f2,f3,f4,f5,f6
-  &fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&fqt=0&beg=0&end=20500101&lmt=3
-https://push2delay.eastmoney.com/api/qt/stock/get?secid=1.600519&fields=f43,f58
-```
-
-**All HTTP 000 / empty reply.** Consequently `klines` column order, the `fqt=0/1/2`
-difference, and `lmt` behaviour are **unverified and not asserted**.
+A raw response to `beg=0&end=20500101&lmt=20` contained 2441 bars. `lmt` therefore cannot
+be relied on as the client-visible limit with that date range. `KlineData::keep_latest`
+now enforces the limit after both provider responses and cache fallback. The historical
+2026-12-02 attempts returned HTTP 000 and did not establish this behavior.
 
 ## 6. Stock search — VERIFIED
 
