@@ -23,7 +23,8 @@ cp packaging/man/panban.1 "$STAGE/panban-cli-$LABEL/panban.1"
 mkdir -p dist
 if [[ "$LABEL" == windows-* ]]; then
     rm -f "dist/panban-cli-$LABEL.zip"
-    tar -a -C "$STAGE" -cf "dist/panban-cli-$LABEL.zip" "panban-cli-$LABEL"
+    powershell.exe -NoLogo -NoProfile -NonInteractive -Command \
+        "Compress-Archive -LiteralPath '$STAGE/panban-cli-$LABEL' -DestinationPath 'dist/panban-cli-$LABEL.zip'"
 else
     tar -C "$STAGE" -czf "dist/panban-cli-$LABEL.tar.gz" "panban-cli-$LABEL"
 fi
