@@ -373,6 +373,44 @@ impl Store {
         Ok(state)
     }
 
+    pub fn restore_watchlist(
+        &mut self,
+        item: &WatchItem,
+        position: usize,
+    ) -> Result<WatchlistState, StorageError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM watchlist WHERE code = ? AND market = ?)",
+            params![item.symbol.code, market_key(item.symbol.market)],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            let count: i64 =
+                tx.query_row("SELECT COUNT(*) FROM watchlist", [], |row| row.get(0))?;
+            let position = position.min(count.max(0) as usize);
+            tx.execute(
+                "UPDATE watchlist SET position = position + 1 WHERE position >= ?",
+                params![position as i64],
+            )?;
+            tx.execute(
+                "INSERT INTO watchlist(code, market, name, position, added_at) VALUES (?, ?, ?, ?, ?)",
+                params![
+                    item.symbol.code,
+                    market_key(item.symbol.market),
+                    item.name,
+                    position as i64,
+                    item.added_at
+                ],
+            )?;
+            bump_domain_revision(&tx, "watchlist")?;
+        }
+        let state = watchlist_state(&tx)?;
+        tx.commit()?;
+        Ok(state)
+    }
+
     pub fn reorder_watchlist(
         &mut self,
         symbols: &[Symbol],
@@ -1272,6 +1310,27 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn restore_preserves_order_and_is_idempotent() {
+        let mut store = store();
+        let a = WatchItem::new(Symbol::new("600519", Market::Shanghai), "A", 1);
+        let b = WatchItem::new(Symbol::new("300750", Market::Shenzhen), "B", 2);
+        let c = WatchItem::new(Symbol::new("000001", Market::Shenzhen), "C", 3);
+        store.add_watchlist(&a).unwrap();
+        store.add_watchlist(&c).unwrap();
+        let restored = store.restore_watchlist(&b, 1).unwrap();
+        assert_eq!(
+            restored
+                .items
+                .iter()
+                .map(|item| item.symbol.code.as_str())
+                .collect::<Vec<_>>(),
+            vec!["600519", "300750", "000001"]
+        );
+        let repeated = store.restore_watchlist(&b, 0).unwrap();
+        assert_eq!(repeated, restored);
     }
 
     #[test]

@@ -41,6 +41,52 @@ impl MainWindow {
             .position(|item| &item.symbol == symbol)
     }
 
+    fn handle_row_key(
+        &mut self,
+        symbol: &Symbol,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        let direction: isize = match key {
+            "up" => -1,
+            "down" => 1,
+            _ => 0,
+        };
+        if direction != 0 {
+            if event.keystroke.modifiers.alt {
+                let old_order = self.app.read(cx).symbols();
+                let changed = self
+                    .app
+                    .update(cx, |app, cx| app.nudge_symbol(symbol, direction, cx));
+                if changed {
+                    self.animate_reorder(&old_order, cx);
+                }
+            } else {
+                let Some(index) = self.row_index(symbol, cx) else {
+                    return true;
+                };
+                let symbols = self.app.read(cx).symbols();
+                let target = index
+                    .saturating_add_signed(direction)
+                    .min(symbols.len() - 1);
+                self.scroll.scroll_to_item(target);
+                if let Some((focus, _)) = self.row_focus.get(&symbols[target]) {
+                    window.focus(focus, cx);
+                }
+            }
+            return true;
+        }
+        if matches!(key, "enter" | "space") {
+            self.app
+                .update(cx, |app, cx| app.open_detail(symbol.clone(), cx));
+            crate::detail_window::show(self.app.clone(), cx);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn rows(app: &PanBanApp) -> Vec<Row> {
         app.watchlist
             .items()
@@ -87,6 +133,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = self.app.read(cx).detail.symbol.as_ref() == Some(&row.symbol);
+        let row_count = self.app.read(cx).watchlist.len();
         let style = self.app.read(cx).settings.display_style;
         let symbol = row.symbol.clone();
         // A stable id follows the stock across reorders, so hover/click state
@@ -95,7 +142,8 @@ impl MainWindow {
         let click_symbol = symbol.clone();
         let menu_symbol = symbol.clone();
         let menu_app = self.app.clone();
-        let menu_width = layout.menu_width * 0.72;
+        let menu_width = layout.menu_width;
+        let board = (!layout.compact).then_some(row.board.clone());
         let drag = WatchDrag {
             symbol: row.symbol.clone(),
             name: row.name.clone(),
@@ -105,6 +153,8 @@ impl MainWindow {
         };
         let row_text = rows::RowText::from_layout(&layout);
         let view = cx.entity();
+        let key_view = view.clone();
+        let key_symbol = symbol.clone();
         let focus = self
             .row_focus
             .entry(symbol.clone())
@@ -134,6 +184,14 @@ impl MainWindow {
             .role(Role::Button)
             .aria_label(label)
             .track_focus(&focus)
+            .on_key_down(move |event, window, cx| {
+                let handled = key_view.update(cx, |this, cx| {
+                    this.handle_row_key(&key_symbol, event, window, cx)
+                });
+                if handled {
+                    cx.stop_propagation();
+                }
+            })
             // The list clips its rows, so the ring only shows in the 1px gap
             // between them. Tinting the row keeps the keyboard cursor legible
             // in a 150px window; a pointer click never draws either.
@@ -197,13 +255,7 @@ impl MainWindow {
             .on_drop(cx.listener(move |this, dragged: &WatchDrag, _, cx| {
                 this.finish_drag(dragged, index, cx);
             }))
-            .child(rows::identity(
-                cx,
-                row.name,
-                row.code,
-                Some(row.board),
-                row_text,
-            ))
+            .child(rows::identity(cx, row.name, row.code, board, row_text))
             .child(rows::values(
                 cx,
                 row.price,
@@ -213,15 +265,56 @@ impl MainWindow {
                 row_text,
             ))
             .context_menu(move |menu, _, _| {
-                let app = menu_app.clone();
-                let symbol = menu_symbol.clone();
-                menu.min_w(px(menu_width)).max_w(px(menu_width)).item(
-                    PopupMenuItem::new("移除自选")
-                        .danger()
-                        .on_click(move |_, _, cx| {
-                            app.update(cx, |app, cx| app.remove_symbol(&symbol, cx));
-                        }),
-                )
+                let detail_app = menu_app.clone();
+                let detail_symbol = menu_symbol.clone();
+                let front_app = menu_app.clone();
+                let front_symbol = menu_symbol.clone();
+                let up_app = menu_app.clone();
+                let up_symbol = menu_symbol.clone();
+                let down_app = menu_app.clone();
+                let down_symbol = menu_symbol.clone();
+                let remove_app = menu_app.clone();
+                let remove_symbol = menu_symbol.clone();
+                menu.min_w(px(menu_width))
+                    .max_w(px(menu_width))
+                    .item(PopupMenuItem::new("查看详情").on_click(move |_, _, cx| {
+                        detail_app.update(cx, |app, cx| app.open_detail(detail_symbol.clone(), cx));
+                        crate::detail_window::show(detail_app.clone(), cx);
+                    }))
+                    .item(
+                        PopupMenuItem::new("移到最前")
+                            .disabled(index == 0)
+                            .on_click(move |_, _, cx| {
+                                front_app.update(cx, |app, cx| {
+                                    app.move_symbol_to_index(&front_symbol, 0, cx);
+                                });
+                            }),
+                    )
+                    .item(PopupMenuItem::new("上移").disabled(index == 0).on_click(
+                        move |_, _, cx| {
+                            up_app.update(cx, |app, cx| {
+                                app.nudge_symbol(&up_symbol, -1, cx);
+                            });
+                        },
+                    ))
+                    .item(
+                        PopupMenuItem::new("下移")
+                            .disabled(index + 1 >= row_count)
+                            .on_click(move |_, _, cx| {
+                                down_app.update(cx, |app, cx| {
+                                    app.nudge_symbol(&down_symbol, 1, cx);
+                                });
+                            }),
+                    )
+                    .item(PopupMenuItem::separator())
+                    .item(
+                        PopupMenuItem::new("移除自选")
+                            .danger()
+                            .on_click(move |_, _, cx| {
+                                remove_app
+                                    .update(cx, |app, cx| app.remove_symbol(&remove_symbol, cx));
+                            }),
+                    )
             });
 
         let Some(offset) = self.drag.slide.get(&symbol).copied() else {

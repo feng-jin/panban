@@ -5,9 +5,16 @@
 //! title bar. Keeping that in one place means a fix to one window's chrome is a
 //! fix to every window.
 
+use std::time::Duration;
+
 use gpui_kit::*;
 use panban_platform::NativeWindow;
+use panban_state::PanBanApp;
 use tracing::{debug, warn};
+
+pub(crate) use crate::search_window::adjacent_bounds;
+
+pub const PANEL_ENTER: Duration = Duration::from_millis(120);
 
 /// Adopts the native window behind a live GPUI window and applies the chrome
 /// every PanBan window shares.
@@ -50,6 +57,39 @@ pub fn close_later(window: &Window, cx: &mut App) {
     });
 }
 
+/// Closes an explicitly dismissed panel and focuses another live PanBan window.
+/// Passive dismissal on outside clicks uses `close_later` so focus stays where
+/// the user clicked.
+pub fn close_later_and_refocus(window: &Window, app: Entity<PanBanApp>, cx: &mut App) {
+    let handle = window.window_handle();
+    let closing_id = handle.window_id();
+    let target = {
+        let app = app.read(cx);
+        let main = (!app.is_hidden())
+            .then(|| app.main_window_handle())
+            .flatten();
+        [
+            app.settings_window(),
+            app.detail_window(),
+            app.search_window(),
+            main,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|candidate| candidate.window_id() != closing_id)
+    };
+    debug!(
+        ?handle,
+        "closing the panel on the next tick and restoring focus"
+    );
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        if let Some(target) = target {
+            let _ = target.update(cx, |_, window, _| window.activate_window());
+        }
+    });
+}
+
 /// Brings a live window to the user, also when PanBan is not the frontmost app.
 /// GPUI's platform backend orders the window front after the application is
 /// activated, so presenting a window does not need a raw native handle.
@@ -62,8 +102,8 @@ pub fn present(window: &mut Window, cx: &mut App) {
 pub const HEADER_HEIGHT: f32 = 40.0;
 
 /// The options every panel window opens with: frameless blur, no resize, and
-/// the window owning its own title bar drag. A window that needs more (the
-/// detail window resizes) overrides those fields with struct update syntax.
+/// the window owning its own title bar drag. Resizable panels override those
+/// fields with struct update syntax.
 ///
 /// `floating` says the panel belongs to a window that sits above other apps:
 /// the level is part of the window's creation, so it never needs a native

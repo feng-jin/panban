@@ -7,7 +7,7 @@ use tracing::{error, info};
 
 mod logging;
 
-gpui_kit::actions!(panban, [OpenSettings, QuitApplication]);
+gpui_kit::actions!(panban, [OpenSettings, OpenSearch, QuitApplication]);
 
 fn main() {
     logging::init();
@@ -70,13 +70,20 @@ fn main() {
             cx.on_action(move |_: &OpenSettings, cx| {
                 panban_ui::settings_window::show(settings_app.clone(), cx)
             });
+            let search_app = app.clone();
+            cx.on_action(move |_: &OpenSearch, cx| {
+                search_app.update(cx, |app, cx| app.open_search_from_command(cx));
+            });
             cx.on_action(|_: &QuitApplication, cx| cx.quit());
             cx.bind_keys([
                 gpui_kit::KeyBinding::new("cmd-,", OpenSettings, None),
                 gpui_kit::KeyBinding::new("ctrl-,", OpenSettings, None),
+                gpui_kit::KeyBinding::new("cmd-k", OpenSearch, None),
+                gpui_kit::KeyBinding::new("ctrl-k", OpenSearch, None),
                 gpui_kit::KeyBinding::new("cmd-q", QuitApplication, None),
             ]);
             cx.set_menus([gpui_kit::Menu::new("盘伴").items([
+                gpui_kit::MenuItem::action("添加自选…", OpenSearch),
                 gpui_kit::MenuItem::action("设置…", OpenSettings),
                 gpui_kit::MenuItem::separator(),
                 gpui_kit::MenuItem::action("退出盘伴", QuitApplication),

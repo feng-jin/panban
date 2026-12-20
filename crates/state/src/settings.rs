@@ -144,16 +144,19 @@ impl PanBanApp {
     }
 
     pub fn sync_menu(&self) {
+        let status = self.feed_status();
+        let status_label =
+            if status == panban_core::FeedStatus::Closed && !self.watchlist.is_empty() {
+                self.session.label()
+            } else {
+                status.label()
+            };
         set_menu_state(MenuState {
             visible: !self.shell.is_hidden(),
             always_on_top: self.settings.always_on_top,
             passthrough: self.settings.passthrough,
             locked: self.settings.locked,
-            summary: format!(
-                "{} 只 · {}",
-                self.watchlist.len(),
-                self.feed_status().label()
-            ),
+            summary: format!("{} 只 · {}", self.watchlist.len(), status_label),
             hotkey: self.hotkey_label.clone(),
         });
     }
@@ -297,6 +300,25 @@ impl PanBanApp {
             }
         }
         cx.notify();
+    }
+
+    pub fn reset_general_settings(&mut self, cx: &mut Context<Self>) {
+        let defaults = AppSettings::default();
+        self.set_always_on_top(defaults.always_on_top, cx);
+        self.set_passthrough(defaults.passthrough, cx);
+        if self.settings.launch_at_login != defaults.launch_at_login {
+            self.set_launch_at_login(defaults.launch_at_login, cx);
+        }
+        self.set_refresh_secs(defaults.refresh_secs, cx);
+    }
+
+    pub fn reset_appearance_settings(&mut self, cx: &mut Context<Self>) {
+        let defaults = AppSettings::default();
+        self.set_compact(defaults.compact, cx);
+        self.set_locked(defaults.locked, cx);
+        self.set_opacity(defaults.opacity, cx);
+        self.set_detail_opacity(1.0, cx);
+        self.set_display_style(defaults.display_style, cx);
     }
 
     pub fn refresh_cli_registration(&mut self) {

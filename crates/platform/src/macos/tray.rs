@@ -161,7 +161,9 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
         // is where it stays discoverable.
         let hint = menu_state().hotkey;
         if !hint.is_empty() {
-            button.setToolTip(Some(&NSString::from_str(&format!("盘伴 · {hint} 唤回"))));
+            button.setToolTip(Some(&NSString::from_str(&format!(
+                "盘伴 · {hint} 显示/隐藏"
+            ))));
         }
     }
 

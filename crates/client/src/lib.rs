@@ -113,6 +113,7 @@ impl Client {
             operation,
             Operation::WatchlistAdd { .. }
                 | Operation::WatchlistRemove { .. }
+                | Operation::WatchlistRestore { .. }
                 | Operation::WatchlistReorder { .. }
                 | Operation::SettingsSetSource { .. }
                 | Operation::SettingsSetRefresh { .. }
@@ -325,6 +326,19 @@ impl Client {
         self.write(Operation::WatchlistRemove {
             operation_id: uuid::Uuid::new_v4().to_string(),
             symbol,
+        })
+        .await
+    }
+
+    pub async fn restore_watchlist(
+        &self,
+        item: WatchItem,
+        position: usize,
+    ) -> Result<WatchlistSnapshot, ClientError> {
+        self.write(Operation::WatchlistRestore {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            item,
+            position,
         })
         .await
     }

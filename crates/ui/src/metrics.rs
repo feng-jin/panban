@@ -45,7 +45,7 @@ impl MainLayout {
         min_width: 176.0,
         min_height: 96.0,
         // Just tall enough to grab and to hold the mock badge.
-        strip: 14.0,
+        strip: 22.0,
         row: 46.0,
         gap: 1.0,
         body_side: 6.0,
@@ -55,7 +55,7 @@ impl MainLayout {
         list_rem: 1.0,
         secondary_rem: 0.75,
         board_rem: 0.625,
-        badge_rem: 0.625,
+        badge_rem: 0.75,
         strip_pad: 4.0,
         row_pad: 8.0,
         menu_width: 150.0,
@@ -69,7 +69,7 @@ impl MainLayout {
         width: 150.0,
         min_width: 140.0,
         min_height: 84.0,
-        strip: 12.0,
+        strip: 22.0,
         row: 36.0,
         gap: 1.0,
         body_side: 4.0,
@@ -77,9 +77,9 @@ impl MainLayout {
         radius: 11.0,
         row_radius: 6.0,
         list_rem: 0.875,
-        secondary_rem: 0.625,
+        secondary_rem: 0.75,
         board_rem: 0.5,
-        badge_rem: 0.5,
+        badge_rem: 0.75,
         strip_pad: 3.0,
         row_pad: 6.0,
         menu_width: 128.0,
@@ -97,8 +97,7 @@ impl MainLayout {
     }
 
     /// Default window height: strip + two rows + one inter-row gap + body
-    /// bottom padding + footer. The extra point is the same rounding margin
-    /// the standard window has always used.
+    /// bottom padding. The extra point is a rounding margin.
     ///
     /// This is the size a profile opens at, not a size to enforce: the window is
     /// resizable, so a height the user dragged is stored in the window frame and
@@ -147,17 +146,18 @@ mod tests {
         // The literal heights are the chrome plus exactly VISIBLE_ROWS rows;
         // they move only when the chrome does, which is why this test exists.
         let standard = MainLayout::STANDARD;
-        assert_eq!(standard.window_height(), 114);
+        assert_eq!(standard.window_height(), 122);
         assert_eq!(standard.row_step(), 47.0);
         assert!(!standard.compact);
 
         let compact = MainLayout::COMPACT;
-        assert_eq!(compact.window_height(), 90);
+        assert_eq!(compact.window_height(), 100);
         assert_eq!(compact.row_step(), 37.0);
         assert!(compact.compact);
         assert!(compact.width < standard.width);
         assert!(compact.row < standard.row);
         assert!(compact.list_rem < standard.list_rem);
+        assert_eq!(compact.secondary_rem, standard.secondary_rem);
         assert_eq!(VISIBLE_ROWS, 2);
     }
 }

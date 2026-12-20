@@ -31,10 +31,10 @@ fn the_state_builds_without_a_native_platform() {
 }
 
 #[test]
-fn a_new_profile_seeds_a_demo_watchlist() {
+fn a_new_profile_starts_with_an_empty_watchlist() {
     let mut cx = TestAppContext::single();
     let app = headless(&mut cx, Some(memory_store()));
-    assert_eq!(app.update(&mut cx, |app, _| app.symbols().len()), 4);
+    assert!(app.update(&mut cx, |app, _| app.symbols().is_empty()));
     assert!(app.update(&mut cx, |app, _| {
         app.store
             .as_ref()
@@ -46,7 +46,7 @@ fn a_new_profile_seeds_a_demo_watchlist() {
 }
 
 #[test]
-fn a_persisted_watchlist_is_not_replaced_by_the_demo_one() {
+fn a_persisted_watchlist_is_restored() {
     let mut store = memory_store();
     let saved = WatchItem::new(
         Symbol::new("000001", panban_watchlist::Market::Shenzhen),
@@ -216,6 +216,103 @@ fn the_detail_window_remembers_where_it_was_left() {
     app.update(&mut cx, |app, _| app.persist_detail_frame(moved));
 }
 #[test]
+fn global_hotkey_toggles_visibility_and_restores_passthrough() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, Some(memory_store()));
+    app.update(&mut cx, |app, cx| {
+        app.handle_platform_event(
+            panban_platform::events::PlatformEvent::RestoreInteraction,
+            cx,
+        );
+        assert!(app.is_hidden());
+        app.handle_platform_event(
+            panban_platform::events::PlatformEvent::RestoreInteraction,
+            cx,
+        );
+        assert!(!app.is_hidden());
+        app.settings.passthrough = true;
+        app.handle_platform_event(
+            panban_platform::events::PlatformEvent::RestoreInteraction,
+            cx,
+        );
+        assert!(!app.is_hidden());
+        assert!(!app.settings.passthrough);
+    });
+}
+
+#[test]
+fn search_command_reveals_a_hidden_main_window() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, Some(memory_store()));
+    app.update(&mut cx, |app, cx| {
+        app.hide_main_window(cx);
+        app.open_search_from_command(cx);
+        assert!(!app.is_hidden());
+        assert_eq!(app.take_ui_request(), Some(super::UiRequest::OpenSearch));
+    });
+}
+
+#[test]
+fn appearance_reset_restores_the_default_density_palette_and_opacity() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, Some(memory_store()));
+    app.update(&mut cx, |app, cx| {
+        app.settings.compact = false;
+        app.settings.locked = true;
+        app.settings.opacity = 0.7;
+        app.settings.display_style = super::DisplayStyle::Standard;
+        app.detail_opacity = 0.6;
+        app.reset_appearance_settings(cx);
+    });
+    app.update(&mut cx, |app, _| {
+        assert!(app.settings.compact);
+        assert!(!app.settings.locked);
+        assert_eq!(app.settings.opacity, 1.0);
+        assert_eq!(app.detail_opacity, 1.0);
+        assert_eq!(app.settings.display_style, super::DisplayStyle::Discreet);
+    });
+}
+
+#[test]
+fn general_reset_restores_window_behavior_and_refresh_cadence() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, Some(memory_store()));
+    app.update(&mut cx, |app, cx| {
+        app.settings.always_on_top = false;
+        app.settings.passthrough = true;
+        app.settings.refresh_secs = 30;
+        app.reset_general_settings(cx);
+    });
+    app.update(&mut cx, |app, _| {
+        assert!(app.settings.always_on_top);
+        assert!(!app.settings.passthrough);
+        assert_eq!(app.settings.refresh_secs, 3);
+    });
+}
+
+#[test]
+fn switching_symbols_preserves_the_chart_tab_and_adjustment() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, None);
+    let first = Symbol::new("600519", panban_watchlist::Market::Shanghai);
+    let second = Symbol::new("300750", panban_watchlist::Market::Shenzhen);
+    app.update(&mut cx, |app, cx| {
+        app.open_detail(first, cx);
+        app.select_detail_tab(super::DetailTab::Kline, cx);
+        app.detail.adjustment = panban_chart::Adjustment::Backward;
+        app.open_detail(second, cx);
+    });
+    assert_eq!(
+        app.update(&mut cx, |app, _| app.detail.tab),
+        super::DetailTab::Kline
+    );
+    assert_eq!(
+        app.update(&mut cx, |app, _| app.detail.adjustment),
+        panban_chart::Adjustment::Backward
+    );
+}
+
+#[test]
 fn a_stock_that_was_just_added_is_the_selected_one() {
     let mut cx = TestAppContext::single();
     let app = headless(&mut cx, Some(memory_store()));
@@ -238,7 +335,7 @@ fn a_stock_that_was_just_added_is_the_selected_one() {
 }
 
 #[test]
-fn confirming_a_search_hit_toggles_that_exact_symbol() {
+fn confirming_a_search_hit_adds_once_then_opens_the_existing_stock() {
     let mut cx = TestAppContext::single();
     let app = headless(&mut cx, None);
     let first = SearchHit {
@@ -258,17 +355,59 @@ fn confirming_a_search_hit_toggles_that_exact_symbol() {
         app.search.hits = vec![first, second.clone()]
     });
 
-    app.update(&mut cx, |app, cx| app.toggle_search_hit(1, cx));
+    assert!(!app.update(&mut cx, |app, cx| app.confirm_search_hit(1, cx)));
     assert_eq!(
         app.update(&mut cx, |app, _| app.symbols()),
-        vec![second.symbol]
+        vec![second.symbol.clone()]
     );
 
-    app.update(&mut cx, |app, cx| app.toggle_search_hit(1, cx));
-    assert!(app.update(&mut cx, |app, _| app.symbols()).is_empty());
+    assert!(app.update(&mut cx, |app, cx| app.confirm_search_hit(1, cx)));
+    assert_eq!(app.update(&mut cx, |app, _| app.symbols().len()), 1);
+    assert_eq!(
+        app.update(&mut cx, |app, _| app.detail.symbol.clone()),
+        Some(second.symbol)
+    );
 
-    app.update(&mut cx, |app, cx| app.toggle_search_hit(99, cx));
-    assert!(app.update(&mut cx, |app, _| app.symbols()).is_empty());
+    assert!(!app.update(&mut cx, |app, cx| app.confirm_search_hit(99, cx)));
+    assert_eq!(app.update(&mut cx, |app, _| app.symbols().len()), 1);
+}
+
+#[test]
+fn undo_restores_the_original_row_and_selection() {
+    let mut cx = TestAppContext::single();
+    let app = headless(&mut cx, Some(memory_store()));
+    let hits = [
+        SearchHit {
+            symbol: Symbol::new("600519", panban_watchlist::Market::Shanghai),
+            name: "贵州茅台".into(),
+            board: None,
+        },
+        SearchHit {
+            symbol: Symbol::new("300750", panban_watchlist::Market::Shenzhen),
+            name: "宁德时代".into(),
+            board: None,
+        },
+        SearchHit {
+            symbol: Symbol::new("000001", panban_watchlist::Market::Shenzhen),
+            name: "平安银行".into(),
+            board: None,
+        },
+    ];
+    app.update(&mut cx, |app, cx| {
+        for hit in &hits {
+            app.add_symbol(hit, cx);
+        }
+    });
+    let expected = app.update(&mut cx, |app, _| app.symbols());
+    app.update(&mut cx, |app, cx| app.remove_symbol(&expected[1], cx));
+    assert!(app.update(&mut cx, |app, _| app.undo_label()).is_some());
+    app.update(&mut cx, |app, cx| app.undo_remove(cx));
+    assert_eq!(app.update(&mut cx, |app, _| app.symbols()), expected);
+    assert_eq!(
+        app.update(&mut cx, |app, _| app.detail.symbol.clone()),
+        Some(expected[1].clone())
+    );
+    assert!(app.update(&mut cx, |app, _| app.undo_label()).is_none());
 }
 
 #[test]

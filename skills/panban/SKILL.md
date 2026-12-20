@@ -15,7 +15,7 @@ panban version --json
 panban daemon status --json
 ```
 
-`capabilities` lists the shared daemon operations. `daemon status` and `daemon stop` never start a stopped daemon.
+`capabilities` lists the shared daemon operations. `watchlist.restore` is the Desktop undo primitive and restores both the item and its original position; scripts normally use `add`, `remove`, and `move`. `daemon status` and `daemon stop` never start a stopped daemon.
 
 ## Read data
 

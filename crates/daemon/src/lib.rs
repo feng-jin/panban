@@ -263,6 +263,7 @@ async fn dispatch(
                 "watchlist.list",
                 "watchlist.add",
                 "watchlist.remove",
+                "watchlist.restore",
                 "watchlist.reorder",
                 "quotes.get",
                 "quotes.subscribe",
@@ -287,6 +288,12 @@ async fn dispatch(
         Operation::WatchlistRemove { symbol, .. } => Ok(ResponseData::Watchlist(
             service
                 .remove_watchlist(&symbol)
+                .await
+                .map_err(ProtocolError::from)?,
+        )),
+        Operation::WatchlistRestore { item, position, .. } => Ok(ResponseData::Watchlist(
+            service
+                .restore_watchlist(item, position)
                 .await
                 .map_err(ProtocolError::from)?,
         )),

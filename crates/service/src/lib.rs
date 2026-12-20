@@ -154,22 +154,7 @@ impl ServiceHandle {
             sequence: 0,
             events: broadcast::channel(64).0,
         };
-        if service.watchlist.is_empty() && !stored.profile_initialized {
-            let now = clock::now_ms() / 1000;
-            for (code, name) in [
-                ("600519", "贵州茅台"),
-                ("300308", "中际旭创"),
-                ("300750", "宁德时代"),
-                ("300059", "东方财富"),
-            ] {
-                let symbol = Symbol::parse(code)
-                    .ok_or_else(|| ServiceError::new(ErrorCode::InvalidRequest, code))?;
-                let state = service
-                    .store
-                    .add_watchlist(&WatchItem::new(symbol, name, now))?;
-                service.watchlist = Watchlist::new(state.items);
-                service.watchlist_revision = state.revision;
-            }
+        if !stored.profile_initialized {
             service.persist_settings()?;
         }
         let (shutdown, _) = watch::channel(false);
@@ -244,6 +229,22 @@ impl ServiceHandle {
         let snapshot = {
             let mut service = self.inner.lock().await;
             let state = service.store.remove_watchlist(symbol)?;
+            service.replace_watchlist(state);
+            service.watchlist_snapshot()
+        };
+        self.publish_watchlist(&snapshot).await;
+        self.changed.notify_waiters();
+        Ok(snapshot)
+    }
+
+    pub async fn restore_watchlist(
+        &self,
+        item: WatchItem,
+        position: usize,
+    ) -> Result<WatchlistSnapshot, ServiceError> {
+        let snapshot = {
+            let mut service = self.inner.lock().await;
+            let state = service.store.restore_watchlist(&item, position)?;
             service.replace_watchlist(state);
             service.watchlist_snapshot()
         };
@@ -755,6 +756,7 @@ mod tests {
     async fn watchlist_writes_are_idempotent_and_revisioned() {
         let (_directory, service) = service();
         let initial = service.watchlist().await;
+        assert!(initial.items.is_empty());
         let item = WatchItem::new(Symbol::new("000001", Market::Shenzhen), "平安银行", 1);
         let added = service.add_watchlist(item.clone()).await.unwrap();
         assert!(added.revision > initial.revision);

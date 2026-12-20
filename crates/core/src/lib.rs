@@ -187,7 +187,7 @@ impl Quote {
     }
 }
 
-/// Health of the quote feed, as shown in the window footer.
+/// Health of the quote feed, shown in the main-window status and tray summary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FeedStatus {
@@ -289,8 +289,8 @@ impl QuoteBook {
         updated
     }
 
-    pub fn remove(&mut self, symbol: &Symbol) {
-        self.quotes.remove(symbol);
+    pub fn remove(&mut self, symbol: &Symbol) -> Option<Quote> {
+        self.quotes.remove(symbol)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Quote> {

@@ -5,8 +5,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::IconName;
 use gpui_kit::component::Sizable;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -44,12 +45,13 @@ pub struct DetailWindow {
     symbol_seen: Option<panban_watchlist::Symbol>,
     dragging: bool,
     drag_anchor: f32,
+    hint_visible: bool,
     /// Last opacity/topmost state pushed to the native window.
     applied_opacity: f32,
     applied_topmost: bool,
     _observe: Subscription,
     _observe_bounds: Subscription,
-    _escape: Subscription,
+    _keys: Subscription,
 }
 
 /// `09:31` style label for an absolute session slot (09:30 is slot 0).
@@ -60,6 +62,30 @@ fn slot_clock(slot: usize) -> String {
         13 * 60 + (slot as i64 - 120)
     };
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+fn default_kline_viewport(total: usize) -> Viewport {
+    Viewport {
+        start: total.saturating_sub(DEFAULT_KLINE_BARS),
+        end: total,
+    }
+}
+
+fn latest_viewport(current: Viewport, total: usize, latest: usize, default_len: usize) -> Viewport {
+    if total == 0 {
+        return Viewport::full(0);
+    }
+    let minimum = 20.min(total);
+    let len = if current.is_empty() {
+        default_len.min(total)
+    } else {
+        current.len().clamp(minimum, total)
+    };
+    let end = latest.min(total).clamp(len, total);
+    Viewport {
+        start: end - len,
+        end,
+    }
 }
 
 impl DetailWindow {
@@ -74,18 +100,34 @@ impl DetailWindow {
         {
             warn!(%error, "failed to set detail window opacity");
         }
-        // Escape closes this window and Settings. The search palette's Command
-        // owns its clear-then-close behavior; the floating window hides instead
-        // so the tray and global hotkey can bring it back.
+        // Window-scoped keyboard behavior: Escape closes, 0 resets, and +/-
+        // zoom without depending on a particular chart element having focus.
         let detail_id = window.window_handle().window_id();
-        let escape = cx.intercept_keystrokes(move |event, window, cx| {
-            if event.keystroke.key != "escape" {
-                return;
-            }
+        let detail_view = cx.weak_entity();
+        let close_app = app.clone();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle().window_id() != detail_id {
                 return;
             }
-            crate::window_shell::close_later(window, cx);
+            let key = event.keystroke.key.as_str();
+            let close_shortcut = key == "w" && event.keystroke.modifiers.secondary(cx);
+            if key == "escape" || close_shortcut {
+                crate::window_shell::close_later_and_refocus(window, close_app.clone(), cx);
+                cx.stop_propagation();
+                return;
+            }
+            let delta = match key {
+                "+" | "=" => Some(120.0),
+                "-" | "_" => Some(-120.0),
+                _ => None,
+            };
+            if let Some(delta) = delta {
+                let _ = detail_view.update(cx, |this, cx| this.zoom_by(delta, cx));
+                cx.stop_propagation();
+            } else if key == "0" {
+                let _ = detail_view.update(cx, |this, cx| this.reset_chart(cx));
+                cx.stop_propagation();
+            }
         });
 
         // The user drags this window like any other; remember where they left
@@ -112,7 +154,7 @@ impl DetailWindow {
             cx.notify();
         });
         let symbol_seen = app.read(cx).detail.symbol.clone();
-        Self {
+        let view = Self {
             app,
             native,
             applied_opacity: opacity,
@@ -124,10 +166,87 @@ impl DetailWindow {
             symbol_seen,
             dragging: false,
             drag_anchor: 0.0,
+            hint_visible: true,
             _observe: observe,
             _observe_bounds: observe_bounds,
-            _escape: escape,
+            _keys: keys,
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(6))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.hint_visible = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        view
+    }
+
+    fn finish_chart_action(&mut self, cx: &mut Context<Self>) {
+        self.hover = None;
+        self.dragging = false;
+        self.hint_visible = false;
+        cx.notify();
+    }
+
+    fn reset_chart(&mut self, cx: &mut Context<Self>) {
+        match self.app.read(cx).detail.tab {
+            DetailTab::Intraday => self.intraday_view = Viewport::full(charts::SESSION_SLOTS),
+            DetailTab::Kline => self.kline_view = Viewport::full(0),
         }
+        self.finish_chart_action(cx);
+    }
+
+    fn show_latest(&mut self, cx: &mut Context<Self>) {
+        let app = self.app.read(cx);
+        match app.detail.tab {
+            DetailTab::Intraday => {
+                let latest = app
+                    .detail
+                    .intraday
+                    .ready()
+                    .and_then(|data| data.last())
+                    .map(|point| charts::intraday_slot(point.timestamp) + 1)
+                    .unwrap_or(charts::SESSION_SLOTS);
+                self.intraday_view = latest_viewport(
+                    self.intraday_view,
+                    charts::SESSION_SLOTS,
+                    latest,
+                    charts::SESSION_SLOTS,
+                );
+            }
+            DetailTab::Kline => {
+                let total = app.detail.kline.ready().map_or(0, |data| data.bars.len());
+                self.kline_view =
+                    latest_viewport(self.kline_view, total, total, DEFAULT_KLINE_BARS);
+            }
+        }
+        self.finish_chart_action(cx);
+    }
+
+    fn zoom_by(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let app = self.app.read(cx);
+        match app.detail.tab {
+            DetailTab::Intraday => {
+                self.intraday_view.zoom(
+                    delta,
+                    0.5,
+                    charts::SESSION_SLOTS,
+                    20.min(charts::SESSION_SLOTS),
+                );
+            }
+            DetailTab::Kline => {
+                let total = app.detail.kline.ready().map_or(0, |data| data.bars.len());
+                if self.kline_view.is_empty() {
+                    self.kline_view =
+                        latest_viewport(self.kline_view, total, total, DEFAULT_KLINE_BARS);
+                }
+                self.kline_view.zoom(delta, 0.5, total, 20.min(total));
+            }
+        }
+        self.finish_chart_action(cx);
     }
 
     fn apply_native_settings(&mut self, opacity: f32, topmost: bool) {
@@ -197,6 +316,7 @@ impl DetailWindow {
         };
         let style = app.settings.display_style;
         let color = theme::change_color(cx, style, direction);
+        let price_color = theme::price_color(cx, style, direction);
 
         div()
             .h(px(50.0))
@@ -243,7 +363,7 @@ impl DetailWindow {
                     .flex_col()
                     .items_end()
                     .gap_0p5()
-                    .child(theme::mono(price_text, color).text_2xl())
+                    .child(theme::mono(price_text, price_color).text_2xl())
                     .child(theme::mono(change_text, color).text_sm()),
             )
             .child(theme::close_button("detail-close").on_click(cx.listener(
@@ -251,13 +371,25 @@ impl DetailWindow {
                     let frame = Frame::from_bounds(window.bounds());
                     this.app
                         .update(cx, |app, _| app.persist_detail_frame(frame));
-                    crate::window_shell::close_later(window, cx);
+                    crate::window_shell::close_later_and_refocus(window, this.app.clone(), cx);
                 },
             )))
             .into_any_element()
     }
 
+    fn chart_controls_visible(&self, cx: &mut Context<Self>) -> bool {
+        let app = self.app.read(cx);
+        match app.detail.tab {
+            DetailTab::Intraday => !self.intraday_view.is_full(charts::SESSION_SLOTS),
+            DetailTab::Kline => {
+                let total = app.detail.kline.ready().map_or(0, |data| data.bars.len());
+                !self.kline_view.is_empty() && self.kline_view != default_kline_viewport(total)
+            }
+        }
+    }
+
     fn tabs(&self, tab: DetailTab, cx: &mut Context<Self>) -> AnyElement {
+        let controls_visible = self.chart_controls_visible(cx);
         let (volume_text, adjustment) = {
             let app = self.app.read(cx);
             // Day-to-date volume, matching the list; a single bar's volume was
@@ -285,7 +417,7 @@ impl DetailWindow {
             .child(
                 TabBar::new("detail-tabs")
                     .pill()
-                    .xsmall()
+                    .small()
                     .selected_index(match tab {
                         DetailTab::Intraday => 0,
                         DetailTab::Kline => 1,
@@ -306,18 +438,39 @@ impl DetailWindow {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .child(
-                        theme::caption(
-                            cx.theme().muted_foreground,
-                            format!("成交量 {volume_text}"),
+                    .when(!controls_visible, |this| {
+                        this.child(
+                            theme::caption(
+                                cx.theme().muted_foreground,
+                                format!("成交量 {volume_text}"),
+                            )
+                            .text_xs(),
                         )
-                        .text_xs(),
-                    )
+                    })
                     .child(
                         theme::caption(cx.theme().muted_foreground, adjustment.unwrap_or_default())
                             .text_xs()
                             .text_color(cx.theme().muted_foreground),
-                    ),
+                    )
+                    .when(controls_visible, |this| {
+                        this.child(
+                            Button::new("detail-latest-chart")
+                                .ghost()
+                                .small()
+                                .label("回到最新")
+                                .on_click(cx.listener(|this, _, _, cx| this.show_latest(cx))),
+                        )
+                        .child(
+                            Button::new("detail-reset-chart")
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .icon(IconName::RotateCw)
+                                .size(px(20.0))
+                                .accessibility_label("复位图表")
+                                .on_click(cx.listener(|this, _, _, cx| this.reset_chart(cx))),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -593,8 +746,7 @@ impl DetailWindow {
                     Some(data) if !data.bars.is_empty() => {
                         let total = data.bars.len();
                         if self.kline_view.is_empty() {
-                            let start = total.saturating_sub(DEFAULT_KLINE_BARS);
-                            self.kline_view = Viewport { start, end: total };
+                            self.kline_view = default_kline_viewport(total);
                         }
                         self.kline_view.clamp(total);
                         let visible: Range<usize> = self.kline_view.start..self.kline_view.end;
@@ -666,6 +818,11 @@ impl DetailWindow {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            if event.click_count == 2 {
+                                this.reset_chart(cx);
+                                return;
+                            }
+                            this.hint_visible = false;
                             this.dragging = true;
                             this.drag_anchor = f32::from(event.position.x);
                             cx.notify();
@@ -692,6 +849,7 @@ impl DetailWindow {
                         }
                     }))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                        this.hint_visible = false;
                         this.zoom(event, cx);
                         cx.stop_propagation();
                         cx.notify();
@@ -700,6 +858,31 @@ impl DetailWindow {
                     .child(axis)
                     .child(time_axis),
             )
+            .when(self.hint_visible, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(8.0))
+                        .right(px(charts::AXIS_WIDTH + 8.0))
+                        .bottom(px(charts::TIME_AXIS_HEIGHT + 6.0))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .rounded_full()
+                                .px_2()
+                                .py_1()
+                                .bg(cx.theme().popover)
+                                .child(
+                                    theme::caption(
+                                        cx.theme().muted_foreground,
+                                        "拖动平移 · 滚轮缩放 · 双击复位",
+                                    )
+                                    .text_xs(),
+                                ),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -890,7 +1073,7 @@ impl DetailWindow {
                     .and_then(|(data, index)| data.bars.get(index));
                 let (date, open, high, low, close, volume, _amount) = match bar {
                     Some(bar) => (
-                        format::day_label(bar.timestamp),
+                        format::full_date(bar.timestamp),
                         bar.open,
                         bar.high,
                         bar.low,
@@ -916,10 +1099,10 @@ impl DetailWindow {
                         row("日期", date, cx.theme().muted_foreground),
                         row("开", price(open), pct_color(change)),
                         row("高", price(high), pct_color(change)),
-                        row("低", price(low), pct_color(change)),
-                        row("收", price(close), pct_color(change)),
                     ],
                     vec![
+                        row("低", price(low), pct_color(change)),
+                        row("收", price(close), pct_color(change)),
                         row("涨跌", format::percent(change), pct_color(change)),
                         row("量", format::volume(volume), cx.theme().muted_foreground),
                     ],
@@ -960,6 +1143,11 @@ impl Render for DetailWindow {
             .child(legend)
             .child(chart)
             .child(footer)
+            .with_animation(
+                "detail-panel-enter",
+                Animation::new(crate::window_shell::PANEL_ENTER).with_easing(ease_out_quint()),
+                |panel, delta| panel.opacity(delta),
+            )
     }
 }
 
@@ -986,6 +1174,12 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     let stored = app.read(cx).stored_detail_window.filter(|window| {
         panban_state::frame_is_reachable(window, &displays, MIN_WIDTH as u32, MIN_HEIGHT as u32)
     });
+    let main_bounds = app.read(cx).stored_main_window.map(|window| {
+        Bounds::new(
+            point(px(window.x as f32), px(window.y as f32)),
+            size(px(window.width as f32), px(window.height as f32)),
+        )
+    });
     let bounds = match stored {
         Some(window) => Bounds::new(
             point(px(window.x as f32), px(window.y as f32)),
@@ -994,7 +1188,10 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
                 px(window.height.max(MIN_HEIGHT as u32) as f32),
             ),
         ),
-        None => Bounds::centered(None, window_size, cx),
+        None => main_bounds
+            .filter(|_| !displays.is_empty())
+            .map(|main| crate::window_shell::adjacent_bounds(main, window_size, &displays))
+            .unwrap_or_else(|| Bounds::centered(None, window_size, cx)),
     };
     info!("opening the detail window");
     let floating = app.read(cx).settings.always_on_top;
@@ -1023,8 +1220,9 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::slot_clock;
+    use super::{latest_viewport, slot_clock};
     use crate::charts::SESSION_SLOTS;
+    use panban_chart::Viewport;
 
     #[test]
     fn a_slot_renders_as_the_clock_time_it_holds() {
@@ -1035,5 +1233,61 @@ mod tests {
         assert_eq!(slot_clock(120), "11:30");
         assert_eq!(slot_clock(121), "13:01");
         assert_eq!(slot_clock(SESSION_SLOTS - 1), "15:00");
+    }
+
+    #[test]
+    fn latest_view_preserves_the_current_zoom_width() {
+        let view = latest_viewport(Viewport { start: 20, end: 80 }, 240, 120, 60);
+        assert_eq!(
+            view,
+            Viewport {
+                start: 60,
+                end: 120
+            }
+        );
+        assert_eq!(view.len(), 60);
+    }
+
+    #[test]
+    fn latest_view_uses_the_default_range_after_reset() {
+        let view = latest_viewport(Viewport::full(0), 240, 240, 60);
+        assert_eq!(
+            view,
+            Viewport {
+                start: 180,
+                end: 240
+            }
+        );
+        assert_eq!(latest_viewport(view, 0, 0, 60), Viewport::full(0));
+    }
+
+    #[test]
+    fn a_full_session_stays_full_when_returning_to_latest() {
+        let view = latest_viewport(
+            Viewport::full(SESSION_SLOTS),
+            SESSION_SLOTS,
+            120,
+            SESSION_SLOTS,
+        );
+        assert_eq!(view, Viewport::full(SESSION_SLOTS));
+    }
+}
+
+#[cfg(test)]
+mod default_view_tests {
+    use super::default_kline_viewport;
+    use panban_chart::Viewport;
+
+    #[test]
+    fn default_daily_view_is_the_latest_sixty_bars() {
+        assert_eq!(
+            default_kline_viewport(240),
+            Viewport {
+                start: 180,
+                end: 240
+            }
+        );
+        assert_eq!(default_kline_viewport(30), Viewport { start: 0, end: 30 });
+        assert_eq!(default_kline_viewport(0), Viewport::full(0));
     }
 }

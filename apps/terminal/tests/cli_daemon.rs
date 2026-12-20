@@ -74,10 +74,10 @@ fn cli_auto_starts_and_stops_the_real_daemon() {
     let profile = DaemonProfile::new();
     let listed = json(&profile.run(&["list", "--json"]));
     assert_eq!(listed["output_version"], 1);
-    assert!(listed["data"]["items"].as_array().unwrap().len() >= 4);
+    assert!(listed["data"]["items"].as_array().unwrap().is_empty());
 
     let added = json(&profile.run(&["add", "000001", "--name", "平安银行", "--json"]));
-    assert!(added["data"]["items"].as_array().unwrap().len() >= 5);
+    assert_eq!(added["data"]["items"].as_array().unwrap().len(), 1);
 
     let quotes = json(&profile.run(&["quote", "600519", "300750", "--json"]));
     assert_eq!(quotes["mock"], true);

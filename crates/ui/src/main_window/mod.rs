@@ -23,6 +23,7 @@ pub(super) const REORDER_ANIMATION: Duration = Duration::from_millis(180);
 
 pub struct MainWindow {
     app: Entity<PanBanApp>,
+    profile_compact: bool,
 
     /// Tracks the watchlist scroll offset so the insertion line and the drop
     /// index are computed in content coordinates.
@@ -31,6 +32,7 @@ pub struct MainWindow {
     /// insertion line, auto-scroll and the FLIP slide stay in step.
     drag: DragState,
     drag_cancel_seen: u64,
+    status_expanded: bool,
     /// Row count at the last frame, so a stock that was just added can be
     /// scrolled into view without the state telling the view to.
     row_count: usize,
@@ -77,6 +79,9 @@ impl MainWindow {
             bounds_app.update(cx, |app, cx| app.record_frame(bounds, cx));
         });
         let observe = cx.observe(&app, |this, app, cx| {
+            if app.read(cx).watchlist.is_empty() {
+                this.status_expanded = false;
+            }
             let cancel = app.read(cx).drag_cancel;
             if cancel != this.drag_cancel_seen {
                 this.drag_cancel_seen = cancel;
@@ -100,11 +105,14 @@ impl MainWindow {
         });
         // Read before the entity is moved into the struct.
         let row_count = app.read(cx).watchlist.len();
+        let profile_compact = app.read(cx).settings.compact;
         Self {
             app,
+            profile_compact,
             scroll: ScrollHandle::new(),
             drag: DragState::default(),
             drag_cancel_seen,
+            status_expanded: false,
             row_count,
             row_focus: HashMap::new(),
             _observe: observe,
@@ -135,10 +143,16 @@ fn restored_height(stored: Option<u32>, default_height: u32, min_height: f32) ->
         .max(min_height)
 }
 
-/// Height carried into the new density profile: the user's current height, lifted
-/// to the new profile's minimum when the old profile allowed a shorter window.
-fn reopened_height(current: Bounds<Pixels>, layout: MainLayout) -> f32 {
-    f32::from(current.size.height).max(layout.min_height)
+/// Height carried into the new density profile. A height that still matches the
+/// previous profile's default follows the new default; a user-dragged height is
+/// preserved and only lifted to the new minimum.
+fn reopened_height(current: Bounds<Pixels>, previous: MainLayout, next: MainLayout) -> f32 {
+    let height = f32::from(current.size.height);
+    if (height - previous.window_height() as f32).abs() < 1.0 {
+        next.window_height() as f32
+    } else {
+        height.max(next.min_height)
+    }
 }
 
 impl MainWindow {
@@ -184,8 +198,12 @@ impl MainWindow {
             return;
         };
         let layout = MainLayout::for_compact(compact);
+        let previous_layout = MainLayout::for_compact(self.profile_compact);
         let width = width.clamp(layout.min_width, layout.width.max(layout.min_width));
-        let new_size = size(px(width), px(reopened_height(current, layout)));
+        let new_size = size(
+            px(width),
+            px(reopened_height(current, previous_layout, layout)),
+        );
         let displays: Vec<Bounds<Pixels>> = cx
             .displays()
             .iter()
@@ -278,6 +296,13 @@ impl Render for MainWindow {
             .pb(px(layout.body_bottom))
             .gap(px((layout.body_side * 0.33).max(1.0)));
 
+        if let Some(detail) = self.status_detail(layout, cx) {
+            body = body.child(detail);
+        }
+        if let Some(undo) = self.undo_banner(layout, cx) {
+            body = body.child(undo);
+        }
+
         if passthrough {
             let message = format!("鼠标穿透中 · 按 {hotkey_label} 恢复");
             body = body.child(warning_banner(layout, cx, message));
@@ -288,9 +313,8 @@ impl Render for MainWindow {
 
         body = body.child(self.list(window, layout, rows, cx));
 
-        // Nothing but the drag strip and the list. Every action the header and
-        // footer used to carry lives in the tray menu, so there is no chrome to
-        // appear, disappear or move the list under the pointer.
+        // The strip carries only status and the add action. All remaining
+        // window commands stay in the tray menu.
         let main_panel = div()
             .relative()
             .size_full()
@@ -310,6 +334,11 @@ impl Render for MainWindow {
                 cx.listener(|this, _, _, cx| this.cancel_drag(cx)),
             )
             .child(main_panel)
+            .with_animation(
+                "main-panel-enter",
+                Animation::new(crate::window_shell::PANEL_ENTER).with_easing(ease_out_quint()),
+                |panel, delta| panel.opacity(delta),
+            )
     }
 }
 
@@ -452,13 +481,37 @@ mod tests {
             profile.min_height
         );
 
-        // A density change keeps the height and only lifts it to the new floor.
+        // A density change keeps a user-dragged height and lifts only its floor.
         let compact = Bounds::new(point(px(0.0), px(0.0)), size(px(150.0), px(300.0)));
-        assert_eq!(reopened_height(compact, MainLayout::STANDARD), 300.0);
+        assert_eq!(
+            reopened_height(compact, MainLayout::COMPACT, MainLayout::STANDARD),
+            300.0
+        );
         let squashed = Bounds::new(point(px(0.0), px(0.0)), size(px(150.0), px(60.0)));
         assert_eq!(
-            reopened_height(squashed, MainLayout::STANDARD),
+            reopened_height(squashed, MainLayout::COMPACT, MainLayout::STANDARD),
             MainLayout::STANDARD.min_height
+        );
+    }
+
+    #[test]
+    fn default_height_follows_density_in_both_directions() {
+        let compact = Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(
+                px(MainLayout::COMPACT.width),
+                px(MainLayout::COMPACT.window_height() as f32),
+            ),
+        );
+        let standard_height = reopened_height(compact, MainLayout::COMPACT, MainLayout::STANDARD);
+        assert_eq!(standard_height, MainLayout::STANDARD.window_height() as f32);
+        let standard = Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(px(MainLayout::STANDARD.width), px(standard_height)),
+        );
+        assert_eq!(
+            reopened_height(standard, MainLayout::STANDARD, MainLayout::COMPACT),
+            MainLayout::COMPACT.window_height() as f32
         );
     }
 }

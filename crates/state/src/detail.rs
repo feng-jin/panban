@@ -85,7 +85,6 @@ impl PanBanApp {
         let changed = self.detail.symbol.as_ref() != Some(&symbol);
         self.detail.symbol = Some(symbol);
         if changed {
-            self.detail.tab = DetailTab::Intraday;
             self.detail.intraday = LoadState::Idle;
             self.detail.kline = LoadState::Idle;
             self.detail.kline_loaded_at = None;

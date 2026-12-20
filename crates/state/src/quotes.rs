@@ -79,6 +79,7 @@ impl PanBanApp {
                 let updated = self.quotes.apply(quotes);
                 let recovered = self.health.consecutive_failures > 0;
                 self.health.record_success(now);
+                self.source_error = None;
                 if recovered {
                     info!("quote feed recovered");
                 }
@@ -101,6 +102,13 @@ impl PanBanApp {
                 }
             }
         }
+        cx.notify();
+    }
+
+    pub fn retry_quotes(&mut self, cx: &mut Context<Self>) {
+        self.source_error = None;
+        self.request_quotes_now(cx);
+        self.restart_quote_subscription(cx);
         cx.notify();
     }
 
@@ -249,6 +257,7 @@ impl PanBanApp {
         self.quotes.apply(batch.quotes);
         self.data_source = batch.source;
         self.mock_mode = batch.mock;
+        self.source_error = None;
         if batch.fetched_at > 0 {
             self.session = clock::session_state(batch.fetched_at);
             self.health.market_open = self.session.is_open();

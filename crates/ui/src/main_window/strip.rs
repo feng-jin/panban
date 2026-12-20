@@ -1,66 +1,230 @@
-//! The floating window's drag strip and its search overlay.
-//!
-//! There is no title bar any more: the strip is empty, and everything the
-//! chrome used to do lives in the tray menu.
+//! The floating window's drag strip, feed status and transient undo action.
 
 use super::MainWindow;
 use crate::metrics::MainLayout;
 use crate::theme;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::IconName;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::tag::Tag;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use panban_core::FeedStatus;
+use panban_state::PanBanApp;
+
+fn drag_area(id: &'static str, locked: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h_full()
+        .when(!locked, |this| {
+            this.window_control_area(WindowControlArea::Drag)
+        })
+        .on_mouse_down(MouseButton::Left, move |_, window, _| {
+            if !locked {
+                window.start_window_move();
+            }
+        })
+}
+
+fn status_label(app: &PanBanApp, expanded: bool) -> Option<(String, bool)> {
+    if app.watchlist.is_empty() {
+        return None;
+    }
+    let status = app.feed_status();
+    let mut warning = false;
+    let label = if app.quotes.is_empty() {
+        if app.source_error.is_some() {
+            warning = true;
+            "连接异常".to_string()
+        } else {
+            "连接中…".to_string()
+        }
+    } else {
+        match status {
+            FeedStatus::Live if expanded => "行情正常".to_string(),
+            FeedStatus::Live => {
+                if app.is_mock() {
+                    "模拟".to_string()
+                } else {
+                    return None;
+                }
+            }
+            FeedStatus::Closed => app.session.label().to_string(),
+            FeedStatus::Delayed | FeedStatus::Stale | FeedStatus::Offline => {
+                warning = true;
+                status.label().to_string()
+            }
+        }
+    };
+    if app.is_mock() && label != "模拟" {
+        Some((format!("模拟 · {label}"), warning))
+    } else {
+        Some((label, warning))
+    }
+}
 
 impl MainWindow {
-    /// A thin strip that exists only to be grabbed.
-    ///
-    /// The window has no title bar, no buttons and no footer: everything the
-    /// chrome used to do lives in the tray menu, which costs no pixels. What
-    /// is left here is the drag handle, plus a "模拟" badge when the mock
-    /// source is in use.
     pub(super) fn drag_strip(
         &self,
         layout: MainLayout,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let locked = self.app.read(cx).settings.locked;
-        let is_mock = self.app.read(cx).is_mock();
+        let status = status_label(self.app.read(cx), self.status_expanded);
+        let control = (layout.strip - 2.0).max(20.0);
+        let app = self.app.clone();
+
+        let mut handle = drag_area("titlebar-drag", locked);
+        handle = handle
+            .w(px(control))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                theme::caption(cx.theme().muted_foreground, "⋮⋮")
+                    .text_size(rems(layout.secondary_rem)),
+            );
+        let mut spacer = drag_area("titlebar-drag-spacer", locked);
+        spacer = spacer.flex_1().min_w(px(0.0));
+
         div()
-            .id("titlebar-drag")
+            .id("main-strip")
             .h(px(layout.strip))
             .flex_shrink_0()
             .flex()
             .items_center()
-            .justify_end()
             .px(px(layout.strip_pad))
-            // macOS drags through `start_window_move`; Windows has no
-            // platform implementation of it and drags through this hit-test
-            // area instead. Each platform ignores the other, and a view may
-            // not branch on the target, so both are registered.
-            .when(!locked, |this| {
-                this.window_control_area(WindowControlArea::Drag)
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    if this.app.read(cx).settings.locked {
-                        return;
-                    }
-                    window.start_window_move();
-                }),
-            )
-            .when(is_mock, |this| {
+            .child(handle)
+            .when_some(status, |this, (label, warning)| {
                 this.child(
-                    Tag::warning()
+                    Button::new("main-status")
+                        .ghost()
                         .xsmall()
+                        .compact()
+                        .label(label.clone())
                         .text_size(rems(layout.badge_rem))
-                        .child(
-                            theme::caption(cx.theme().muted_foreground, "模拟")
-                                .text_size(rems(layout.badge_rem))
-                                .text_color(cx.theme().warning_foreground),
-                        ),
+                        .text_color(if warning {
+                            cx.theme().warning_foreground
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .accessibility_label(format!("行情状态：{label}"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.status_expanded = !this.status_expanded;
+                            cx.notify();
+                        })),
                 )
             })
+            .child(spacer)
+            .child(
+                Button::new("main-add")
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .icon(IconName::Plus)
+                    .size(px(control))
+                    .accessibility_label("添加自选")
+                    .on_click(move |_, _, cx| {
+                        app.update(cx, |app, cx| app.open_search(cx));
+                    }),
+            )
+    }
+
+    pub(super) fn status_detail(
+        &self,
+        layout: MainLayout,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if !self.status_expanded || self.app.read(cx).watchlist.is_empty() {
+            return None;
+        }
+        let app = self.app.read(cx);
+        let summary = format!(
+            "{} · 最近更新 {}",
+            app.data_source.label(),
+            app.last_update_label
+        );
+        let retry_app = self.app.clone();
+        let settings_app = self.app.clone();
+        Some(
+            div()
+                .id("main-status-detail")
+                .mx(px((layout.body_side * 0.67).max(2.0)))
+                .p(px(layout.body_side + 2.0))
+                .rounded(px(layout.row_radius + 1.0))
+                .bg(cx.theme().muted)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    theme::caption(cx.theme().muted_foreground, summary)
+                        .text_size(rems(layout.badge_rem))
+                        .truncate(),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("main-retry")
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .label("重试")
+                                .on_click(move |_, _, cx| {
+                                    retry_app.update(cx, |app, cx| app.retry_quotes(cx));
+                                }),
+                        )
+                        .child(
+                            Button::new("main-feed-settings")
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .label("行情设置")
+                                .on_click(move |_, _, cx| {
+                                    crate::settings_window::show(settings_app.clone(), cx)
+                                }),
+                        ),
+                ),
+        )
+    }
+
+    pub(super) fn undo_banner(
+        &self,
+        layout: MainLayout,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let label = self.app.read(cx).undo_label()?;
+        let app = self.app.clone();
+        Some(
+            div()
+                .id("main-undo")
+                .mx(px((layout.body_side * 0.67).max(2.0)))
+                .px(px(layout.body_side + 2.0))
+                .py(px(2.0))
+                .rounded(px(layout.row_radius + 1.0))
+                .bg(cx.theme().muted)
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div().flex_1().min_w(px(0.0)).child(
+                        theme::caption(cx.theme().muted_foreground, label)
+                            .text_size(rems(layout.badge_rem))
+                            .truncate(),
+                    ),
+                )
+                .child(
+                    Button::new("main-undo-action")
+                        .ghost()
+                        .xsmall()
+                        .compact()
+                        .label("撤销")
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |app, cx| app.undo_remove(cx));
+                        }),
+                ),
+        )
     }
 }

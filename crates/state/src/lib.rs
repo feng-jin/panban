@@ -191,6 +191,8 @@ pub struct PanBanApp {
     pub detail_opacity: f32,
     pub update: UpdateStatus,
     pub search: SearchState,
+    last_removed: Option<watchlist::RemovedWatchItem>,
+    undo_generation: u64,
     pub detail: DetailState,
     /// True while a watchlist row drag is in flight. Escape must cancel the
     /// drag instead of hiding the window: hiding during GPUI's drag session
@@ -400,6 +402,8 @@ impl PanBanApp {
                 .map(|stored| stored.detail_opacity)
                 .unwrap_or(1.0),
             search: SearchState::default(),
+            last_removed: None,
+            undo_generation: 0,
             detail: DetailState::default(),
             drag_active: false,
             drag_cancel: 0,
@@ -433,16 +437,8 @@ impl PanBanApp {
         };
         let restored = app.restore_persisted_state();
         if restored && app.storage_error.is_none() && !app.profile_initialized {
-            let watchlist_ready = if app.watchlist.is_empty() && app.stored_main_window.is_none() {
-                app.seed_demo_watchlist();
-                app.persist_watchlist()
-            } else {
-                true
-            };
-            if watchlist_ready {
-                app.profile_initialized = true;
-                app.persist_settings();
-            }
+            app.profile_initialized = true;
+            app.persist_settings();
         }
         // The login item on disk is the truth, so a registration removed by
         // hand cannot leave the switch lying.
@@ -461,7 +457,7 @@ impl PanBanApp {
             app.settings.passthrough = false;
             app.persist_settings();
         }
-        // The chart pane is always visible, so start on the first stock.
+        // Keep one valid selection so opening a detail never starts blank.
         if app.detail.symbol.is_none()
             && let Some(first) = app.watchlist.items().first().cloned()
         {
@@ -553,11 +549,12 @@ impl PanBanApp {
     fn handle_platform_event(&mut self, event: PlatformEvent, cx: &mut Context<Self>) {
         match event {
             PlatformEvent::RestoreInteraction => {
+                if !self.shell.is_hidden() && !self.settings.passthrough {
+                    self.hide_main_window(cx);
+                    return;
+                }
                 if self.settings.passthrough {
-                    self.settings.passthrough = false;
-                    self.apply_settings();
-                    self.persist_settings();
-                    cx.notify();
+                    self.set_passthrough(false, cx);
                 }
                 self.show_main_window(cx);
                 self.activate_open_window(cx);
@@ -588,12 +585,9 @@ impl PanBanApp {
                 self.set_locked(locked, cx);
             }
             PlatformEvent::CheckForUpdates => self.check_updates(cx),
-            PlatformEvent::OpenSearch => {
-                self.show_main_window(cx);
-                self.activate_open_window(cx);
-                self.open_search(cx);
-            }
+            PlatformEvent::OpenSearch => self.open_search_from_command(cx),
             PlatformEvent::OpenSettings => {
+                self.show_main_window(cx);
                 self.shell.request(UiRequest::OpenSettings);
                 cx.notify();
             }

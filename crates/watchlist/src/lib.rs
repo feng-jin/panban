@@ -238,6 +238,15 @@ impl Watchlist {
         Ok(self.items.remove(index))
     }
 
+    pub fn restore(&mut self, item: WatchItem, position: usize) -> Result<(), WatchlistError> {
+        if self.contains(&item.symbol) {
+            return Err(WatchlistError::AlreadyWatched(item.symbol.to_string()));
+        }
+        let position = position.min(self.items.len());
+        self.items.insert(position, item);
+        Ok(())
+    }
+
     /// Moves the row at `from` to `to`, clamping both into range.
     pub fn reorder(&mut self, from: usize, to: usize) -> bool {
         if from >= self.items.len() || from == to {
@@ -353,6 +362,30 @@ mod tests {
         ]);
         assert_eq!(list.len(), 1);
         assert_eq!(list.items()[0].name, "a");
+    }
+
+    #[test]
+    fn restore_reinserts_at_the_original_position() {
+        let mut list = Watchlist::new([
+            item("600519", Market::Shanghai, "a"),
+            item("300750", Market::Shenzhen, "b"),
+            item("000001", Market::Shenzhen, "c"),
+        ]);
+        let removed = list
+            .remove(&Symbol::new("300750", Market::Shenzhen))
+            .unwrap();
+        list.restore(removed, 1).unwrap();
+        assert_eq!(
+            list.items()
+                .iter()
+                .map(|item| item.symbol.code.as_str())
+                .collect::<Vec<_>>(),
+            vec!["600519", "300750", "000001"]
+        );
+        assert_eq!(
+            list.restore(item("300750", Market::Shenzhen, "duplicate"), 0),
+            Err(WatchlistError::AlreadyWatched("300750".into()))
+        );
     }
 
     #[test]

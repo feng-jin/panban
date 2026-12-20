@@ -85,9 +85,12 @@ entry. Desktop updates keep the same helper version and registration path.
 | IPC endpoint, daemon lock and stop marker | daemon/client | profile `run/` and lifecycle files |
 
 Shared writes use idempotent add/remove, revision-CAS reorder and field-level
-settings updates. Cache writes reject older data and narrower history. Requested
-and actual adjustment are separate; unsupported adjustment is an error. Mock
-data is explicit and never silently replaces a provider failure in normal CLI use.
+settings updates. Desktop's six-second undo uses the idempotent
+`watchlist.restore` operation to restore the item at its original position in one
+daemon transaction; it is a Desktop interaction primitive, so the CLI exposes
+add/remove/move instead. Cache writes reject older data and narrower history.
+Requested and actual adjustment are separate; unsupported adjustment is an error.
+Mock data is explicit and never silently replaces a provider failure in normal CLI use.
 
 Migration reads `user_version` only after `BEGIN IMMEDIATE`. Dry-run instead uses
 `VACUUM INTO` on a consistent copy and does not require the running daemon's
@@ -113,8 +116,10 @@ refused at handshake rather than allowed to write old data.
 
 ## UI capability ownership
 
-GPUI Kit owns menus, tabs, focus, keyboard navigation, dismissal and
-virtualization. PanBan owns watchlist drag/drop and financial charts.
+GPUI Kit owns menus, tabs, focus, standard keyboard navigation, dismissal and
+shared virtualization. PanBan owns stock-search selection, watchlist drag/drop
+and financial charts. Search results use a fixed-height uniform list so lazy
+row measurement cannot change the scroll geometry during wheel input.
 
 Theme colors, spacing, typography and radii have one home in
 `crates/ui/src/theme.rs`. Desktop views use `cx.theme()` and the rem scale; CLI

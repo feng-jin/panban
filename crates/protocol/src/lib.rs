@@ -43,6 +43,11 @@ pub enum Operation {
         operation_id: String,
         symbol: Symbol,
     },
+    WatchlistRestore {
+        operation_id: String,
+        item: WatchItem,
+        position: usize,
+    },
     WatchlistReorder {
         operation_id: String,
         symbols: Vec<Symbol>,

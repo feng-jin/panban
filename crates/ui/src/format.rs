@@ -61,6 +61,12 @@ pub fn day_label(timestamp_ms: i64) -> String {
         .unwrap_or_else(|| "--".to_string())
 }
 
+pub fn full_date(timestamp_ms: i64) -> String {
+    panban_core::clock::market_time(timestamp_ms)
+        .map(|time| time.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| "----------".to_string())
+}
+
 pub fn full_datetime(timestamp_ms: i64) -> String {
     panban_core::clock::market_time(timestamp_ms)
         .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
@@ -101,6 +107,7 @@ mod tests {
         let ms = 1_796_175_000_000;
         assert_eq!(intraday_time(ms), "09:30");
         assert_eq!(day_label(ms), "12-02");
+        assert_eq!(full_date(ms), "2026-12-02");
         assert_eq!(full_datetime(ms), "2026-12-02 09:30");
     }
 }

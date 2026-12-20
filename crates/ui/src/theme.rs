@@ -265,7 +265,7 @@ pub fn setting_row(
         .id(title)
         .flex()
         .items_center()
-        .gap_4()
+        .gap_3()
         .py_2()
         .child(
             div()
@@ -275,7 +275,7 @@ pub fn setting_row(
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .child(text(title).text_sm())
+                .child(text(title).text_sm().font_weight(FontWeight::NORMAL))
                 .child(
                     caption(cx.theme().muted_foreground, subtitle)
                         .text_xs()
