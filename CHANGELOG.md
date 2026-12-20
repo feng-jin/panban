@@ -3,19 +3,25 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
-## [0.6.0] - 2026-12-19
+## [0.7.0] - 2026-12-20
 
 ### Added
 
 - Upgrade GPUI Kit to 1.0 and put the view layer on the framework's terms
 - Add daemon-backed CLI and TUI clients
 - Let desktop manage the cli
+- Refine desktop watchlist and settings interactions
+
+### Changed
+
+- Unify desktop around daemon snapshots
 
 ### Documentation
 
 - Record verified Eastmoney chart responses
 - Record Windows daemon validation
 - Record Windows 0.6.0 data preservation
+- Record desktop cli and update validation
 
 ### Fixed
 
@@ -42,6 +48,7 @@ section, trimmed.
 - Handle terminal key releases and initial quotes
 - Expose settings and restore terminal snapshots
 - Keep desktop cli controls accessible
+- Document cli commands and agent contracts
 
 ## [0.5.1] - 2026-12-08
 
