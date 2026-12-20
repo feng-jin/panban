@@ -10,3 +10,4 @@ description = "Chart data models and normalisation for PanBan."
 [dependencies]
 panban-watchlist.workspace = true
 serde.workspace = true
+thiserror.workspace = true

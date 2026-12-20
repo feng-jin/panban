@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "PanBan's application state: watchlist, quotes, feed health, settings and persistence."
+description = "Desktop interaction state, daemon orchestration and desktop.json."
 
 [dependencies]
 gpui-kit.workspace = true
@@ -15,11 +15,15 @@ panban-protocol.workspace = true
 panban-core.workspace = true
 panban-chart.workspace = true
 panban-watchlist.workspace = true
-panban-storage.workspace = true
 panban-updater.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 # The orchestration tests build a real `PanBanApp` against GPUI's headless test
 # platform instead of inventing a second state container.
 gpui-kit = { workspace = true, features = ["test-support"] }
+panban-ipc.workspace = true

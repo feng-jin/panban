@@ -1,11 +1,11 @@
 //! Contract probe: prints raw Eastmoney JSON through the app's HTTP stack.
 //!
-//! Run with `cargo run -p panban-eastmoney --example probe`.
+//! Run with `cargo run -p panban-eastmoney --example eastmoney-probe`.
 
-use futures_lite::future::block_on;
 use panban_eastmoney::{BASE_HIST, BASE_PUSH, EastmoneyClient};
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let client = EastmoneyClient::new().expect("client");
     let endpoints: [(&str, Vec<(&str, String)>); 3] = [
         (
@@ -54,11 +54,11 @@ fn main() {
             "trends2" => format!("{BASE_PUSH}/api/qt/stock/trends2/get"),
             _ => format!("{BASE_PUSH}/api/qt/ulist.np/get"),
         };
-        let result = block_on(client.get_json_public(&url, &params));
+        let result = client.get_json_public(&url, &params).await;
         match result {
             Ok(value) => {
-                let text = serde_json::to_string(&value).unwrap_or_default();
-                std::fs::write(format!("/tmp/em_{name}.json"), &text).ok();
+                let text = serde_json::to_string(&value).expect("serializable JSON");
+                std::fs::write(format!("/tmp/em_{name}.json"), &text).expect("write probe output");
                 println!("{name}: OK ({} bytes)", text.len());
             }
             Err(error) => println!("{name}: {error}"),

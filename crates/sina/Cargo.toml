@@ -19,4 +19,8 @@ tracing.workspace = true
 chrono.workspace = true
 
 [dev-dependencies]
-futures-lite.workspace = true
+tokio.workspace = true
+
+[[example]]
+name = "sina-probe"
+path = "examples/probe.rs"

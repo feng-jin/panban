@@ -168,12 +168,13 @@ impl MarketData for MockMarketData {
                 });
             }
 
-            Ok(IntradayData {
+            IntradayData {
                 symbol: symbol.clone(),
                 pre_close,
                 points,
             }
-            .sanitize())
+            .normalize()
+            .map_err(|error| MarketError::Decode(error.to_string()))
         })
     }
 
@@ -213,12 +214,13 @@ impl MarketData for MockMarketData {
                 });
             }
 
-            Ok(KlineData {
+            KlineData {
                 symbol: symbol.clone(),
                 adjustment,
                 bars,
             }
-            .sanitize())
+            .normalize()
+            .map_err(|error| MarketError::Decode(error.to_string()))
         })
     }
 }
@@ -257,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn intraday_is_sanitised_and_has_a_pre_close() {
+    fn intraday_is_normalized_and_has_a_pre_close() {
         let mock = MockMarketData::new();
         let symbol = Symbol::new("600519", Market::Shanghai);
         let data = futures_lite::future::block_on(mock.intraday(&symbol)).unwrap();

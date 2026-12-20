@@ -11,8 +11,8 @@ use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Siz
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::{DataSource, Direction};
-use panban_platform::{NativeWindow, WindowController, cli_install::CliRegistrationState};
-use tracing::{error, info, warn};
+use panban_platform::cli_install::CliRegistrationState;
+use tracing::{error, info};
 
 use crate::{rows, theme};
 use panban_state::{DisplayStyle, PanBanApp, REFRESH_CHOICES};
@@ -98,7 +98,6 @@ pub struct SettingsWindow {
     detail_opacity: Entity<SliderState>,
     scroll: ScrollHandle,
     resize_generation: u64,
-    native: Option<NativeWindow>,
     floating: bool,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
@@ -188,16 +187,15 @@ impl SettingsWindow {
 
         info!("opening the settings window");
         let floating = app.read(cx).settings.always_on_top;
-        let native = crate::window_shell::adopt(window, "settings");
+        if let Some(native) = crate::window_shell::adopt(window, "settings") {
+            let handle = window.window_handle();
+            app.update(cx, |app, _| app.attach_settings_window(native, handle));
+        }
         let observe = cx.observe(&app, move |this, app, cx| {
             let floating = app.read(cx).settings.always_on_top;
             if floating != this.floating {
                 this.floating = floating;
-                if let Some(native) = &this.native
-                    && let Err(error) = native.set_always_on_top(floating)
-                {
-                    warn!(%error, "failed to change the settings window level");
-                }
+                app.update(cx, |app, _| app.apply_settings_window_level());
             }
             cx.notify();
         });
@@ -208,7 +206,6 @@ impl SettingsWindow {
             detail_opacity,
             scroll: ScrollHandle::new(),
             resize_generation: 0,
-            native,
             floating,
             _observe: observe,
             _subscriptions: vec![subscription, detail_subscription, keys],
@@ -1066,10 +1063,13 @@ impl Render for SettingsWindow {
 
 pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     if let Some(handle) = app.read(cx).settings_window() {
-        handle
+        if handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
-            .ok();
-        return;
+            .is_ok()
+        {
+            return;
+        }
+        app.update(cx, |app, _| app.release_closed_window(handle.window_id()));
     }
 
     let available_height = cx
@@ -1091,7 +1091,6 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     });
     cx.spawn(async move |cx| match opened.await {
         Ok((handle, _view)) => {
-            app.update(cx, |app, _| app.set_settings_window(Some(handle)));
             let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
         }
         Err(error) => error!(%error, "failed to open the settings window"),

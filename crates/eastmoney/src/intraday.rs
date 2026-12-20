@@ -1,9 +1,8 @@
 //! Intraday series (`trends2/get`).
 //!
-//! `fields2` defines the column order of `data.trends`; we request exactly
-//! `time,price,volume,amount,avg` and parse in that order. Rows with an
-//! unparseable column are dropped rather than guessed at; the chart data layer
-//! then sorts and de-duplicates what survives.
+//! fields2` defines the column order of `data.trends`; we request exactly
+//! `time,price,volume,amount,avg` and parse in that order. Invalid rows return a
+//! decode error; valid series are sorted and de-duplicated by the chart model.
 
 use serde_json::Value;
 
@@ -22,12 +21,7 @@ pub async fn intraday(
     client: &EastmoneyClient,
     symbol: &Symbol,
 ) -> Result<IntradayData, EastmoneyError> {
-    let client = client.clone();
-    let symbol = symbol.clone();
-    let worker = client.clone();
-    client
-        .spawn(async move { fetch(&worker, &symbol).await })
-        .await
+    fetch(client, symbol).await
 }
 
 async fn fetch(client: &EastmoneyClient, symbol: &Symbol) -> Result<IntradayData, EastmoneyError> {
@@ -47,44 +41,39 @@ async fn fetch(client: &EastmoneyClient, symbol: &Symbol) -> Result<IntradayData
 
 pub fn parse_trends(body: &Value, symbol: &Symbol) -> Result<IntradayData, EastmoneyError> {
     let data = envelope_data(body)?;
-    let pre_close = number(data, "preClose").unwrap_or(0.0);
+    let pre_close = number(data, "preClose")
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .ok_or_else(|| EastmoneyError::Decode("分时数据缺少有效 preClose".into()))?;
     let Some(rows) = data.get("trends").and_then(Value::as_array) else {
         return Err(EastmoneyError::Empty);
     };
 
     let mut points = Vec::with_capacity(rows.len());
     for row in rows {
-        let Some(row) = row.as_str() else {
-            continue;
-        };
+        let row = row
+            .as_str()
+            .ok_or_else(|| EastmoneyError::Decode("分时记录不是字符串".into()))?;
         let mut columns = row.split(',');
-        let Some(timestamp_text) = columns.next() else {
-            continue;
-        };
-        let Some(timestamp) = parse_timestamp(timestamp_text, true) else {
-            continue;
-        };
-        // Remaining columns follow `fields2` order: price, volume, amount, avg.
-        let values: Option<Vec<f64>> = columns
+        let timestamp_text = columns
+            .next()
+            .ok_or_else(|| EastmoneyError::Decode("分时记录缺少时间".into()))?;
+        let timestamp = parse_timestamp(timestamp_text, true)
+            .ok_or_else(|| EastmoneyError::Decode("分时记录时间无效".into()))?;
+        let values: Vec<f64> = columns
             .take(COLUMNS - 1)
-            .map(|column| column.trim().parse::<f64>().ok())
-            .collect();
-        let Some(values) = values else {
-            continue;
-        };
-        if values.len() < COLUMNS - 1 {
-            continue;
+            .map(|column| column.trim().parse::<f64>())
+            .collect::<Result<_, _>>()
+            .map_err(|error| EastmoneyError::Decode(format!("分时记录数值无效：{error}")))?;
+        if values.len() != COLUMNS - 1 || values.iter().any(|value| !value.is_finite()) {
+            return Err(EastmoneyError::Decode("分时记录列数或数值无效".into()));
         }
         let (price, volume, amount, avg) = (values[0], values[1], values[2], values[3]);
-        if !price.is_finite() || price <= 0.0 {
-            continue;
-        }
         points.push(IntradayPoint {
             timestamp,
             price,
-            avg_price: if avg > 0.0 { avg } else { price },
-            volume: volume.max(0.0),
-            amount: amount.max(0.0),
+            avg_price: avg,
+            volume,
+            amount,
         });
     }
 
@@ -92,16 +81,13 @@ pub fn parse_trends(body: &Value, symbol: &Symbol) -> Result<IntradayData, Eastm
         return Err(EastmoneyError::Empty);
     }
 
-    Ok(IntradayData {
+    IntradayData {
         symbol: symbol.clone(),
-        pre_close: if pre_close > 0.0 {
-            pre_close
-        } else {
-            points[0].price
-        },
+        pre_close,
         points,
     }
-    .sanitize())
+    .normalize()
+    .map_err(|error| EastmoneyError::Decode(error.to_string()))
 }
 
 #[cfg(test)]
@@ -121,12 +107,11 @@ mod tests {
         "trends":[
             "2026-12-02 09:30,1481.00,1200,1777200.00,1481.00",
             "2026-12-02 09:31,1482.50,900,1334250.00,1481.68",
-            "2026-12-02 09:32,-,0,0.00,0",
             "2026-12-02 09:33,1483.00,600,889800.00,1481.94"
         ]}}"#;
 
     #[test]
-    fn skips_invalid_rows_and_keeps_the_series() {
+    fn parses_valid_rows_and_sorts_the_series() {
         let body: Value = serde_json::from_str(TRENDS).unwrap();
         let data = parse_trends(&body, &symbol()).unwrap();
         assert_eq!(data.points.len(), 3);
@@ -155,12 +140,14 @@ mod tests {
     }
 
     #[test]
-    fn pre_close_falls_back_to_first_price() {
+    fn missing_pre_close_is_an_error() {
         let body: Value = serde_json::json!({"rc":0,"data":{
             "preClose":"-",
             "trends":["2026-12-02 09:30,10.5,10,100.0,10.5"]
         }});
-        let data = parse_trends(&body, &symbol()).unwrap();
-        assert!((data.pre_close - 10.5).abs() < 1e-9);
+        assert!(matches!(
+            parse_trends(&body, &symbol()),
+            Err(EastmoneyError::Decode(_))
+        ));
     }
 }

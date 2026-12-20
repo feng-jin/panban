@@ -1,22 +1,21 @@
 //! Contract probe: prints the daily series the chart would draw.
 //!
-//! Run with `cargo run -p panban-sina --example probe -- 002086`.
+//! Run with `cargo run -p panban-sina --example sina-probe -- 002086`.
 //! The last bars are printed oldest first; the newest one is the session in
 //! progress, built from Sina's own snapshot. If today is a trading day and the
 //! newest line is dated yesterday, the merge is broken.
 
-use futures_lite::future::block_on;
 use panban_chart::Adjustment;
 use panban_core::MarketData;
 use panban_sina::SinaClient;
-use panban_watchlist::{Market, Symbol};
+use panban_watchlist::Symbol;
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let code = std::env::args().nth(1).unwrap_or_else(|| "600519".into());
-    let market = Market::infer_from_code(&code).unwrap_or(Market::Shanghai);
-    let symbol = Symbol::new(code, market);
+    let symbol = Symbol::parse(&code).expect("valid A-share symbol");
     let client = SinaClient::new().expect("sina client");
-    match block_on(client.kline(&symbol, 5, Adjustment::None)) {
+    match client.kline(&symbol, 5, Adjustment::None).await {
         Ok(data) => {
             println!(
                 "{} bars={} adjustment={}",
@@ -27,7 +26,7 @@ fn main() {
             for bar in &data.bars {
                 let day = panban_core::clock::market_time(bar.timestamp)
                     .map(|time| time.format("%Y-%m-%d").to_string())
-                    .unwrap_or_default();
+                    .expect("valid bar timestamp");
                 println!(
                     "{day}  open {:>9.2}  high {:>9.2}  low {:>9.2}  close {:>9.2}  volume {:>12.0}",
                     bar.open, bar.high, bar.low, bar.close, bar.volume

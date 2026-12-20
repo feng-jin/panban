@@ -133,13 +133,7 @@ impl PanBanApp {
             }
             return;
         }
-        let Some(client) = self.client.clone() else {
-            self.update_failed(
-                panban_updater::UpdateError::Install("更新客户端不可用".into()),
-                cx,
-            );
-            return;
-        };
+        let client = self.client.clone();
         let had_subscription = self.quote_subscription_task.take().is_some();
         cx.spawn(async move |this, cx| {
             let stopped = match client.stop_for_update().await {

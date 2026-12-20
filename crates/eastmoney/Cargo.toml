@@ -18,4 +18,8 @@ tracing.workspace = true
 chrono.workspace = true
 
 [dev-dependencies]
-futures-lite.workspace = true
+tokio.workspace = true
+
+[[example]]
+name = "eastmoney-probe"
+path = "examples/probe.rs"

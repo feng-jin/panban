@@ -34,6 +34,8 @@ Symbols are strings. Bare six-digit A-share codes and Eastmoney secids such as `
 
 Every JSON response has `output_version`. Quote responses also carry `source`, `as_of`, `fetched_at`, `cached`, `stale`, and `mock`. Treat `stale: true` as stale input for any time-sensitive conclusion. A normal invocation never falls back to mock data; `mock: true` requires explicit mock configuration.
 
+Intraday and K-line responses wrap their series in `data` and carry `source`, `fetched_at`, `cached`, `stale`, and optional `warning`. A cached response with `stale: true` means the live provider request failed; report the warning and do not describe the series as freshly retrieved.
+
 Use `--source eastmoney` or `--source sina` for a one-shot override. This does not change the persisted shared source. Sina only supports unadjusted K-line data; an unsupported adjustment is an error, not silently substituted data.
 
 ## Change shared state

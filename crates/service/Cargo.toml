@@ -12,10 +12,8 @@ panban-core.workspace = true
 panban-watchlist.workspace = true
 panban-chart.workspace = true
 panban-storage.workspace = true
-panban-ipc.workspace = true
 panban-protocol.workspace = true
 tokio.workspace = true
-tokio-util = { workspace = true }
 tracing.workspace = true
 uuid.workspace = true
 

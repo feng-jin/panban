@@ -2,7 +2,6 @@
 
 use std::{io, time::Duration};
 
-use panban_core::DataSource;
 use panban_ipc::{Connection, Endpoint, Listener, Profile, ProfileLock};
 use panban_protocol::{
     ErrorCode, Event, EventKind, Operation, ProtocolError, Request, Response, ResponseData,
@@ -53,7 +52,11 @@ pub fn migrate(profile: &Profile, dry_run: bool) -> io::Result<MigrationReport> 
     let copy = profile
         .run_dir()
         .join(format!("migration-dry-run-{}.sqlite3", std::process::id()));
-    let _ = std::fs::remove_file(&copy);
+    match std::fs::remove_file(&copy) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     source
         .copy_for_migration(&copy)
         .map_err(|error| io::Error::other(error.to_string()))?;
@@ -77,7 +80,7 @@ async fn run_locked(
     provider_factory: ProviderFactory,
     _lock: ProfileLock,
 ) -> io::Result<()> {
-    let service = ServiceHandle::open(&profile, provider_factory)
+    let service = ServiceHandle::open(profile.database_path(), provider_factory)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.message))?;
     let endpoint = Endpoint::new(profile);
     let mut listener = Listener::bind(&endpoint)?;
@@ -181,11 +184,16 @@ async fn handle_connection(
                 .await
             {
                 Ok(subscription) => {
+                    let mut snapshot = subscription.initial;
+                    snapshot
+                        .quotes
+                        .quotes
+                        .retain(|quote| symbols.contains(&quote.symbol));
                     let response = Response::ok(
                         request_id,
                         ResponseData::Subscribed {
                             subscription_id: subscription.id.clone(),
-                            snapshot: subscription.initial,
+                            snapshot,
                         },
                     );
                     let subscription_id = subscription.id.clone();
@@ -197,7 +205,6 @@ async fn handle_connection(
                                 subscription_id.clone(),
                                 subscription.events,
                                 symbols,
-                                source,
                                 shutdown,
                             )
                             .await
@@ -250,6 +257,7 @@ async fn dispatch(
         Operation::Status => Ok(ResponseData::Status(
             service.status().await.map_err(ProtocolError::from)?,
         )),
+        Operation::Snapshot => Ok(ResponseData::Snapshot(service.snapshot().await)),
         Operation::Shutdown => {
             service.stop();
             Ok(ResponseData::Shutdown)
@@ -273,25 +281,26 @@ async fn dispatch(
                 "settings.get",
                 "settings.update",
                 "health.get",
+                "state.snapshot",
             ]
             .into_iter()
             .map(str::to_owned)
             .collect(),
         )),
         Operation::WatchlistList => Ok(ResponseData::Watchlist(service.watchlist().await)),
-        Operation::WatchlistAdd { item, .. } => Ok(ResponseData::Watchlist(
+        Operation::WatchlistAdd { item } => Ok(ResponseData::Watchlist(
             service
                 .add_watchlist(item)
                 .await
                 .map_err(ProtocolError::from)?,
         )),
-        Operation::WatchlistRemove { symbol, .. } => Ok(ResponseData::Watchlist(
+        Operation::WatchlistRemove { symbol } => Ok(ResponseData::Watchlist(
             service
                 .remove_watchlist(&symbol)
                 .await
                 .map_err(ProtocolError::from)?,
         )),
-        Operation::WatchlistRestore { item, position, .. } => Ok(ResponseData::Watchlist(
+        Operation::WatchlistRestore { item, position } => Ok(ResponseData::Watchlist(
             service
                 .restore_watchlist(item, position)
                 .await
@@ -300,7 +309,6 @@ async fn dispatch(
         Operation::WatchlistReorder {
             symbols,
             base_revision,
-            ..
         } => Ok(ResponseData::Watchlist(
             service
                 .reorder_watchlist(&symbols, base_revision)
@@ -368,7 +376,6 @@ async fn stream_events(
     subscription_id: String,
     mut events: tokio::sync::broadcast::Receiver<Event>,
     symbols: Vec<Symbol>,
-    source: Option<DataSource>,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
     loop {
@@ -382,11 +389,6 @@ async fn stream_events(
             result = events.recv() => {
                 match result {
                     Ok(mut event) => {
-                        if !matches!(&event.kind, EventKind::Quotes(batch) if batch.source == source.unwrap_or(batch.source))
-                            && matches!(event.kind, EventKind::Quotes(_))
-                        {
-                            continue;
-                        }
                         if let EventKind::Quotes(batch) = &mut event.kind {
                             batch.quotes.retain(|quote| symbols.contains(&quote.symbol));
                         }

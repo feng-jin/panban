@@ -15,25 +15,13 @@ use crate::kline::{fetch_bars, parse_day};
 use crate::quote;
 
 pub async fn intraday(client: &SinaClient, symbol: &Symbol) -> Result<IntradayData, SinaError> {
-    let worker = client.clone();
-    let wanted = symbol.clone();
-    client
-        .spawn(async move {
-            // Snapshot gives both the previous close and the display name; one
-            // extra request is cheaper than a second K-line call.
-            let snapshot = quote::quotes(&worker, std::slice::from_ref(&wanted))
-                .await
-                .ok()
-                .and_then(|quotes| quotes.into_iter().next());
-            let pre_close = snapshot
-                .as_ref()
-                .map(|quote| quote.prev_close)
-                .unwrap_or(0.0);
-
-            let raw = fetch_bars(&worker, &wanted, 1, 250).await?;
-            build_intraday(&wanted, pre_close, raw)
-        })
-        .await
+    let snapshot = quote::quotes(client, std::slice::from_ref(symbol))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(SinaError::Empty)?;
+    let raw = fetch_bars(client, symbol, 1, 250).await?;
+    build_intraday(symbol, snapshot.prev_close, raw)
 }
 
 fn build_intraday(
@@ -41,6 +29,9 @@ fn build_intraday(
     pre_close: f64,
     raw: Vec<crate::kline::RawBar>,
 ) -> Result<IntradayData, SinaError> {
+    if !pre_close.is_finite() || pre_close <= 0.0 {
+        return Err(SinaError::Decode("分时数据缺少有效昨收".into()));
+    }
     let Some(last_day) = raw
         .last()
         .and_then(|bar| bar.day.get(..10))
@@ -56,11 +47,10 @@ fn build_intraday(
         if !bar.day.starts_with(&last_day) {
             continue;
         }
-        let Some(timestamp) = parse_day(&bar.day) else {
-            continue;
-        };
-        cumulative_shares += bar.volume_shares.max(0.0);
-        cumulative_amount += bar.amount.unwrap_or(0.0).max(0.0);
+        let timestamp =
+            parse_day(&bar.day).ok_or_else(|| SinaError::Decode("分时记录时间无效".into()))?;
+        cumulative_shares += bar.volume_shares;
+        cumulative_amount += bar.amount.unwrap_or(0.0);
         let avg_price = if cumulative_shares > 0.0 {
             cumulative_amount / cumulative_shares
         } else {
@@ -70,8 +60,8 @@ fn build_intraday(
             timestamp,
             price: bar.close,
             avg_price,
-            volume: (bar.volume_shares / 100.0).max(0.0),
-            amount: bar.amount.unwrap_or(0.0).max(0.0),
+            volume: bar.volume_shares / 100.0,
+            amount: bar.amount.unwrap_or(0.0),
         });
     }
 
@@ -79,17 +69,13 @@ fn build_intraday(
         return Err(SinaError::Empty);
     }
 
-    let pre_close = if pre_close > 0.0 {
-        pre_close
-    } else {
-        points[0].price
-    };
-    Ok(IntradayData {
+    IntradayData {
         symbol: symbol.clone(),
         pre_close,
         points,
     }
-    .sanitize())
+    .normalize()
+    .map_err(|error| SinaError::Decode(error.to_string()))
 }
 
 #[cfg(test)]
@@ -131,15 +117,15 @@ mod tests {
     }
 
     #[test]
-    fn pre_close_falls_back_to_first_price() {
+    fn missing_pre_close_is_an_error() {
         let raw = vec![bar("2026-12-02 09:31:00", 9.5, 100.0, 950.0)];
-        let data = build_intraday(&Symbol::new("600519", Market::Shanghai), 0.0, raw).unwrap();
-        assert!((data.pre_close - 9.5).abs() < 1e-9);
+        let result = build_intraday(&Symbol::new("600519", Market::Shanghai), 0.0, raw);
+        assert!(matches!(result, Err(SinaError::Decode(_))));
     }
 
     #[test]
     fn empty_series_is_empty_error() {
-        let result = build_intraday(&Symbol::new("600519", Market::Shanghai), 0.0, Vec::new());
+        let result = build_intraday(&Symbol::new("600519", Market::Shanghai), 10.0, Vec::new());
         assert!(matches!(result, Err(SinaError::Empty)));
     }
 }

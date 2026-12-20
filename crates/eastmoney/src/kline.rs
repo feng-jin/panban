@@ -25,12 +25,7 @@ pub async fn kline(
     limit: usize,
     adjustment: Adjustment,
 ) -> Result<KlineData, EastmoneyError> {
-    let client = client.clone();
-    let symbol = symbol.clone();
-    let worker = client.clone();
-    client
-        .spawn(async move { fetch(&worker, &symbol, limit, adjustment).await })
-        .await
+    fetch(client, symbol, limit, adjustment).await
 }
 
 async fn fetch(
@@ -67,40 +62,34 @@ pub fn parse_klines(
 
     let mut bars = Vec::with_capacity(rows.len());
     for row in rows {
-        let Some(row) = row.as_str() else {
-            continue;
-        };
+        let row = row
+            .as_str()
+            .ok_or_else(|| EastmoneyError::Decode("日K记录不是字符串".into()))?;
         let mut columns = row.split(',');
-        let Some(date) = columns.next() else {
-            continue;
-        };
-        let Some(timestamp) = parse_timestamp(date, false) else {
-            continue;
-        };
-        let values: Option<Vec<f64>> = columns
+        let date = columns
+            .next()
+            .ok_or_else(|| EastmoneyError::Decode("日K记录缺少日期".into()))?;
+        let timestamp = parse_timestamp(date, false)
+            .ok_or_else(|| EastmoneyError::Decode("日K记录日期无效".into()))?;
+        let values: Vec<f64> = columns
             .take(COLUMNS - 1)
-            .map(|column| column.trim().parse::<f64>().ok())
-            .collect();
-        let Some(values) = values else {
-            continue;
-        };
-        if values.len() < COLUMNS - 1 {
-            continue;
+            .map(|column| column.trim().parse::<f64>())
+            .collect::<Result<_, _>>()
+            .map_err(|error| EastmoneyError::Decode(format!("日K记录数值无效：{error}")))?;
+        if values.len() != COLUMNS - 1 || values.iter().any(|value| !value.is_finite()) {
+            return Err(EastmoneyError::Decode("日K记录列数或数值无效".into()));
         }
         let (open, close, high, low, volume, amount) = (
             values[0], values[1], values[2], values[3], values[4], values[5],
         );
-        if open <= 0.0 || close <= 0.0 || high <= 0.0 || low <= 0.0 {
-            continue;
-        }
         bars.push(Bar {
             timestamp,
             open,
             close,
             high,
             low,
-            volume: volume.max(0.0),
-            amount: amount.max(0.0),
+            volume,
+            amount,
         });
     }
 
@@ -108,12 +97,13 @@ pub fn parse_klines(
         return Err(EastmoneyError::Empty);
     }
 
-    Ok(KlineData {
+    KlineData {
         symbol: symbol.clone(),
         adjustment,
         bars,
     }
-    .sanitize())
+    .normalize()
+    .map_err(|error| EastmoneyError::Decode(error.to_string()))
 }
 
 #[cfg(test)]
@@ -176,14 +166,14 @@ mod tests {
     }
 
     #[test]
-    fn malformed_rows_are_skipped() {
+    fn malformed_rows_are_errors() {
         let body: Value = serde_json::json!({"rc":0,"data":{"klines":[
             "2026-12-02,1.0,2.0,2.5,0.9,100,1000",
-            "bad-date,1,2,3,4,5,6",
-            "2026-12-03,1,2,x,4,5,6",
-            "2026-12-04,0,2,3,4,5,6"
+            "bad-date,1,2,3,4,5,6"
         ]}});
-        let data = parse_klines(&body, &symbol(), Adjustment::Forward).unwrap();
-        assert_eq!(data.bars.len(), 1);
+        assert!(matches!(
+            parse_klines(&body, &symbol(), Adjustment::Forward),
+            Err(EastmoneyError::Decode(_))
+        ));
     }
 }

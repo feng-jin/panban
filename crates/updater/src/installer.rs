@@ -175,7 +175,11 @@ mod macos {
             let _ = std::fs::remove_dir_all(&backup);
             std::fs::rename(&bundle, &backup).map_err(|e| UpdateError::Install(e.to_string()))?;
             if let Err(error) = std::fs::rename(&new_bundle, &bundle) {
-                let _ = std::fs::rename(&backup, &bundle);
+                if let Err(rollback_error) = std::fs::rename(&backup, &bundle) {
+                    return Err(UpdateError::Install(format!(
+                        "更新替换失败：{error}；恢复原应用也失败：{rollback_error}"
+                    )));
+                }
                 return Err(UpdateError::Install(error.to_string()));
             }
             let _ = std::fs::remove_dir_all(&staging);

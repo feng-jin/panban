@@ -23,24 +23,14 @@ const QUOTE_FIELDS: &str = "f43,f44,f45,f46,f47,f48,f57,f58,f60,f168,f169,f170";
 const BATCH_FIELDS: &str = "f2,f3,f4,f5,f6,f8,f12,f13,f14,f15,f16,f17,f18";
 
 pub async fn quote(client: &EastmoneyClient, symbol: &Symbol) -> Result<Quote, EastmoneyError> {
-    let client = client.clone();
-    let symbol = symbol.clone();
-    let worker = client.clone();
-    client
-        .spawn(async move { fetch_single(&worker, &symbol).await })
-        .await
+    fetch_single(client, symbol).await
 }
 
 pub async fn quotes(
     client: &EastmoneyClient,
     symbols: &[Symbol],
 ) -> Result<Vec<Quote>, EastmoneyError> {
-    let client = client.clone();
-    let symbols = symbols.to_vec();
-    let worker = client.clone();
-    client
-        .spawn(async move { fetch_many(&worker, &symbols).await })
-        .await
+    fetch_many(client, symbols).await
 }
 
 async fn fetch_single(client: &EastmoneyClient, symbol: &Symbol) -> Result<Quote, EastmoneyError> {
@@ -70,7 +60,10 @@ async fn fetch_many(
             Ok(quotes) => split_missing(chunk, quotes),
             // A shape/transport mismatch still falls back to the verified
             // single-quote endpoint for the whole chunk.
-            Err(_) => (Vec::new(), chunk.to_vec()),
+            Err(error) => {
+                debug!(%error, "batch quote request failed; retrying symbols individually");
+                (Vec::new(), chunk.to_vec())
+            }
         };
         collected.append(&mut quotes);
 
@@ -137,23 +130,45 @@ async fn fetch_batch(
     parse_batch(&body, symbols)
 }
 
+fn quote_number(object: &Value, key: &str, traded: bool) -> Result<f64, EastmoneyError> {
+    match number(object, key) {
+        Some(value) if value.is_finite() && value >= 0.0 => Ok(value),
+        None if !traded => Ok(0.0),
+        _ => Err(EastmoneyError::Decode(format!("行情字段 {key} 无效"))),
+    }
+}
+
 pub fn parse_quote(body: &Value, symbol: &Symbol) -> Result<Quote, EastmoneyError> {
     let data = envelope_data(body)?;
     let last = number(data, "f43").unwrap_or(0.0);
-    if last <= 0.0 && number(data, "f60").unwrap_or(0.0) <= 0.0 {
-        // Suspended or pre-open: no trade and no previous close either.
+    let prev_close = number(data, "f60").unwrap_or(0.0);
+    if last <= 0.0 && prev_close <= 0.0 {
         return Err(EastmoneyError::Empty);
+    }
+    let traded = last > 0.0;
+    if !last.is_finite() || last < 0.0 || !prev_close.is_finite() || prev_close <= 0.0 {
+        return Err(EastmoneyError::Decode("最新价或昨收无效".into()));
+    }
+    let name =
+        text(data, "f58").ok_or_else(|| EastmoneyError::Decode("行情缺少股票名称".into()))?;
+    let open = quote_number(data, "f46", traded)?;
+    let high = quote_number(data, "f44", traded)?;
+    let low = quote_number(data, "f45", traded)?;
+    let volume = quote_number(data, "f47", traded)?;
+    let amount = quote_number(data, "f48", traded)?;
+    if traded && (open <= 0.0 || high < open.max(last).max(low) || low > open.min(last)) {
+        return Err(EastmoneyError::Decode("行情 OHLC 关系无效".into()));
     }
     Ok(Quote {
         symbol: symbol.clone(),
-        name: text(data, "f58").unwrap_or_else(|| symbol.code.clone()),
-        last: last.max(0.0),
-        prev_close: number(data, "f60").unwrap_or(0.0),
-        open: number(data, "f46").unwrap_or(0.0),
-        high: number(data, "f44").unwrap_or(0.0),
-        low: number(data, "f45").unwrap_or(0.0),
-        volume: number(data, "f47").unwrap_or(0.0),
-        amount: number(data, "f48").unwrap_or(0.0),
+        name,
+        last,
+        prev_close,
+        open,
+        high,
+        low,
+        volume,
+        amount,
         turnover: number(data, "f168"),
         updated_at: panban_core::clock::now_ms(),
     })
@@ -193,16 +208,30 @@ pub fn parse_batch(body: &Value, requested: &[Symbol]) -> Result<Vec<Quote>, Eas
         if last <= 0.0 && prev_close <= 0.0 {
             continue;
         }
+        let traded = last > 0.0;
+        if !last.is_finite() || last < 0.0 || !prev_close.is_finite() || prev_close <= 0.0 {
+            return Err(EastmoneyError::Decode("批量行情最新价或昨收无效".into()));
+        }
+        let name = text(row, "f14")
+            .ok_or_else(|| EastmoneyError::Decode("批量行情缺少股票名称".into()))?;
+        let open = quote_number(row, "f17", traded)?;
+        let high = quote_number(row, "f15", traded)?;
+        let low = quote_number(row, "f16", traded)?;
+        let volume = quote_number(row, "f5", traded)?;
+        let amount = quote_number(row, "f6", traded)?;
+        if traded && (open <= 0.0 || high < open.max(last).max(low) || low > open.min(last)) {
+            return Err(EastmoneyError::Decode("批量行情 OHLC 关系无效".into()));
+        }
         quotes.push(Quote {
             symbol: symbol.clone(),
-            name: text(row, "f14").unwrap_or_else(|| symbol.code.clone()),
-            last: last.max(0.0),
+            name,
+            last,
             prev_close,
-            open: number(row, "f17").unwrap_or(0.0),
-            high: number(row, "f15").unwrap_or(0.0),
-            low: number(row, "f16").unwrap_or(0.0),
-            volume: number(row, "f5").unwrap_or(0.0),
-            amount: number(row, "f6").unwrap_or(0.0),
+            open,
+            high,
+            low,
+            volume,
+            amount,
             turnover: number(row, "f8"),
             updated_at: panban_core::clock::now_ms(),
         });
@@ -259,7 +288,7 @@ mod tests {
             Symbol::new("920799", Market::Beijing),
         ];
         let array: Value = serde_json::json!({"rc":0,"data":{"total":2,"diff":[
-            {"f2":12.34,"f3":1.2,"f12":"000001","f13":0,"f14":"平安银行","f15":12.5,"f16":12.1,"f17":12.2,"f18":12.19},
+            {"f2":12.34,"f3":1.2,"f5":1000,"f6":12340000,"f12":"000001","f13":0,"f14":"平安银行","f15":12.5,"f16":12.1,"f17":12.2,"f18":12.19},
             {"f2":0.0,"f12":"920799","f13":0,"f14":"艾融软件","f18":8.8}
         ]}});
         let quotes = parse_batch(&array, &requested).unwrap();
@@ -272,7 +301,7 @@ mod tests {
         );
 
         let object: Value = serde_json::json!({"rc":0,"data":{"diff":{
-            "0":{"f2":12.34,"f12":"000001","f14":"平安银行","f18":12.19}
+            "0":{"f2":12.34,"f5":1000,"f6":12340000,"f12":"000001","f14":"平安银行","f15":12.5,"f16":12.1,"f17":12.2,"f18":12.19}
         }}});
         let quotes = parse_batch(&object, &requested).unwrap();
         assert_eq!(quotes.len(), 1);
@@ -288,8 +317,8 @@ mod tests {
         ];
         // The batch answered for the first and the last symbol only.
         let body: Value = serde_json::json!({"rc":0,"data":{"diff":[
-            {"f2":1481.78,"f12":"600519","f14":"贵州茅台","f18":1481.06},
-            {"f2":36.24,"f12":"920799","f14":"艾融软件","f18":34.69}
+            {"f2":1481.78,"f5":1000,"f6":1481780,"f12":"600519","f14":"贵州茅台","f15":1495.0,"f16":1460.0,"f17":1470.0,"f18":1481.06},
+            {"f2":36.24,"f5":2000,"f6":724800,"f12":"920799","f14":"艾融软件","f15":36.8,"f16":34.5,"f17":35.0,"f18":34.69}
         ]}});
         let quotes = parse_batch(&body, &requested).unwrap();
         let (kept, missing) = split_missing(&requested, quotes);
@@ -311,7 +340,7 @@ mod tests {
             Symbol::new("000001", Market::Shenzhen),
         ];
         let body: Value = serde_json::json!({"rc":0,"data":{"diff":[
-            {"f2":1481.78,"f12":"600519","f14":"贵州茅台","f18":1481.06},
+            {"f2":1481.78,"f5":1000,"f6":1481780,"f12":"600519","f14":"贵州茅台","f15":1495.0,"f16":1460.0,"f17":1470.0,"f18":1481.06},
             {"f2":"-","f12":"000001","f14":"平安银行","f18":"-"}
         ]}});
         let quotes = parse_batch(&body, &requested).unwrap();

@@ -1,21 +1,17 @@
-//! The stock detail pane: which symbol, which tab, and the two loaded series.
+//! The stock detail pane: selected symbol, tab, loaded series and degradation.
 //!
-//! A load carries a generation counter; a response that arrives after the user
-//! has already switched symbol or tab is dropped instead of overwriting the
-//! newer state.
+//! A response must match both the current generation and the source captured
+//! when the request started. Cached or partially failed refreshes keep their
+//! data and publish a visible warning.
 
 use gpui_kit::prelude::*;
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_core::clock::now_ms;
 use panban_watchlist::Symbol;
-use tracing::{debug, warn};
+use tracing::warn;
 
 use crate::PanBanApp;
 
-/// How often an open daily chart refetches its series while the session runs.
-///
-/// The candle has to keep up with the tape, but 240 bars every quote tick is
-/// not what a public endpoint should be asked for.
 const KLINE_REFRESH_MS: i64 = 30_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,9 +55,8 @@ pub struct DetailState {
     pub adjustment: Adjustment,
     pub intraday: LoadState<IntradayData>,
     pub kline: LoadState<KlineData>,
-    /// When the daily series last came back from the provider. The session bar
-    /// moves all day, so the tab refetches on a slow floor instead of relying
-    /// on the series having been fetched once.
+    pub intraday_warning: Option<String>,
+    pub kline_warning: Option<String>,
     pub kline_loaded_at: Option<i64>,
     pub generation: u64,
 }
@@ -74,6 +69,8 @@ impl Default for DetailState {
             adjustment: Adjustment::Forward,
             intraday: LoadState::Idle,
             kline: LoadState::Idle,
+            intraday_warning: None,
+            kline_warning: None,
             kline_loaded_at: None,
             generation: 0,
         }
@@ -87,6 +84,8 @@ impl PanBanApp {
         if changed {
             self.detail.intraday = LoadState::Idle;
             self.detail.kline = LoadState::Idle;
+            self.detail.intraday_warning = None;
+            self.detail.kline_warning = None;
             self.detail.kline_loaded_at = None;
         }
         self.load_detail(cx);
@@ -99,91 +98,24 @@ impl PanBanApp {
         }
         self.detail.tab = tab;
         if tab == DetailTab::Kline {
-            if matches!(self.detail.kline, LoadState::Idle)
-                && let Some(symbol) = self.detail.symbol.clone()
-                && let Some(data) = self.cached_kline(&symbol)
-            {
-                self.detail.kline = LoadState::Ready(data);
+            if matches!(self.detail.kline, LoadState::Idle) {
+                self.detail.kline = LoadState::Loading;
             }
-            // Paint-then-refresh, never paint-and-stop: a cached series can be
-            // hours old and the session bar has to be today's.
             self.load_kline(cx);
         }
         cx.notify();
     }
 
     fn requested_adjustment(&self) -> Adjustment {
-        if self.data_source == panban_core::DataSource::Sina {
-            Adjustment::None
+        let requested = self.detail.adjustment;
+        if self.source_capabilities.adjustments.contains(&requested) {
+            requested
         } else {
-            self.detail.adjustment
-        }
-    }
-
-    /// Loads an intraday snapshot from SQLite when it is fresh enough to paint
-    /// immediately; the network refresh still runs afterwards.
-    fn cached_intraday(&self, symbol: &Symbol) -> Option<IntradayData> {
-        let store = self.store.as_ref()?;
-        match store.load_intraday(self.data_source, symbol, 60_000, now_ms()) {
-            Ok(data) => data,
-            Err(error) => {
-                warn!(%error, %symbol, "failed to load cached intraday data");
-                None
-            }
-        }
-    }
-
-    fn cached_kline(&self, symbol: &Symbol) -> Option<KlineData> {
-        let store = self.store.as_ref()?;
-        match store.load_kline(
-            self.data_source,
-            symbol,
-            self.requested_adjustment(),
-            6 * 3600 * 1000,
-            now_ms(),
-        ) {
-            Ok(data) => data,
-            Err(error) => {
-                warn!(%error, %symbol, "failed to load cached kline data");
-                None
-            }
-        }
-    }
-
-    fn cache_intraday(&mut self, data: &IntradayData) {
-        // Mock data is a UI fixture, never a series to replay later.
-        if self.mock_mode {
-            return;
-        }
-        let now = now_ms();
-        if self
-            .last_intraday_cache
-            .as_ref()
-            .is_some_and(|(symbol, at)| symbol == &data.symbol && now.saturating_sub(*at) < 30_000)
-        {
-            return;
-        }
-        let Some(store) = &mut self.store else {
-            return;
-        };
-        match store.save_intraday(self.data_source, data, now) {
-            Ok(()) => self.last_intraday_cache = Some((data.symbol.clone(), now)),
-            Err(error) => warn!(%error, "failed to cache intraday data"),
-        }
-    }
-
-    fn cache_kline(&mut self, data: &KlineData) {
-        // Mock data is a UI fixture, never a series to replay later.
-        if self.mock_mode {
-            return;
-        }
-        let source = self.data_source;
-        let adjustment = self.requested_adjustment();
-        let Some(store) = &mut self.store else {
-            return;
-        };
-        if let Err(error) = store.save_kline(source, data, adjustment, now_ms()) {
-            warn!(%error, "failed to cache kline data");
+            self.source_capabilities
+                .adjustments
+                .first()
+                .copied()
+                .unwrap_or(Adjustment::None)
         }
     }
 
@@ -193,59 +125,59 @@ impl PanBanApp {
         };
         self.detail.generation = self.detail.generation.wrapping_add(1);
         let generation = self.detail.generation;
-        self.detail.intraday = match self.cached_intraday(&symbol) {
-            Some(data) => LoadState::Ready(data),
-            None => LoadState::Loading,
-        };
-        if self.detail.tab == DetailTab::Kline && matches!(self.detail.kline, LoadState::Idle) {
-            self.detail.kline = LoadState::Loading;
+        let source = self.data_source;
+        self.detail.intraday = LoadState::Loading;
+        self.detail.intraday_warning = None;
+        let load_kline = self.detail.tab == DetailTab::Kline;
+        if load_kline {
+            if matches!(self.detail.kline, LoadState::Idle) {
+                self.detail.kline = LoadState::Loading;
+            }
+            self.detail.kline_warning = None;
         }
-        let provider = self.provider.clone();
+        let client = self.client.clone();
         let adjustment = self.requested_adjustment();
         cx.spawn(async move |this, cx| {
-            let intraday = provider.intraday(&symbol).await;
-            let kline = if matches!(
-                this.update(cx, |this, _| this.detail.tab),
-                Ok(DetailTab::Kline)
-            ) {
-                Some(provider.kline(&symbol, 240, adjustment).await)
+            let intraday = client.intraday(symbol.clone(), Some(source)).await;
+            let kline = if load_kline {
+                Some(client.kline(symbol, 240, adjustment, Some(source)).await)
             } else {
                 None
             };
             let _ = this.update(cx, |this, cx| {
-                if this.detail.generation != generation {
+                if this.detail.generation != generation || this.data_source != source {
                     return;
                 }
                 this.detail.intraday = match intraday {
-                    Ok(data) => {
-                        let data = data.sanitize();
-                        this.cache_intraday(&data);
-                        LoadState::Ready(data)
+                    Ok(batch) if batch.source == source => {
+                        this.detail.intraday_warning = batch.warning;
+                        LoadState::Ready(batch.data)
+                    }
+                    Ok(_) => {
+                        this.detail.intraday_warning = None;
+                        LoadState::Failed("daemon 返回了其他数据源的分时数据".into())
                     }
                     Err(error) => {
-                        if let Some(data) = this.detail.intraday.ready().cloned() {
-                            debug!(%error, "intraday refresh failed; keeping existing data");
-                            LoadState::Ready(data)
-                        } else {
-                            LoadState::Failed(error.to_string())
-                        }
+                        warn!(%error, "failed to load intraday data");
+                        this.detail.intraday_warning = None;
+                        LoadState::Failed(error.to_string())
                     }
                 };
                 if let Some(kline) = kline {
                     this.detail.kline = match kline {
-                        Ok(data) => {
-                            let data = data.sanitize();
-                            this.cache_kline(&data);
+                        Ok(batch) if batch.source == source => {
+                            this.detail.kline_warning = batch.warning;
                             this.detail.kline_loaded_at = Some(now_ms());
-                            LoadState::Ready(data)
+                            LoadState::Ready(batch.data)
+                        }
+                        Ok(_) => {
+                            this.detail.kline_warning = None;
+                            LoadState::Failed("daemon 返回了其他数据源的日K数据".into())
                         }
                         Err(error) => {
-                            if let Some(data) = this.detail.kline.ready().cloned() {
-                                debug!(%error, "kline refresh failed; keeping existing data");
-                                LoadState::Ready(data)
-                            } else {
-                                LoadState::Failed(error.to_string())
-                            }
+                            warn!(%error, "failed to load daily bars");
+                            this.detail.kline_warning = None;
+                            LoadState::Failed(error.to_string())
                         }
                     };
                 }
@@ -261,45 +193,44 @@ impl PanBanApp {
             return;
         };
         let generation = self.detail.generation;
-        let provider = self.provider.clone();
+        let source = self.data_source;
+        let client = self.client.clone();
         let adjustment = self.requested_adjustment();
-        // Keep whatever is already drawn while the fresh series is in flight;
-        // blanking the chart for a request that normally answers in a second
-        // is worse than a candle that is a few seconds old.
         if !matches!(self.detail.kline, LoadState::Ready(_)) {
             self.detail.kline = LoadState::Loading;
         }
+        self.detail.kline_warning = None;
         cx.spawn(async move |this, cx| {
-            let result = provider.kline(&symbol, 240, adjustment).await;
+            let result = client.kline(symbol, 240, adjustment, Some(source)).await;
             let _ = this.update(cx, |this, cx| {
-                if this.detail.generation != generation {
+                if this.detail.generation != generation || this.data_source != source {
                     return;
                 }
-                this.detail.kline = match result {
-                    Ok(data) => {
-                        let data = data.sanitize();
-                        this.cache_kline(&data);
+                match result {
+                    Ok(batch) if batch.source == source => {
+                        this.detail.kline_warning = batch.warning;
+                        this.detail.kline = LoadState::Ready(batch.data);
                         this.detail.kline_loaded_at = Some(now_ms());
-                        LoadState::Ready(data)
                     }
-                    Err(error) => LoadState::Failed(error.to_string()),
-                };
+                    Ok(_) => {
+                        this.detail.kline_warning = Some("daemon 返回了其他数据源的日K数据".into());
+                    }
+                    Err(error) => {
+                        warn!(%error, "failed to refresh daily bars");
+                        if let Some(data) = this.detail.kline.ready().cloned() {
+                            this.detail.kline_warning = Some(format!("日K刷新失败：{error}"));
+                            this.detail.kline = LoadState::Ready(data);
+                        } else {
+                            this.detail.kline = LoadState::Failed(error.to_string());
+                        }
+                    }
+                }
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Keeps the daily chart's session candle moving while the tab is open.
-    ///
-    /// The historical part of the series changes once a day; only the last
-    /// candle moves, and it moves with the session. Throttled on a slow floor
-    /// so a 3 s quote cadence cannot refetch 240 bars every tick, and silent
-    /// about failures: the chart keeps the last good series.
-    ///
-    /// A forced call skips that floor for the tick that lands on a session
-    /// edge: the closing price prints at 15:00 and must not wait out the
-    /// throttle, or the day would end on the 14:59 candle.
     pub(crate) fn refresh_kline_if_open(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.shell.detail().is_none()
             || self.detail.tab != DetailTab::Kline
@@ -320,26 +251,33 @@ impl PanBanApp {
             return;
         };
         let generation = self.detail.generation;
-        let provider = self.provider.clone();
+        let source = self.data_source;
+        let client = self.client.clone();
         let adjustment = self.requested_adjustment();
         cx.spawn(async move |this, cx| {
-            let result = provider.kline(&symbol, 240, adjustment).await;
+            let result = client.kline(symbol, 240, adjustment, Some(source)).await;
             let _ = this.update(cx, |this, cx| {
-                if this.detail.generation != generation || this.detail.tab != DetailTab::Kline {
+                if this.detail.generation != generation
+                    || this.detail.tab != DetailTab::Kline
+                    || this.data_source != source
+                {
                     return;
                 }
                 match result {
-                    Ok(data) => {
-                        let data = data.sanitize();
-                        this.cache_kline(&data);
-                        this.detail.kline = LoadState::Ready(data);
+                    Ok(batch) if batch.source == source => {
+                        this.detail.kline_warning = batch.warning;
+                        this.detail.kline = LoadState::Ready(batch.data);
                         this.detail.kline_loaded_at = Some(now_ms());
-                        cx.notify();
+                    }
+                    Ok(_) => {
+                        this.detail.kline_warning = Some("daemon 返回了其他数据源的日K数据".into());
                     }
                     Err(error) => {
                         warn!(%error, "failed to refresh the daily chart");
+                        this.detail.kline_warning = Some(format!("日K刷新失败：{error}"));
                     }
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -359,24 +297,32 @@ impl PanBanApp {
             return;
         };
         let generation = self.detail.generation;
-        let provider = self.provider.clone();
+        let source = self.data_source;
+        let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = provider.intraday(&symbol).await;
+            let result = client.intraday(symbol, Some(source)).await;
             let _ = this.update(cx, |this, cx| {
-                if this.detail.generation != generation || this.detail.tab != DetailTab::Intraday {
+                if this.detail.generation != generation
+                    || this.detail.tab != DetailTab::Intraday
+                    || this.data_source != source
+                {
                     return;
                 }
                 match result {
-                    Ok(data) => {
-                        let data = data.sanitize();
-                        this.cache_intraday(&data);
-                        this.detail.intraday = LoadState::Ready(data);
-                        cx.notify();
+                    Ok(batch) if batch.source == source => {
+                        this.detail.intraday_warning = batch.warning;
+                        this.detail.intraday = LoadState::Ready(batch.data);
+                    }
+                    Ok(_) => {
+                        this.detail.intraday_warning =
+                            Some("daemon 返回了其他数据源的分时数据".into());
                     }
                     Err(error) => {
-                        debug!(%error, "background intraday refresh failed");
+                        warn!(%error, "background intraday refresh failed");
+                        this.detail.intraday_warning = Some(format!("分时刷新失败：{error}"));
                     }
                 }
+                cx.notify();
             });
         })
         .detach();

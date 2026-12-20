@@ -23,11 +23,7 @@ pub async fn quotes(client: &SinaClient, symbols: &[Symbol]) -> Result<Vec<Quote
     if symbols.is_empty() {
         return Ok(Vec::new());
     }
-    let worker = client.clone();
-    let symbols = symbols.to_vec();
-    client
-        .spawn(async move { fetch(&worker, &symbols).await })
-        .await
+    fetch(client, symbols).await
 }
 
 async fn fetch(client: &SinaClient, symbols: &[Symbol]) -> Result<Vec<Quote>, SinaError> {
@@ -38,7 +34,7 @@ async fn fetch(client: &SinaClient, symbols: &[Symbol]) -> Result<Vec<Quote>, Si
         .join(",");
     let url = format!("{BASE_QUOTE}/list={list}");
     let body = client.get_text(&url).await?;
-    let parsed = parse_snapshots(&body);
+    let parsed = parse_snapshots(&body)?;
     let mut quotes = Vec::with_capacity(symbols.len());
     for symbol in symbols {
         if let Some(quote) = parsed
@@ -57,29 +53,28 @@ async fn fetch(client: &SinaClient, symbols: &[Symbol]) -> Result<Vec<Quote>, Si
 
 /// Parses every `hq_str_*` line. Symbols whose body is empty (suspended or
 /// delisted) are skipped instead of becoming zero quotes.
-pub fn parse_snapshots(body: &str) -> Vec<(Symbol, Quote)> {
+pub fn parse_snapshots(body: &str) -> Result<Vec<(Symbol, Quote)>, SinaError> {
     let mut quotes = Vec::new();
     for line in body.lines() {
         let line = line.trim();
         let Some(rest) = line.strip_prefix("var hq_str_") else {
             continue;
         };
-        let Some((market_symbol, payload)) = rest.split_once('=') else {
-            continue;
-        };
-        let Some(symbol) = parse_market_symbol(market_symbol) else {
-            continue;
-        };
+        let (market_symbol, payload) = rest
+            .split_once('=')
+            .ok_or_else(|| SinaError::Decode("快照记录缺少等号".into()))?;
+        let symbol = parse_market_symbol(market_symbol)
+            .ok_or_else(|| SinaError::Decode("快照记录股票代码无效".into()))?;
         let payload = payload.trim().trim_end_matches(';');
         let payload = payload.trim_matches('"');
         if payload.is_empty() {
             continue;
         }
-        if let Some(quote) = parse_fields(&symbol, payload) {
+        if let Some(quote) = parse_fields(&symbol, payload)? {
             quotes.push((symbol, quote));
         }
     }
-    quotes
+    Ok(quotes)
 }
 
 fn parse_market_symbol(value: &str) -> Option<Symbol> {
@@ -95,28 +90,42 @@ fn parse_market_symbol(value: &str) -> Option<Symbol> {
     Some(Symbol::new(code, market))
 }
 
-fn parse_fields(symbol: &Symbol, payload: &str) -> Option<Quote> {
+fn parse_fields(symbol: &Symbol, payload: &str) -> Result<Option<Quote>, SinaError> {
     let fields: Vec<&str> = payload.split(',').collect();
     if fields.len() < 32 {
-        return None;
+        return Err(SinaError::Decode("快照记录字段不足".into()));
     }
     let name = fields[0].trim();
     if name.is_empty() {
-        return None;
+        return Err(SinaError::Decode("快照记录缺少股票名称".into()));
     }
-    let prev_close = fields[2].trim().parse::<f64>().ok()?;
-    let last = fields[3].trim().parse::<f64>().ok()?;
+    let number = |index: usize| {
+        fields[index]
+            .trim()
+            .parse::<f64>()
+            .map_err(|error| SinaError::Decode(format!("快照字段 {index} 无效：{error}")))
+    };
+    let prev_close = number(2)?;
+    let last = number(3)?;
     if prev_close <= 0.0 && last <= 0.0 {
-        return None;
+        return Ok(None);
     }
-    let open = fields[1].trim().parse::<f64>().unwrap_or(0.0);
-    let high = fields[4].trim().parse::<f64>().unwrap_or(0.0);
-    let low = fields[5].trim().parse::<f64>().unwrap_or(0.0);
-    // Sina reports volume in shares; PanBan's model is in lots (手).
-    let shares = fields[8].trim().parse::<f64>().unwrap_or(0.0);
-    let amount = fields[9].trim().parse::<f64>().unwrap_or(0.0);
+    let open = number(1)?;
+    let high = number(4)?;
+    let low = number(5)?;
+    let shares = number(8)?;
+    let amount = number(9)?;
+    if [prev_close, last, open, high, low, shares, amount]
+        .into_iter()
+        .any(|value| !value.is_finite() || value < 0.0)
+        || (last > 0.0 && (open <= 0.0 || high < open.max(last).max(low) || low > open.min(last)))
+    {
+        return Err(SinaError::Decode("快照记录数值或 OHLC 关系无效".into()));
+    }
+    let updated_at = parse_updated_at(fields[30], fields[31])
+        .ok_or_else(|| SinaError::Decode("快照记录时间无效".into()))?;
 
-    Some(Quote {
+    Ok(Some(Quote {
         symbol: symbol.clone(),
         name: name.to_owned(),
         last,
@@ -124,12 +133,11 @@ fn parse_fields(symbol: &Symbol, payload: &str) -> Option<Quote> {
         open,
         high,
         low,
-        volume: (shares / 100.0).max(0.0),
+        volume: shares / 100.0,
         amount,
         turnover: None,
-        updated_at: parse_updated_at(fields[30], fields[31])
-            .unwrap_or_else(panban_core::clock::now_ms),
-    })
+        updated_at,
+    }))
 }
 
 fn parse_updated_at(date: &str, time: &str) -> Option<i64> {
@@ -154,7 +162,7 @@ var hq_str_bj920799="艾融软件,33.660,34.690,36.240,36.660,33.150,36.230,36.2
 
     #[test]
     fn parses_real_snapshot_and_converts_volume_to_lots() {
-        let quotes = parse_snapshots(SNAPSHOT);
+        let quotes = parse_snapshots(SNAPSHOT).unwrap();
         assert_eq!(quotes.len(), 3);
 
         let (symbol, quote) = &quotes[0];
@@ -177,7 +185,7 @@ var hq_str_bj920799="艾融软件,33.660,34.690,36.240,36.660,33.150,36.230,36.2
     fn beijing_tail_does_not_shift_the_timestamp() {
         // The Beijing row carries seven extra trailing fields; a
         // `fields[len - 3]` style read would pick up "B" instead of the date.
-        let quotes = parse_snapshots(SNAPSHOT);
+        let quotes = parse_snapshots(SNAPSHOT).unwrap();
         let (symbol, quote) = quotes.last().unwrap();
         assert_eq!(symbol.code, "920799");
         assert_eq!(symbol.market, Market::Beijing);
@@ -186,9 +194,13 @@ var hq_str_bj920799="艾融软件,33.660,34.690,36.240,36.660,33.150,36.230,36.2
     }
 
     #[test]
-    fn empty_body_and_short_rows_are_skipped() {
-        let body = "var hq_str_sh600519=\"\";\nvar hq_str_sz000001=\"平安银行,1\";\n";
-        assert!(parse_snapshots(body).is_empty());
+    fn empty_body_is_valid_and_short_rows_are_errors() {
+        assert!(
+            parse_snapshots("var hq_str_sh600519=\"\";\n")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_snapshots("var hq_str_sz000001=\"平安银行,1\";\n").is_err());
     }
 
     #[test]

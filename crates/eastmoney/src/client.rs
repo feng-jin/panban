@@ -26,7 +26,7 @@ struct Inner {
 
 /// Async client for Eastmoney's public quote endpoints.
 ///
-/// Transport (runtime, throttle, retry, TLS) lives in `panban-http`, so both
+/// Transport throttling, retry and TLS live in `panban-http`, so both
 /// providers behave identically under load and cannot drift apart.
 #[derive(Clone)]
 pub struct EastmoneyClient {
@@ -50,15 +50,6 @@ impl EastmoneyClient {
         })
     }
 
-    /// Runs a request future on the shared runtime and awaits its result.
-    pub(crate) async fn spawn<F, T>(&self, future: F) -> Result<T, EastmoneyError>
-    where
-        F: std::future::Future<Output = Result<T, EastmoneyError>> + Send + 'static,
-        T: Send + 'static,
-    {
-        self.inner.http.spawn(future).await
-    }
-
     /// Diagnostic escape hatch used by contract tests: returns the raw JSON of
     /// any Eastmoney endpoint through the same HTTP stack as the app. Not used
     /// by the UI.
@@ -67,20 +58,7 @@ impl EastmoneyClient {
         url: &str,
         params: &[(&str, String)],
     ) -> Result<Value, EastmoneyError> {
-        let client = self.clone();
-        let url = url.to_owned();
-        let params: Vec<(String, String)> = params
-            .iter()
-            .map(|(key, value)| ((*key).to_owned(), value.clone()))
-            .collect();
-        self.spawn(async move {
-            let borrowed: Vec<(&str, String)> = params
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.clone()))
-                .collect();
-            client.get_json(&url, &borrowed).await
-        })
-        .await
+        self.get_json(url, params).await
     }
 
     pub(crate) async fn get_json(
@@ -110,9 +88,7 @@ impl EastmoneyClient {
 impl From<HttpError> for EastmoneyError {
     fn from(error: HttpError) -> Self {
         match error {
-            HttpError::Network(message) | HttpError::Task(message) => {
-                EastmoneyError::Network(message)
-            }
+            HttpError::Network(message) => EastmoneyError::Network(message),
             HttpError::Http(status) => EastmoneyError::Http(status),
             HttpError::Decode(message) => EastmoneyError::Decode(message),
         }

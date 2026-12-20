@@ -14,13 +14,11 @@ use std::{
 use std::process::Stdio;
 
 use panban_chart::{Adjustment, IntradayData, KlineData};
-use panban_core::{
-    DataSource, FeedHealth, MarketData, MarketError, MarketFuture, Quote, SearchHit,
-};
+use panban_core::{DataSource, FeedHealth, SearchHit};
 use panban_ipc::{Connection, Endpoint, Profile};
 use panban_protocol::{
-    DaemonStatus, ErrorCode, Event, EventKind, Operation, ProtocolError, QuoteBatch, Request,
-    Response, ResponseData, SharedSettings, WatchlistSnapshot,
+    ChartBatch, DaemonSnapshot, DaemonStatus, ErrorCode, Event, EventKind, Operation,
+    ProtocolError, QuoteBatch, Request, Response, ResponseData, SharedSettings, WatchlistSnapshot,
 };
 use panban_watchlist::{Symbol, WatchItem};
 
@@ -158,11 +156,18 @@ impl Client {
             .send(&Request::new(request_id, operation))
             .await
             .map_err(ClientError::unavailable)?;
-        connection
+        let response = connection
             .receive::<Response>()
             .await
             .map_err(ClientError::unavailable)?
-            .ok_or_else(|| ClientError::new(ErrorCode::Closed, "daemon 在返回结果前关闭了连接"))
+            .ok_or_else(|| ClientError::new(ErrorCode::Closed, "daemon 在返回结果前关闭了连接"))?;
+        if response.request_id != request_id {
+            return Err(ClientError::new(
+                ErrorCode::InvalidRequest,
+                "daemon 返回了不匹配的 request_id",
+            ));
+        }
+        Ok(response)
     }
 
     fn spawn_daemon(&self) -> Result<(), ClientError> {
@@ -227,6 +232,13 @@ impl Client {
     pub async fn status(&self) -> Result<DaemonStatus, ClientError> {
         match self.request_with_policy(Operation::Status, false).await? {
             ResponseData::Status(status) => Ok(status),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    pub async fn snapshot(&self) -> Result<DaemonSnapshot, ClientError> {
+        match self.request(Operation::Snapshot).await? {
+            ResponseData::Snapshot(snapshot) => Ok(snapshot),
             _ => Err(unexpected_response()),
         }
     }
@@ -315,19 +327,11 @@ impl Client {
     }
 
     pub async fn add_watchlist(&self, item: WatchItem) -> Result<WatchlistSnapshot, ClientError> {
-        self.write(Operation::WatchlistAdd {
-            operation_id: uuid::Uuid::new_v4().to_string(),
-            item,
-        })
-        .await
+        self.write(Operation::WatchlistAdd { item }).await
     }
 
     pub async fn remove_watchlist(&self, symbol: Symbol) -> Result<WatchlistSnapshot, ClientError> {
-        self.write(Operation::WatchlistRemove {
-            operation_id: uuid::Uuid::new_v4().to_string(),
-            symbol,
-        })
-        .await
+        self.write(Operation::WatchlistRemove { symbol }).await
     }
 
     pub async fn restore_watchlist(
@@ -335,12 +339,8 @@ impl Client {
         item: WatchItem,
         position: usize,
     ) -> Result<WatchlistSnapshot, ClientError> {
-        self.write(Operation::WatchlistRestore {
-            operation_id: uuid::Uuid::new_v4().to_string(),
-            item,
-            position,
-        })
-        .await
+        self.write(Operation::WatchlistRestore { item, position })
+            .await
     }
 
     pub async fn reorder_watchlist(
@@ -349,7 +349,6 @@ impl Client {
         base_revision: u64,
     ) -> Result<WatchlistSnapshot, ClientError> {
         self.write(Operation::WatchlistReorder {
-            operation_id: uuid::Uuid::new_v4().to_string(),
             symbols,
             base_revision,
         })
@@ -405,7 +404,7 @@ impl Client {
         &self,
         symbol: Symbol,
         source: Option<DataSource>,
-    ) -> Result<IntradayData, ClientError> {
+    ) -> Result<ChartBatch<IntradayData>, ClientError> {
         match self.request(Operation::Intraday { symbol, source }).await? {
             ResponseData::Intraday(data) => Ok(data),
             _ => Err(unexpected_response()),
@@ -418,7 +417,7 @@ impl Client {
         limit: usize,
         adjustment: Adjustment,
         source: Option<DataSource>,
-    ) -> Result<KlineData, ClientError> {
+    ) -> Result<ChartBatch<KlineData>, ClientError> {
         match self
             .request(Operation::Kline {
                 symbol,
@@ -533,25 +532,29 @@ pub struct Subscription {
     symbols: Vec<Symbol>,
     source: Option<DataSource>,
     interval_ms: u64,
-    initial: Option<QuoteBatch>,
+    initial: Option<DaemonSnapshot>,
 }
 
 impl Subscription {
-    pub fn initial(&mut self) -> Option<QuoteBatch> {
+    pub fn initial(&mut self) -> Option<DaemonSnapshot> {
         self.initial.take()
     }
 
     pub async fn next_event(&mut self) -> Result<Event, ClientError> {
         match self.connection.receive::<Event>().await {
             Ok(Some(event)) => Ok(event),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Err(ClientError::new(
+                ErrorCode::InvalidRequest,
+                format!("daemon 返回了无效订阅事件：{error}"),
+            )),
             Ok(None) | Err(_) => {
                 self.reconnect().await?;
-                let snapshot = self.initial.take().ok_or_else(unexpected_response)?;
+                let snapshot = self.initial.as_ref().ok_or_else(unexpected_response)?;
                 Ok(Event {
-                    instance_id: String::new(),
-                    sequence: 0,
+                    instance_id: snapshot.instance_id.clone(),
+                    sequence: snapshot.sequence,
                     subscription_id: self.subscription_id.clone(),
-                    kind: EventKind::Quotes(snapshot),
+                    kind: EventKind::Reset,
                 })
             }
         }
@@ -595,87 +598,6 @@ impl Subscription {
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             }
         }
-    }
-}
-
-#[derive(Clone)]
-pub struct RemoteMarketData {
-    client: Client,
-    source: Option<DataSource>,
-}
-
-impl RemoteMarketData {
-    pub fn new(client: Client) -> Self {
-        Self {
-            client,
-            source: None,
-        }
-    }
-
-    pub fn with_source(client: Client, source: DataSource) -> Self {
-        Self {
-            client,
-            source: Some(source),
-        }
-    }
-}
-
-impl MarketData for RemoteMarketData {
-    fn search<'a>(&'a self, query: &'a str) -> MarketFuture<'a, Vec<SearchHit>> {
-        let client = self.client.clone();
-        let query = query.to_owned();
-        Box::pin(async move {
-            client
-                .search(query, self.source)
-                .await
-                .map_err(remote_market_error)
-        })
-    }
-
-    fn quotes<'a>(&'a self, symbols: &'a [Symbol]) -> MarketFuture<'a, Vec<Quote>> {
-        let client = self.client.clone();
-        let symbols = symbols.to_vec();
-        Box::pin(async move {
-            client
-                .quotes(symbols, self.source, None, false)
-                .await
-                .map(|batch| batch.quotes)
-                .map_err(remote_market_error)
-        })
-    }
-
-    fn intraday<'a>(&'a self, symbol: &Symbol) -> MarketFuture<'a, IntradayData> {
-        let client = self.client.clone();
-        let symbol = symbol.clone();
-        Box::pin(async move {
-            client
-                .intraday(symbol, self.source)
-                .await
-                .map_err(remote_market_error)
-        })
-    }
-
-    fn kline<'a>(
-        &'a self,
-        symbol: &Symbol,
-        limit: usize,
-        adjustment: Adjustment,
-    ) -> MarketFuture<'a, KlineData> {
-        let client = self.client.clone();
-        let symbol = symbol.clone();
-        Box::pin(async move {
-            client
-                .kline(symbol, limit, adjustment, self.source)
-                .await
-                .map_err(remote_market_error)
-        })
-    }
-}
-
-fn remote_market_error(error: ClientError) -> MarketError {
-    match error.code {
-        ErrorCode::Busy => MarketError::RateLimited,
-        _ => MarketError::Unavailable(error.message),
     }
 }
 
@@ -769,6 +691,56 @@ mod tests {
         assert!(!profile.stop_marker_path().exists());
         drop(subscription);
         client.stop_for_update().await.unwrap();
+        daemon.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_returns_a_full_reset_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let daemon = tokio::spawn(panban_daemon::run(profile.clone(), mock_factory()));
+        let client = Client::new(profile.clone()).without_autostart();
+        let mut subscription = None;
+        for _ in 0..50 {
+            match client
+                .subscribe_quotes(
+                    vec![Symbol::new("600519", panban_watchlist::Market::Shanghai)],
+                    None,
+                    1_000,
+                )
+                .await
+            {
+                Ok(value) => {
+                    subscription = Some(value);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+        let mut subscription = subscription.expect("daemon subscription");
+        let first_instance = subscription.initial().unwrap().instance_id;
+        client.stop().await.unwrap();
+        daemon.await.unwrap().unwrap();
+
+        let daemon = tokio::spawn(panban_daemon::run(profile.clone(), mock_factory()));
+        let event = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = subscription.next_event().await.unwrap();
+                if matches!(event.kind, EventKind::Reset) {
+                    break event;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(event.kind, EventKind::Reset));
+        let restored = subscription.initial().expect("restored snapshot");
+        assert_ne!(restored.instance_id, first_instance);
+        assert_eq!(event.instance_id, restored.instance_id);
+        assert_eq!(restored.settings.source, DataSource::Sina);
+        assert!(restored.watchlist.items.is_empty());
+
+        client.stop().await.unwrap();
         daemon.await.unwrap().unwrap();
     }
 

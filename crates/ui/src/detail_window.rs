@@ -15,14 +15,13 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_chart::{MA_PERIODS, PriceRange, Viewport, moving_averages};
-use panban_platform::{NativeWindow, WindowController};
 use panban_watchlist::Board;
 
 use crate::charts;
 use crate::format;
 use crate::theme;
 use panban_state::{DetailTab, Frame, PanBanApp};
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 const WIDTH: f32 = 336.0;
 const HEIGHT: f32 = 282.0;
@@ -32,9 +31,6 @@ const DEFAULT_KLINE_BARS: usize = 60;
 
 pub struct DetailWindow {
     app: Entity<PanBanApp>,
-    /// The adopted native window, reused for opacity and topmost updates
-    /// instead of re-adopting the handle on every frame.
-    native: Option<NativeWindow>,
     hover: Option<Point<Pixels>>,
     chart_bounds: Rc<Cell<Bounds<Pixels>>>,
     kline_view: Viewport,
@@ -46,9 +42,6 @@ pub struct DetailWindow {
     dragging: bool,
     drag_anchor: f32,
     hint_visible: bool,
-    /// Last opacity/topmost state pushed to the native window.
-    applied_opacity: f32,
-    applied_topmost: bool,
     _observe: Subscription,
     _observe_bounds: Subscription,
     _keys: Subscription,
@@ -90,15 +83,9 @@ fn latest_viewport(current: Viewport, total: usize, latest: usize, default_len: 
 
 impl DetailWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (opacity, topmost) = {
-            let app = app.read(cx);
-            (app.detail_opacity, app.settings.always_on_top)
-        };
-        let native = crate::window_shell::adopt(window, "detail");
-        if let Some(native) = &native
-            && let Err(error) = native.set_opacity(opacity)
-        {
-            warn!(%error, "failed to set detail window opacity");
+        if let Some(native) = crate::window_shell::adopt(window, "detail") {
+            let handle = window.window_handle();
+            app.update(cx, |app, _| app.attach_detail_window(native, handle));
         }
         // Window-scoped keyboard behavior: Escape closes, 0 resets, and +/-
         // zoom without depending on a particular chart element having focus.
@@ -138,11 +125,7 @@ impl DetailWindow {
             bounds_app.update(cx, |app, cx| app.record_detail_frame(frame, cx));
         });
         let observe = cx.observe(&app, |this, app, cx| {
-            let (opacity, topmost) = {
-                let app = app.read(cx);
-                (app.detail_opacity, app.settings.always_on_top)
-            };
-            this.apply_native_settings(opacity, topmost);
+            app.update(cx, |app, _| app.apply_detail_window_settings());
             let symbol = app.read(cx).detail.symbol.clone();
             if symbol != this.symbol_seen {
                 this.symbol_seen = symbol;
@@ -156,9 +139,6 @@ impl DetailWindow {
         let symbol_seen = app.read(cx).detail.symbol.clone();
         let view = Self {
             app,
-            native,
-            applied_opacity: opacity,
-            applied_topmost: topmost,
             hover: None,
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
             kline_view: Viewport::full(0),
@@ -247,23 +227,6 @@ impl DetailWindow {
             }
         }
         self.finish_chart_action(cx);
-    }
-
-    fn apply_native_settings(&mut self, opacity: f32, topmost: bool) {
-        if let Some(native) = &self.native {
-            if (opacity - self.applied_opacity).abs() > 0.001 {
-                if let Err(error) = native.set_opacity(opacity) {
-                    warn!(%error, "failed to set detail window opacity");
-                }
-                self.applied_opacity = opacity;
-            }
-            if topmost != self.applied_topmost {
-                if let Err(error) = native.set_always_on_top(topmost) {
-                    warn!(%error, "failed to set detail window topmost");
-                }
-                self.applied_topmost = topmost;
-            }
-        }
     }
 
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1110,6 +1073,11 @@ impl DetailWindow {
             }
         };
 
+        let warning = match tab {
+            DetailTab::Intraday => app.detail.intraday_warning.clone(),
+            DetailTab::Kline => app.detail.kline_warning.clone(),
+        };
+
         div()
             .px_5()
             .py_2()
@@ -1118,6 +1086,9 @@ impl DetailWindow {
             .gap_1()
             .child(div().flex().items_center().gap_2p5().children(first))
             .child(div().flex().items_center().gap_2p5().children(second))
+            .when_some(warning, |this, warning| {
+                this.child(theme::caption(cx.theme().warning_foreground, warning).text_xs())
+            })
             .into_any_element()
     }
 }
@@ -1157,10 +1128,13 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
         return;
     }
     if let Some(handle) = app.read(cx).detail_window() {
-        handle
+        if handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
-            .ok();
-        return;
+            .is_ok()
+        {
+            return;
+        }
+        app.update(cx, |app, _| app.release_closed_window(handle.window_id()));
     }
 
     let window_size = size(px(WIDTH), px(HEIGHT));
@@ -1210,7 +1184,6 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     });
     cx.spawn(async move |cx| match opened.await {
         Ok((handle, _view)) => {
-            app.update(cx, |app, _| app.set_detail_window(Some(handle)));
             let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
         }
         Err(error) => error!(%error, "failed to open the detail window"),

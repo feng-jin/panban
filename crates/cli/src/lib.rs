@@ -327,12 +327,20 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
                     .subscribe_quotes(symbols, source.map(Into::into), interval_ms)
                     .await?;
                 if let Some(snapshot) = subscription.initial() {
-                    print_quotes(&snapshot, json || jsonl)?;
+                    print_quotes(&snapshot.quotes, json || jsonl)?;
                 }
                 loop {
                     let event = subscription.next_event().await?;
-                    if let EventKind::Quotes(snapshot) = event.kind {
-                        print_quotes(&snapshot, json || jsonl)?;
+                    match event.kind {
+                        EventKind::Quotes(snapshot) => {
+                            print_quotes(&snapshot, json || jsonl)?;
+                        }
+                        EventKind::Reset => {
+                            if let Some(snapshot) = subscription.initial() {
+                                print_quotes(&snapshot.quotes, json || jsonl)?;
+                            }
+                        }
+                        _ => {}
                     }
                 }
             } else {
@@ -353,15 +361,23 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
             }
         }
         Command::Intraday { symbol, source } => {
-            let data = client
+            let batch = client
                 .intraday(parse_symbol(&symbol)?, source.map(Into::into))
                 .await?;
             if json {
-                print_json(&data)?;
-            } else if let Some(last) = data.last() {
-                println!("{}\t{:.2}\t{}", data.symbol, last.price, data.points.len());
+                print_json(&batch)?;
+            } else if let Some(last) = batch.data.last() {
+                println!(
+                    "{}\t{:.2}\t{}",
+                    batch.data.symbol,
+                    last.price,
+                    batch.data.points.len()
+                );
             } else {
-                println!("{}\t--\t0", data.symbol);
+                println!("{}\t--\t0", batch.data.symbol);
+            }
+            if let Some(warning) = &batch.warning {
+                eprintln!("panban: {warning}");
             }
         }
         Command::Kline {
@@ -370,7 +386,7 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
             adjustment,
             source,
         } => {
-            let data = client
+            let batch = client
                 .kline(
                     parse_symbol(&symbol)?,
                     days,
@@ -379,14 +395,17 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
                 )
                 .await?;
             if json {
-                print_json(&data)?;
+                print_json(&batch)?;
             } else {
                 println!(
                     "{}\t{}\t{} bars",
-                    data.symbol,
-                    data.adjustment.label(),
-                    data.bars.len()
+                    batch.data.symbol,
+                    batch.data.adjustment.label(),
+                    batch.data.bars.len()
                 );
+            }
+            if let Some(warning) = &batch.warning {
+                eprintln!("panban: {warning}");
             }
         }
         Command::Add {
@@ -417,7 +436,8 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
         Command::Move { symbol, to } => {
             let current = client.watchlist().await?;
             let symbol = parse_symbol(&symbol)?;
-            let mut list = Watchlist::new(current.items.clone());
+            let mut list = Watchlist::new(current.items.clone())
+                .map_err(|error| ClientError::new(ErrorCode::InvalidRequest, error.to_string()))?;
             let from = list
                 .items()
                 .iter()
@@ -550,11 +570,8 @@ pub async fn daemon_command(
 
 fn daemon_state_label(state: panban_protocol::DaemonState) -> &'static str {
     match state {
-        panban_protocol::DaemonState::Starting => "starting",
         panban_protocol::DaemonState::Running => "running",
         panban_protocol::DaemonState::Draining => "draining",
-        panban_protocol::DaemonState::Upgrading => "upgrading",
-        panban_protocol::DaemonState::Stopped => "stopped",
     }
 }
 

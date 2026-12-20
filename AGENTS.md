@@ -63,12 +63,12 @@
   this with a periodic timer or frame polling.
 - No silent error swallowing: log with `tracing` and surface user-visible state
   in the UI. Never log credentials or full response bodies.
-- A failed storage read is not empty data: make that session read-only rather
-  than seeding or overwriting older data. Window saved checkpoints advance only
-  after the atomic Desktop file write succeeds; user changes use
-  preview-versus-commit writes so slider movement does not persist per pointer
-  event. The daemon is the only writer of shared SQLite; clients never fall back
-  to direct storage when IPC is unavailable.
+- A failed storage read is not empty data: make Desktop read-only or refuse
+  daemon startup rather than seeding or overwriting older data. Window saved
+  checkpoints advance only after the atomic Desktop file write succeeds; user
+  changes use preview-versus-commit writes so slider movement does not persist
+  per pointer event. The daemon is the only writer of shared SQLite; clients
+  never fall back to direct storage when IPC is unavailable.
 - Every platform capability must be demonstrated on real hardware before it is
   called supported. Both targets have been validated on real hardware (Windows
   on 2026-12-04). Windows updates stage the existing per-user Inno Setup

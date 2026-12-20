@@ -1,15 +1,15 @@
-//! The quote feed: health, cadence, the poll loop and the data source switch.
+//! The quote feed: health, cadence, the daemon subscription and source switch.
 //!
-//! The transport lives in the provider crates; this module owns the cadence and
-//! the merge rules, so a hidden window can slow down without the UI knowing and
-//! a partial refresh never erases good rows.
+//! The daemon owns transport and refresh policy; this module applies typed
+//! snapshots and translates connection failures into visible state.
 
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use panban_core::clock::{self, now_ms};
 use panban_core::{DataSource, FeedHealth, FeedStatus, QuoteBook};
-use tracing::{debug, info, trace, warn};
+use panban_watchlist::Symbol;
+use tracing::{debug, warn};
 
 use crate::{DEFAULT_REFRESH_SECS, DetailState, HIDDEN_REFRESH_SECS, PanBanApp};
 
@@ -38,8 +38,17 @@ pub fn poll_interval(chosen: Duration, hidden: bool, failures: u32) -> Duration 
 
 impl PanBanApp {
     pub fn feed_status(&self) -> FeedStatus {
-        self.health
-            .status(now_ms(), self.refresh_interval().as_millis() as i64)
+        let interval = poll_interval(
+            self.refresh_interval(),
+            self.shell.is_hidden(),
+            self.health.consecutive_failures,
+        );
+        let status = self.health.status(now_ms(), interval.as_millis() as i64);
+        if self.quote_stale && matches!(status, FeedStatus::Live | FeedStatus::Delayed) {
+            FeedStatus::Stale
+        } else {
+            status
+        }
     }
 
     /// Quote cadence chosen in settings, clamped so a bad config cannot make
@@ -55,54 +64,24 @@ impl PanBanApp {
         if symbols.is_empty() {
             return;
         }
-        let provider = self.provider.clone();
+        let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let result = provider.quotes(&symbols).await;
-            let _ = this.update(cx, |this, cx| this.apply_quote_result(result, cx));
+            let result = client.quotes(symbols, None, None, false).await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(batch) => this.apply_quote_batch(batch, cx),
+                Err(error) => {
+                    let now = now_ms();
+                    this.session = clock::session_state(now);
+                    this.health.market_open = this.session.is_open();
+                    this.health.record_failure();
+                    this.source_error = Some(error.message);
+                    warn!("quote refresh failed");
+                    this.sync_menu();
+                    cx.notify();
+                }
+            });
         })
         .detach();
-    }
-
-    fn apply_quote_result(
-        &mut self,
-        result: Result<Vec<panban_core::Quote>, panban_core::MarketError>,
-        cx: &mut Context<Self>,
-    ) {
-        let now = now_ms();
-        self.session = clock::session_state(now);
-        self.health.market_open = self.session.is_open();
-        match result {
-            Ok(quotes) => {
-                for quote in &quotes {
-                    self.watchlist.update_name(&quote.symbol, &quote.name);
-                }
-                let updated = self.quotes.apply(quotes);
-                let recovered = self.health.consecutive_failures > 0;
-                self.health.record_success(now);
-                self.source_error = None;
-                if recovered {
-                    info!("quote feed recovered");
-                }
-                self.last_update_label = clock::format_clock(now);
-                // A heartbeat, not an event: at 3 s it would be 99% of the
-                // log. Turning it up is one environment variable away.
-                trace!(updated, "quotes refreshed");
-            }
-            Err(error) => {
-                let first_failure = self.health.consecutive_failures == 0;
-                self.health.record_failure();
-                if first_failure {
-                    warn!(%error, "quote refresh failed");
-                } else {
-                    debug!(
-                        %error,
-                        failures = self.health.consecutive_failures,
-                        "quote refresh failed again"
-                    );
-                }
-            }
-        }
-        cx.notify();
     }
 
     pub fn retry_quotes(&mut self, cx: &mut Context<Self>) {
@@ -113,33 +92,19 @@ impl PanBanApp {
     }
 
     pub(crate) fn restart_quote_subscription(&mut self, cx: &mut Context<Self>) {
-        if self.client.is_some() {
-            self.start_quote_loop(cx);
-        }
+        self.start_quote_loop(cx);
     }
 
     pub(crate) fn start_quote_loop(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let client = self.client.clone();
         self.quote_subscription_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                let ready = async {
-                    let watchlist = client.watchlist().await?;
-                    let settings = client.settings().await?;
-                    let health = client.health().await?;
-                    Ok::<_, panban_client::ClientError>((watchlist, settings, health))
-                }
-                .await;
-                debug!(ready = ready.is_ok(), "daemon startup query completed");
+                let ready = client.snapshot().await;
+                debug!(ready = ready.is_ok(), "daemon startup snapshot completed");
                 let symbols = match ready {
-                    Ok((watchlist, settings, health)) => this
+                    Ok(snapshot) => this
                         .update(cx, |app, cx| {
-                            app.data_source = settings.source;
-                            app.settings.refresh_secs = settings.refresh_secs;
-                            app.health = health;
-                            app.source_error = None;
-                            app.apply_watchlist_snapshot(watchlist, cx);
+                            app.apply_daemon_snapshot(snapshot, cx);
                             app.symbols()
                         })
                         .ok(),
@@ -155,6 +120,7 @@ impl PanBanApp {
                 let Some(symbols) = symbols else {
                     break;
                 };
+                let requested_symbols = symbols.clone();
                 let interval = this
                     .update(cx, |app, _| {
                         poll_interval(app.refresh_interval(), app.shell.is_hidden(), 0)
@@ -175,41 +141,61 @@ impl PanBanApp {
                     }
                 };
                 if let Some(initial) = subscription.initial() {
-                    let _ = this.update(cx, |app, cx| app.apply_quote_batch(initial, cx));
+                    let restart = this
+                        .update(cx, |app, cx| {
+                            app.apply_daemon_snapshot(initial, cx);
+                            !same_symbol_set(&requested_symbols, &app.symbols())
+                        })
+                        .unwrap_or(false);
+                    if restart {
+                        let _ = this.update(cx, |app, cx| app.restart_quote_subscription(cx));
+                        return;
+                    }
                 }
                 loop {
                     let event = subscription.next_event().await;
                     match event {
                         Ok(event) => {
                             let restart = this
-                                .update(cx, |app, cx| match event.kind {
-                                    panban_protocol::EventKind::Quotes(batch) => {
-                                        app.apply_quote_batch(batch, cx);
-                                        false
+                                .update(cx, |app, cx| {
+                                    if matches!(&event.kind, panban_protocol::EventKind::Reset) {
+                                        return true;
                                     }
-                                    panban_protocol::EventKind::Health(health) => {
-                                        app.health = health;
-                                        cx.notify();
-                                        false
+                                    if app.daemon_instance_id.as_deref()
+                                        != Some(event.instance_id.as_str())
+                                    {
+                                        return true;
                                     }
-                                    panban_protocol::EventKind::Watchlist(snapshot) => {
-                                        app.apply_watchlist_snapshot(snapshot, cx);
-                                        true
+                                    if event.sequence <= app.daemon_sequence {
+                                        return false;
                                     }
-                                    panban_protocol::EventKind::Settings(settings) => {
-                                        let source_changed = app.data_source != settings.source;
-                                        let cadence_changed =
-                                            app.settings.refresh_secs != settings.refresh_secs;
-                                        app.data_source = settings.source;
-                                        app.settings.refresh_secs = settings.refresh_secs;
-                                        if source_changed {
-                                            app.quotes = QuoteBook::default();
-                                            app.detail = DetailState::default();
+                                    app.daemon_sequence = event.sequence;
+                                    match event.kind {
+                                        panban_protocol::EventKind::Quotes(batch) => {
+                                            app.apply_quote_batch(batch, cx);
+                                            false
                                         }
-                                        cx.notify();
-                                        source_changed || cadence_changed
+                                        panban_protocol::EventKind::Health(health) => {
+                                            app.health = health;
+                                            cx.notify();
+                                            false
+                                        }
+                                        panban_protocol::EventKind::Watchlist(snapshot) => {
+                                            let next: Vec<_> = snapshot
+                                                .items
+                                                .iter()
+                                                .map(|item| item.symbol.clone())
+                                                .collect();
+                                            let symbols_changed =
+                                                !same_symbol_set(&app.symbols(), &next);
+                                            app.apply_watchlist_snapshot(snapshot, cx);
+                                            symbols_changed
+                                        }
+                                        panban_protocol::EventKind::Settings(settings) => {
+                                            app.apply_shared_settings(settings, cx)
+                                        }
+                                        panban_protocol::EventKind::Reset => true,
                                     }
-                                    panban_protocol::EventKind::Reset => true,
                                 })
                                 .unwrap_or(false);
                             if restart {
@@ -232,6 +218,63 @@ impl PanBanApp {
         }));
     }
 
+    fn apply_daemon_snapshot(
+        &mut self,
+        snapshot: panban_protocol::DaemonSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let new_instance =
+            self.daemon_instance_id.as_deref() != Some(snapshot.instance_id.as_str());
+        if !new_instance && snapshot.sequence < self.daemon_sequence {
+            return;
+        }
+        if new_instance {
+            self.watchlist_revision = 0;
+            self.settings_revision = 0;
+        }
+        self.quotes = QuoteBook::default();
+        self.quotes_fetched_at = None;
+        self.daemon_instance_id = Some(snapshot.instance_id);
+        self.daemon_sequence = snapshot.sequence;
+        self.source_capabilities = snapshot.capabilities;
+        self.apply_shared_settings(snapshot.settings, cx);
+        self.apply_watchlist_snapshot(snapshot.watchlist, cx);
+        self.apply_quote_batch(snapshot.quotes, cx);
+        self.health = snapshot.health;
+        self.source_error = None;
+        self.sync_menu();
+        cx.notify();
+    }
+
+    pub(crate) fn apply_shared_settings(
+        &mut self,
+        settings: panban_protocol::SharedSettings,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if settings.revision < self.settings_revision {
+            return false;
+        }
+        let source_changed = self.data_source != settings.source;
+        let cadence_changed = self.settings.refresh_secs != settings.refresh_secs;
+        self.settings_revision = settings.revision;
+        self.data_source = settings.source;
+        self.settings.refresh_secs = settings.refresh_secs;
+        if source_changed {
+            self.quotes = QuoteBook::default();
+            self.quotes_fetched_at = None;
+            self.quote_stale = false;
+            self.detail = DetailState::default();
+            self.health = FeedHealth {
+                market_open: clock::is_market_open(now_ms()),
+                ..Default::default()
+            };
+            self.last_update_label = "--:--:--".into();
+        }
+        self.source_error = None;
+        cx.notify();
+        source_changed || cadence_changed
+    }
+
     pub(crate) fn start_chart_loop(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
@@ -251,14 +294,24 @@ impl PanBanApp {
     }
 
     fn apply_quote_batch(&mut self, batch: panban_protocol::QuoteBatch, cx: &mut Context<Self>) {
+        if batch.source != self.data_source
+            || self
+                .quotes_fetched_at
+                .is_some_and(|current| batch.fetched_at < current)
+        {
+            debug!("ignored an older or foreign-source quote batch");
+            return;
+        }
         for quote in &batch.quotes {
             self.watchlist.update_name(&quote.symbol, &quote.name);
         }
         self.quotes.apply(batch.quotes);
         self.data_source = batch.source;
         self.mock_mode = batch.mock;
+        self.quote_stale = batch.stale;
         self.source_error = None;
         if batch.fetched_at > 0 {
+            self.quotes_fetched_at = Some(batch.fetched_at);
             self.session = clock::session_state(batch.fetched_at);
             self.health.market_open = self.session.is_open();
             self.health.record_success(batch.fetched_at);
@@ -272,69 +325,36 @@ impl PanBanApp {
         self.mock_mode
     }
 
-    /// Swaps the quote transport, clears stale quotes from the previous source
-    /// and refreshes immediately. Persisted so a restart keeps the choice.
+    /// Switches the daemon's shared source. The daemon publishes the resulting
+    /// settings and a fresh subscription replaces data from the previous source.
     pub fn set_data_source(&mut self, source: DataSource, cx: &mut Context<Self>) {
         if source == self.data_source && !self.mock_mode {
             return;
         }
-        if let Some(client) = self.client.clone() {
-            cx.spawn(async move |this, cx| {
-                let result = client.set_source(source).await;
-                let _ = this.update(cx, |app, cx| match result {
-                    Ok(settings) => {
-                        app.data_source = settings.source;
-                        app.settings.refresh_secs = settings.refresh_secs;
-                        app.source_error = None;
-                        app.quotes = QuoteBook::default();
-                        app.detail = DetailState::default();
-                        app.health = FeedHealth {
-                            market_open: clock::is_market_open(now_ms()),
-                            ..Default::default()
-                        };
-                        app.last_update_label = "--:--:--".into();
-                        app.request_quotes_now(cx);
-                        app.restart_quote_subscription(cx);
-                        cx.notify();
-                    }
-                    Err(error) => {
-                        app.source_error = Some(error.message);
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-            return;
-        }
-        let Some(provider) = (self.provider_factory)(source) else {
-            self.source_error = Some(format!("{} 初始化失败，请稍后重试", source.label()));
-            cx.notify();
-            return;
-        };
-        debug!(source = source.id(), "switching market data source");
-        self.provider = provider;
-        self.data_source = source;
-        self.mock_mode = false;
-        self.source_error = None;
-        self.quotes = QuoteBook::default();
-        self.detail = DetailState::default();
-        // The series cache belongs to the provider that filled it; keeping it
-        // would paint the previous source's bars on the next open.
-        if let Some(store) = &mut self.store
-            && let Err(error) = store.clear_caches()
-        {
-            warn!(%error, "failed to clear the series caches on a source switch");
-        }
-        self.health = FeedHealth {
-            market_open: clock::is_market_open(now_ms()),
-            ..Default::default()
-        };
-        self.last_update_label = "--:--:--".to_string();
-        self.persist_settings();
-        self.request_quotes_now(cx);
-        cx.notify();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let result = client.set_source(source).await;
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(settings) => {
+                    app.apply_shared_settings(settings, cx);
+                    app.request_quotes_now(cx);
+                    app.restart_quote_subscription(cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    app.source_error = Some(error.message);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
+
+fn same_symbol_set(left: &[Symbol], right: &[Symbol]) -> bool {
+    left.len() == right.len() && left.iter().all(|symbol| right.contains(symbol))
+}
+
 #[cfg(test)]
 mod tests {
     use super::poll_interval;

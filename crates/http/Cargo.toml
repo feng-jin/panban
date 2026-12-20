@@ -9,7 +9,6 @@ description = "Shared throttled HTTP client for PanBan's market-data providers."
 
 [dependencies]
 reqwest = { workspace = true, features = ["json", "query"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+tokio = { version = "1.54", features = ["time", "sync"] }
 serde_json.workspace = true
 thiserror.workspace = true
-tracing.workspace = true

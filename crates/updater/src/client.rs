@@ -55,7 +55,7 @@ impl UpdateClient {
 
         let manifest: Manifest = serde_json::from_slice(&body)
             .map_err(|error| UpdateError::Signature(format!("清单格式错误：{error}")))?;
-        if !crate::is_newer(&manifest.version, current_version) {
+        if !crate::is_newer(&manifest.version, current_version)? {
             return Ok(CheckOutcome::UpToDate);
         }
         let asset = current_asset(&manifest.assets)

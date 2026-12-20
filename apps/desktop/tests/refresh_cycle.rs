@@ -1,9 +1,8 @@
 //! A quote refresh cycle, exercised through the same types the app composes:
 //! a `MarketData` provider, `QuoteBook` and `FeedHealth`.
 //!
-//! The GPUI task that drives the loop lives in `ui`; these tests pin the
-//! semantics it depends on, so a change to the book or the health rules cannot
-//! quietly turn "one symbol failed" into "the whole refresh failed".
+//! The daemon session loop lives in `service`; these tests pin the shared merge
+//! semantics it depends on, so one failed symbol cannot erase good rows.
 
 use futures_lite::future::block_on;
 use panban_core::mock::MockMarketData;

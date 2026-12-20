@@ -1,4 +1,4 @@
-//! Small, forgiving JSON helpers for Eastmoney responses.
+//! Small typed JSON helpers for Eastmoney responses.
 //!
 //! The API mixes numbers, numeric strings and `"-"` for missing values, so all
 //! numeric reads go through here and any unexpected type becomes `None`
@@ -11,7 +11,10 @@ use crate::errors::EastmoneyError;
 /// Reads `data` from the standard `{"rc":0,"data":{...}}` envelope and turns a
 /// non-zero `rc` into an error.
 pub fn envelope_data(body: &Value) -> Result<&Value, EastmoneyError> {
-    let rc = body.get("rc").and_then(Value::as_i64).unwrap_or(0);
+    let rc = body
+        .get("rc")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| EastmoneyError::Decode("响应缺少 rc 状态码".into()))?;
     if rc != 0 {
         return Err(EastmoneyError::ApiCode(rc as i32));
     }
@@ -28,11 +31,6 @@ pub fn number(object: &Value, key: &str) -> Option<f64> {
         Value::String(text) => text.trim().parse::<f64>().ok(),
         _ => None,
     }
-}
-
-/// Same as [`number`] but treats a missing/invalid value as zero.
-pub fn number_or_zero(object: &Value, key: &str) -> f64 {
-    number(object, key).unwrap_or(0.0)
 }
 
 pub fn text(object: &Value, key: &str) -> Option<String> {
@@ -88,7 +86,6 @@ mod tests {
         assert_eq!(number(&body, "b"), Some(13.5));
         assert_eq!(number(&body, "c"), None);
         assert_eq!(number(&body, "d"), None);
-        assert_eq!(number_or_zero(&body, "missing"), 0.0);
         assert_eq!(text(&body, "b"), Some("13.5".to_string()));
     }
 

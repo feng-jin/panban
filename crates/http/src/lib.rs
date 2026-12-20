@@ -1,18 +1,14 @@
 //! One HTTP stack for PanBan's data providers.
 //!
 //! Both providers talk to public, unauthenticated endpoints and need the same
-//! three things: a shared runtime (GPUI's executor is not a Tokio reactor), a
-//! minimum gap between requests so a 3 s refresh cannot burst, and a bounded
-//! retry for the transient answers those edges give. Keeping one copy here means
-//! the two providers cannot drift on timeouts, backoff or TLS.
+//! minimum request gap and bounded retry policy. They run on the daemon's Tokio
+//! runtime and share timeout, backoff and TLS behavior through this client.
 
-use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use thiserror::Error;
-use tracing::error;
 
 /// Minimum gap between two outbound requests.
 pub const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(120);
@@ -28,8 +24,6 @@ pub enum HttpError {
     Http(u16),
     #[error("响应不是有效 JSON：{0}")]
     Decode(String),
-    #[error("请求任务失败：{0}")]
-    Task(String),
 }
 
 pub type HttpResult<T> = Result<T, HttpError>;
@@ -65,27 +59,6 @@ impl HttpClient {
                 last_request: tokio::sync::Mutex::new(Instant::now() - MIN_REQUEST_INTERVAL),
             }),
         })
-    }
-
-    /// Runs a future on the shared runtime and awaits its result.
-    ///
-    /// Generic over the provider's own error so callers keep their error type;
-    /// joining the task and a missing runtime both come back through
-    /// `From<HttpError>`.
-    pub async fn spawn<F, T, E>(&self, future: F) -> Result<T, E>
-    where
-        F: Future<Output = Result<T, E>> + Send + 'static,
-        T: Send + 'static,
-        E: From<HttpError> + Send + 'static,
-    {
-        let runtime = runtime()
-            .ok_or_else(|| HttpError::Task("HTTP 运行时不可用".into()))
-            .map_err(E::from)?;
-        runtime
-            .spawn(future)
-            .await
-            .map_err(|error| HttpError::Task(format!("请求任务失败：{error}")))
-            .map_err(E::from)?
     }
 
     /// GETs a JSON document with throttling and a bounded retry policy.
@@ -160,27 +133,6 @@ impl HttpClient {
         }
         *last = Instant::now();
     }
-}
-
-/// The process-wide runtime. Two worker threads carry every provider request;
-/// a provider that is swapped out at runtime no longer takes its own threads
-/// with it.
-fn runtime() -> Option<&'static tokio::runtime::Runtime> {
-    static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .thread_name("panban-http")
-                .enable_all()
-                .build()
-                .map_err(|error| {
-                    error!(%error, "failed to start the HTTP runtime");
-                    error
-                })
-                .ok()
-        })
-        .as_ref()
 }
 
 fn backoff(attempt: u32) -> Duration {

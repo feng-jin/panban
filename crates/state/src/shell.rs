@@ -15,13 +15,12 @@ use std::collections::VecDeque;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_platform::{NativeWindow, WindowController};
-use panban_storage::StoredWindow;
 use tracing::{error, warn};
 
-use crate::{AppSettings, Frame, PanBanApp, UiRequest};
+use crate::{AppSettings, Frame, PanBanApp, StoredWindow, UiRequest};
 
-/// A window PanBan adopted from GPUI.
-pub(crate) struct MainWindow {
+/// A native window and its GPUI identity, adopted and released as one value.
+pub(crate) struct AdoptedWindow {
     native: NativeWindow,
     handle: AnyWindowHandle,
     id: WindowId,
@@ -30,13 +29,56 @@ pub(crate) struct MainWindow {
     applied_passthrough: Option<bool>,
 }
 
+impl AdoptedWindow {
+    fn new(native: NativeWindow, handle: AnyWindowHandle) -> Self {
+        Self {
+            id: handle.window_id(),
+            native,
+            handle,
+            applied_always_on_top: None,
+            applied_opacity: None,
+            applied_passthrough: None,
+        }
+    }
+
+    fn set_always_on_top(&mut self, enabled: bool) {
+        if self.applied_always_on_top == Some(enabled) {
+            return;
+        }
+        match self.native.set_always_on_top(enabled) {
+            Ok(()) => self.applied_always_on_top = Some(enabled),
+            Err(error) => warn!(%error, window = ?self.id, "failed to set always-on-top"),
+        }
+    }
+
+    fn set_opacity(&mut self, opacity: f32) {
+        if self.applied_opacity == Some(opacity) {
+            return;
+        }
+        match self.native.set_opacity(opacity) {
+            Ok(()) => self.applied_opacity = Some(opacity),
+            Err(error) => warn!(%error, window = ?self.id, "failed to set opacity"),
+        }
+    }
+
+    fn set_passthrough(&mut self, enabled: bool) {
+        if self.applied_passthrough == Some(enabled) {
+            return;
+        }
+        match self.native.set_mouse_passthrough(enabled) {
+            Ok(()) => self.applied_passthrough = Some(enabled),
+            Err(error) => warn!(%error, window = ?self.id, "failed to set mouse passthrough"),
+        }
+    }
+}
+
 /// Every window the state knows about.
 #[derive(Default)]
 pub(crate) struct Shell {
-    main: Option<MainWindow>,
-    detail: Option<AnyWindowHandle>,
-    settings: Option<AnyWindowHandle>,
-    search: Option<AnyWindowHandle>,
+    main: Option<AdoptedWindow>,
+    detail: Option<AdoptedWindow>,
+    settings: Option<AdoptedWindow>,
+    search: Option<AdoptedWindow>,
     /// Last observed frame, in logical points.
     frame: Option<Frame>,
     /// The frame already written to Desktop storage.
@@ -49,91 +91,85 @@ pub(crate) struct Shell {
 }
 
 impl Shell {
-    pub fn attach(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
-        self.main = Some(MainWindow {
-            id: handle.window_id(),
-            native,
-            handle,
-            applied_always_on_top: None,
-            applied_opacity: None,
-            applied_passthrough: None,
-        });
+    pub fn attach_main(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
+        self.main = Some(AdoptedWindow::new(native, handle));
+    }
+
+    pub fn attach_detail(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
+        self.detail = Some(AdoptedWindow::new(native, handle));
+    }
+
+    pub fn attach_settings(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
+        self.settings = Some(AdoptedWindow::new(native, handle));
+    }
+
+    pub fn attach_search(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
+        self.search = Some(AdoptedWindow::new(native, handle));
     }
 
     /// Drops the adopted window whose GPUI window is gone.
-    ///
-    /// Returns whether it was the floating window, so the caller can tell a
-    /// recreation from a settings or detail window closing.
     pub fn detach(&mut self, id: WindowId) -> bool {
-        if self.main.as_ref().is_some_and(|main| main.id == id) {
+        if self.main.as_ref().is_some_and(|window| window.id == id) {
             self.main = None;
-            // A frame from a destroyed window would reopen it in the wrong place.
             self.frame = None;
             return true;
         }
-        if self.detail.is_some_and(|handle| handle.window_id() == id) {
+        if self.detail.as_ref().is_some_and(|window| window.id == id) {
             self.detail = None;
         }
-        if self.settings.is_some_and(|handle| handle.window_id() == id) {
+        if self.settings.as_ref().is_some_and(|window| window.id == id) {
             self.settings = None;
+        }
+        if self.search.as_ref().is_some_and(|window| window.id == id) {
+            self.search = None;
         }
         false
     }
 
+    pub fn clear_search(&mut self, id: WindowId) {
+        if self.search.as_ref().is_some_and(|window| window.id == id) {
+            self.search = None;
+        }
+    }
+
     pub fn main_id(&self) -> Option<WindowId> {
-        self.main.as_ref().map(|main| main.id)
+        self.main.as_ref().map(|window| window.id)
     }
 
     pub fn handle(&self) -> Option<AnyWindowHandle> {
-        self.main.as_ref().map(|main| main.handle)
+        self.main.as_ref().map(|window| window.handle)
     }
 
     pub fn detail(&self) -> Option<AnyWindowHandle> {
-        self.detail
-    }
-
-    pub fn set_detail(&mut self, handle: Option<AnyWindowHandle>) {
-        self.detail = handle;
+        self.detail.as_ref().map(|window| window.handle)
     }
 
     pub fn settings(&self) -> Option<AnyWindowHandle> {
-        self.settings
-    }
-
-    pub fn set_settings(&mut self, handle: Option<AnyWindowHandle>) {
-        self.settings = handle;
+        self.settings.as_ref().map(|window| window.handle)
     }
 
     pub fn search(&self) -> Option<AnyWindowHandle> {
-        self.search
+        self.search.as_ref().map(|window| window.handle)
     }
 
-    pub fn set_search(&mut self, handle: Option<AnyWindowHandle>) {
-        self.search = handle;
+    pub fn apply_main(&mut self, settings: &AppSettings) {
+        if let Some(main) = &mut self.main {
+            main.set_always_on_top(settings.always_on_top);
+            main.set_opacity(settings.opacity);
+            main.set_passthrough(settings.passthrough);
+        }
     }
 
-    /// Applies only values that changed since the last successful native call.
-    pub fn apply(&mut self, settings: &AppSettings) {
-        let Some(main) = &mut self.main else {
-            return;
-        };
-        if main.applied_always_on_top != Some(settings.always_on_top) {
-            match main.native.set_always_on_top(settings.always_on_top) {
-                Ok(()) => main.applied_always_on_top = Some(settings.always_on_top),
-                Err(error) => warn!(%error, "failed to set always-on-top"),
-            }
+    pub fn apply_detail(&mut self, opacity: f32, topmost: bool) {
+        if let Some(detail) = &mut self.detail {
+            detail.set_opacity(opacity);
+            detail.set_always_on_top(topmost);
         }
-        if main.applied_opacity != Some(settings.opacity) {
-            match main.native.set_opacity(settings.opacity) {
-                Ok(()) => main.applied_opacity = Some(settings.opacity),
-                Err(error) => warn!(%error, "failed to set opacity"),
-            }
-        }
-        if main.applied_passthrough != Some(settings.passthrough) {
-            match main.native.set_mouse_passthrough(settings.passthrough) {
-                Ok(()) => main.applied_passthrough = Some(settings.passthrough),
-                Err(error) => warn!(%error, "failed to set mouse passthrough"),
-            }
+    }
+
+    pub fn apply_settings(&mut self, topmost: bool) {
+        if let Some(settings) = &mut self.settings {
+            settings.set_always_on_top(topmost);
         }
     }
 
@@ -223,40 +259,16 @@ impl PanBanApp {
             width: frame.width,
             height: frame.height,
         };
-        if let Some(desktop) = self.desktop.as_mut() {
-            return match desktop.save_window(name, window) {
-                Ok(()) => true,
-                Err(error) => {
-                    warn!(%error, name, "failed to persist desktop window state");
-                    self.storage_error = Some(format!("保存窗口位置失败：{error}"));
-                    false
-                }
-            };
-        }
-        if self.storage_write_blocked {
+        let Some(desktop) = self.desktop.as_mut() else {
             self.storage_error.get_or_insert_with(|| {
-                "本地数据读取失败，本次运行已停止写入以避免覆盖旧数据".to_string()
-            });
-            return false;
-        }
-        let Some(store) = &mut self.store else {
-            self.storage_error.get_or_insert_with(|| {
-                "本地数据库不可用，本次运行不会保存自选股与设置".to_string()
+                "Desktop 配置不可用，本次运行不会保存窗口与桌面设置".to_string()
             });
             return false;
         };
-        match store.save_window(
-            name,
-            StoredWindow {
-                x: frame.x,
-                y: frame.y,
-                width: frame.width,
-                height: frame.height,
-            },
-        ) {
+        match desktop.save_window(name, window) {
             Ok(()) => true,
             Err(error) => {
-                warn!(%error, name, "failed to persist window state");
+                warn!(%error, name, "failed to persist desktop window state");
                 self.storage_error = Some(format!("保存窗口位置失败：{error}"));
                 false
             }
@@ -264,8 +276,39 @@ impl PanBanApp {
     }
 
     pub fn attach_main_window(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
-        self.shell.attach(native, handle);
+        self.shell.attach_main(native, handle);
         self.apply_settings();
+    }
+
+    pub fn attach_detail_window(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
+        self.shell.attach_detail(native, handle);
+        self.apply_detail_window_settings();
+    }
+
+    pub fn attach_settings_window(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
+        self.shell.attach_settings(native, handle);
+        self.apply_settings_window_level();
+    }
+
+    pub fn attach_search_window(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
+        self.shell.attach_search(native, handle);
+    }
+
+    pub fn apply_detail_window_settings(&mut self) {
+        self.shell
+            .apply_detail(self.detail_opacity, self.settings.always_on_top);
+    }
+
+    pub fn apply_settings_window_level(&mut self) {
+        self.shell.apply_settings(self.settings.always_on_top);
+    }
+
+    pub fn clear_search_window(&mut self, id: WindowId) {
+        self.shell.clear_search(id);
+    }
+
+    pub fn release_closed_window(&mut self, id: WindowId) {
+        self.shell.detach(id);
     }
 
     /// Drops native handles whose GPUI window no longer exists.
@@ -337,30 +380,17 @@ impl PanBanApp {
         self.sync_menu();
     }
 
-    /// Handles of the auxiliary windows, written by the views that own them.
+    /// Handles of auxiliary windows, attached by their views at creation.
     pub fn detail_window(&self) -> Option<AnyWindowHandle> {
         self.shell.detail()
-    }
-
-    pub fn set_detail_window(&mut self, handle: Option<AnyWindowHandle>) {
-        self.shell.set_detail(handle);
     }
 
     pub fn settings_window(&self) -> Option<AnyWindowHandle> {
         self.shell.settings()
     }
 
-    pub fn set_settings_window(&mut self, handle: Option<AnyWindowHandle>) {
-        self.shell.set_settings(handle);
-    }
-
-    /// The add-a-stock palette; it owns nothing but its own input.
     pub fn search_window(&self) -> Option<AnyWindowHandle> {
         self.shell.search()
-    }
-
-    pub fn set_search_window(&mut self, handle: Option<AnyWindowHandle>) {
-        self.shell.set_search(handle);
     }
 }
 

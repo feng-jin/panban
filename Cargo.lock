@@ -5420,7 +5420,6 @@ dependencies = [
  "panban-platform",
  "panban-sina",
  "panban-state",
- "panban-storage",
  "panban-ui",
  "panban-watchlist",
  "serde_json",
@@ -5436,6 +5435,7 @@ version = "0.6.0"
 dependencies = [
  "panban-watchlist",
  "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5509,13 +5509,13 @@ name = "panban-eastmoney"
 version = "0.6.0"
 dependencies = [
  "chrono",
- "futures-lite",
  "panban-chart",
  "panban-core",
  "panban-http",
  "panban-watchlist",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 
@@ -5527,7 +5527,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -5575,13 +5574,11 @@ version = "0.6.0"
 dependencies = [
  "panban-chart",
  "panban-core",
- "panban-ipc",
  "panban-protocol",
  "panban-storage",
  "panban-watchlist",
  "tempfile",
  "tokio",
- "tokio-util",
  "tracing",
  "uuid",
 ]
@@ -5592,13 +5589,13 @@ version = "0.6.0"
 dependencies = [
  "chrono",
  "encoding_rs",
- "futures-lite",
  "panban-chart",
  "panban-core",
  "panban-http",
  "panban-watchlist",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 
@@ -5610,11 +5607,15 @@ dependencies = [
  "panban-chart",
  "panban-client",
  "panban-core",
+ "panban-ipc",
  "panban-platform",
  "panban-protocol",
- "panban-storage",
  "panban-updater",
  "panban-watchlist",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -5626,7 +5627,6 @@ dependencies = [
  "panban-core",
  "panban-watchlist",
  "rusqlite",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

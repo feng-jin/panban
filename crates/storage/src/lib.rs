@@ -1,20 +1,17 @@
-//! SQLite persistence: watchlist, settings, window geometry and quote caches.
+//! Daemon-owned SQLite persistence: watchlist, shared settings and chart caches.
 //!
 //! Migrations are explicit and versioned with `PRAGMA user_version` so a
 //! schema change is a numbered step instead of a best-effort `CREATE TABLE IF
 //! NOT EXISTS` soup. The database is a local file in the platform config
 //! directory; there is no database service.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_watchlist::{Market, Symbol, WatchItem};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
-use tracing::{debug, warn};
-
-mod desktop;
-pub use desktop::{DesktopSettings, DesktopStore};
+use tracing::debug;
 
 pub const CURRENT_SCHEMA_VERSION: i64 = 3;
 /// Bump when cached payloads change shape; old rows are then ignored.
@@ -32,83 +29,29 @@ pub enum StorageError {
     Conflict,
     #[error("数据库版本 {0} 高于当前应用支持的版本")]
     UnsupportedVersion(i64),
-    #[error("无法确定数据目录：{0}")]
-    NoDataDirectory(String),
 }
 
-/// Shared opacity floor for every window. Below half opacity the dark panel
-/// loses text/grid contrast on light desktops; the UI must not offer it.
-pub const MIN_OPACITY: f32 = 0.5;
-pub const MAX_OPACITY: f32 = 1.0;
-
-/// Sane bounds for a remembered window width; the view applies the profile's
-/// own minimum and preset on top.
-const MIN_WINDOW_WIDTH: f32 = 100.0;
-const MAX_WINDOW_WIDTH: f32 = 4000.0;
-
-fn finite_clamped(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(min, max)
-    } else {
-        fallback
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSettings {
-    pub always_on_top: bool,
-    pub opacity: f32,
-    pub passthrough: bool,
-    /// Opacity of the stock detail window (the list keeps `opacity`).
-    pub detail_opacity: f32,
-    /// Compact floating-window profile: smaller window, rows and type.
-    pub compact: bool,
-    /// Drag lock for the floating window.
-    pub locked: bool,
-    /// Quote refresh cadence in seconds.
     pub refresh_secs: u64,
-    /// `standard`, `discreet` or `minimal`; unknown values fall back.
-    pub display_style: String,
-    /// Width the user last used in each density profile, so toggling density
-    /// does not throw their custom width away.
-    pub compact_width: f32,
-    pub standard_width: f32,
-    /// Registered to start when the user logs in.
-    pub launch_at_login: bool,
-    /// Whether first-run initialization completed. Prevents an intentionally
-    /// empty watchlist from being seeded again after restart.
     pub profile_initialized: bool,
-    /// `eastmoney` or `sina`; unknown values fall back to the default.
     pub data_source: String,
 }
 
 impl Default for StoredSettings {
     fn default() -> Self {
         Self {
-            always_on_top: true,
-            opacity: 1.0,
-            passthrough: false,
-            detail_opacity: 1.0,
-            compact: true,
-            locked: false,
             refresh_secs: 3,
-            display_style: "discreet".to_string(),
-            compact_width: 150.0,
-            standard_width: 248.0,
-            launch_at_login: false,
             profile_initialized: false,
             data_source: "sina".to_string(),
         }
     }
 }
 
-/// Position and size of a window in the global top-left coordinate space.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct StoredWindow {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
+#[derive(Debug, Clone, PartialEq)]
+pub struct CachedSeries<T> {
+    pub data: T,
+    pub fetched_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,44 +95,15 @@ impl Store {
         Ok(())
     }
 
-    /// The default database path for this platform.
-    pub fn default_path() -> Result<PathBuf, StorageError> {
-        #[cfg(target_os = "macos")]
-        let base = std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join("Library/Application Support"))
-            .ok_or_else(|| StorageError::NoDataDirectory("HOME is unset".into()))?;
-        #[cfg(target_os = "windows")]
-        let base = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .ok_or_else(|| StorageError::NoDataDirectory("APPDATA is unset".into()))?;
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let base = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| StorageError::NoDataDirectory("HOME is unset".into()))?;
-
-        Ok(base.join("PanBan").join("panban.sqlite3"))
-    }
-
-    pub fn open_default() -> Result<Self, StorageError> {
-        let mut store = Self::open(Self::default_path()?)?;
-        // Cached series for symbols the user stopped watching would otherwise
-        // stay in the file for the lifetime of the install.
-        let cutoff = panban_core::clock::now_ms() - 30 * 24 * 60 * 60 * 1000;
-        if let Err(error) = store.prune_caches(cutoff) {
-            warn!(%error, "failed to prune the quote caches");
-        }
-        Ok(store)
-    }
-
     pub fn open_in_memory() -> Result<Self, StorageError> {
         Self::from_connection(Connection::open_in_memory()?)
     }
 
     fn from_connection(conn: Connection) -> Result<Self, StorageError> {
-        conn.pragma_update(None, "journal_mode", "WAL").ok();
         // Two instances (or a backup tool) can hold the write lock for a moment.
-        // Waiting is better than losing a watchlist edit to SQLITE_BUSY.
+        // Set the timeout before WAL setup, which also takes the write lock.
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self { conn };
         store.migrate()?;
@@ -319,10 +233,9 @@ impl Store {
         let mut items = Vec::new();
         for row in rows {
             let (code, market, name, added_at) = row?;
-            let Some(market) = market_from_key(&market) else {
-                warn!(%code, %market, "skipping watchlist row with unknown market");
-                continue;
-            };
+            let market = market_from_key(&market).ok_or_else(|| {
+                StorageError::Corrupt(format!("watchlist {code} has unknown market {market}"))
+            })?;
             items.push(WatchItem::new(Symbol::new(code, market), name, added_at));
         }
         Ok(items)
@@ -448,6 +361,7 @@ impl Store {
 
     /// Replaces the stored list in one transaction, so the order is preserved
     /// exactly as the user sees it.
+    #[cfg(test)]
     pub fn save_watchlist(&mut self, items: &[WatchItem]) -> Result<(), StorageError> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM watchlist", [])?;
@@ -480,64 +394,37 @@ impl Store {
         for row in rows {
             let (key, value) = row?;
             match key.as_str() {
-                "always_on_top" => settings.always_on_top = value == "true",
-                "opacity" => {
-                    if let Ok(opacity) = value.parse::<f32>() {
-                        settings.opacity =
-                            finite_clamped(opacity, settings.opacity, MIN_OPACITY, MAX_OPACITY);
-                    }
-                }
-                "passthrough" => settings.passthrough = value == "true",
-                "detail_opacity" => {
-                    if let Ok(opacity) = value.parse::<f32>() {
-                        settings.detail_opacity = finite_clamped(
-                            opacity,
-                            settings.detail_opacity,
-                            MIN_OPACITY,
-                            MAX_OPACITY,
-                        );
-                    }
-                }
-                "compact" => settings.compact = value == "true",
-                "locked" => settings.locked = value == "true",
-                "display_style" => settings.display_style = value,
                 "refresh_secs" => {
-                    if let Ok(secs) = value.parse::<u64>() {
-                        settings.refresh_secs = secs.clamp(1, 60);
+                    let secs = value.parse::<u64>().map_err(|error| {
+                        StorageError::Corrupt(format!("refresh_secs is invalid: {error}"))
+                    })?;
+                    if !(1..=60).contains(&secs) {
+                        return Err(StorageError::Corrupt(format!(
+                            "refresh_secs is out of range: {secs}"
+                        )));
                     }
+                    settings.refresh_secs = secs;
                 }
-                "compact_width" => {
-                    if let Ok(width) = value.parse::<f32>() {
-                        settings.compact_width = finite_clamped(
-                            width,
-                            settings.compact_width,
-                            MIN_WINDOW_WIDTH,
-                            MAX_WINDOW_WIDTH,
-                        );
+                "profile_initialized" => {
+                    settings.profile_initialized = match value.as_str() {
+                        "true" => true,
+                        "false" => false,
+                        _ => {
+                            return Err(StorageError::Corrupt(
+                                "profile_initialized is not a boolean".into(),
+                            ));
+                        }
+                    };
+                }
+                "data_source" => {
+                    if value.trim().is_empty() {
+                        return Err(StorageError::Corrupt("data_source is empty".into()));
                     }
+                    settings.data_source = value;
                 }
-                "standard_width" => {
-                    if let Ok(width) = value.parse::<f32>() {
-                        settings.standard_width = finite_clamped(
-                            width,
-                            settings.standard_width,
-                            MIN_WINDOW_WIDTH,
-                            MAX_WINDOW_WIDTH,
-                        );
-                    }
-                }
-                "launch_at_login" => settings.launch_at_login = value == "true",
-                "profile_initialized" => settings.profile_initialized = value == "true",
-                "data_source" if !value.trim().is_empty() => settings.data_source = value,
-                other => debug!(key = other, "ignoring unknown setting"),
+                other => debug!(key = other, "ignoring non-shared setting"),
             }
         }
-        settings.opacity = finite_clamped(
-            settings.opacity,
-            StoredSettings::default().opacity,
-            MIN_OPACITY,
-            MAX_OPACITY,
-        );
         Ok(settings)
     }
 
@@ -568,105 +455,6 @@ impl Store {
         let revision = bump_domain_revision(&tx, "settings")?;
         tx.commit()?;
         Ok(revision)
-    }
-
-    pub fn save_settings(&mut self, settings: &StoredSettings) -> Result<(), StorageError> {
-        let tx = self.conn.transaction()?;
-        for (key, value) in [
-            ("always_on_top", settings.always_on_top.to_string()),
-            (
-                "opacity",
-                format!(
-                    "{:.3}",
-                    finite_clamped(settings.opacity, 1.0, MIN_OPACITY, MAX_OPACITY)
-                ),
-            ),
-            ("passthrough", settings.passthrough.to_string()),
-            (
-                "detail_opacity",
-                format!(
-                    "{:.3}",
-                    finite_clamped(settings.detail_opacity, 1.0, MIN_OPACITY, MAX_OPACITY)
-                ),
-            ),
-            ("compact", settings.compact.to_string()),
-            ("locked", settings.locked.to_string()),
-            ("refresh_secs", settings.refresh_secs.to_string()),
-            ("display_style", settings.display_style.clone()),
-            (
-                "compact_width",
-                format!(
-                    "{:.0}",
-                    finite_clamped(
-                        settings.compact_width,
-                        150.0,
-                        MIN_WINDOW_WIDTH,
-                        MAX_WINDOW_WIDTH
-                    )
-                ),
-            ),
-            (
-                "standard_width",
-                format!(
-                    "{:.0}",
-                    finite_clamped(
-                        settings.standard_width,
-                        248.0,
-                        MIN_WINDOW_WIDTH,
-                        MAX_WINDOW_WIDTH
-                    )
-                ),
-            ),
-            ("launch_at_login", settings.launch_at_login.to_string()),
-            (
-                "profile_initialized",
-                settings.profile_initialized.to_string(),
-            ),
-            ("data_source", settings.data_source.clone()),
-        ] {
-            tx.execute(
-                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![key, value],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    // ---- window geometry -------------------------------------------------
-
-    pub fn load_window(&self, name: &str) -> Result<Option<StoredWindow>, StorageError> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT x, y, width, height FROM window_state WHERE name = ?",
-                params![name],
-                |row| {
-                    Ok(StoredWindow {
-                        x: row.get(0)?,
-                        y: row.get(1)?,
-                        width: row.get::<_, i64>(2)?.clamp(1, i64::from(u32::MAX)) as u32,
-                        height: row.get::<_, i64>(3)?.clamp(1, i64::from(u32::MAX)) as u32,
-                    })
-                },
-            )
-            .optional()?)
-    }
-
-    pub fn save_window(&mut self, name: &str, window: StoredWindow) -> Result<(), StorageError> {
-        self.conn.execute(
-            "INSERT INTO window_state (name, x, y, width, height) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(name) DO UPDATE SET x = excluded.x, y = excluded.y,
-             width = excluded.width, height = excluded.height",
-            params![
-                name,
-                window.x,
-                window.y,
-                i64::from(window.width),
-                i64::from(window.height)
-            ],
-        )?;
-        Ok(())
     }
 
     // ---- caches ----------------------------------------------------------
@@ -718,7 +506,7 @@ impl Store {
         symbol: &Symbol,
         max_age_ms: i64,
         now_ms: i64,
-    ) -> Result<Option<IntradayData>, StorageError> {
+    ) -> Result<Option<CachedSeries<IntradayData>>, StorageError> {
         let row: Option<(String, i64, i64)> = self
             .conn
             .query_row(
@@ -736,13 +524,11 @@ impl Store {
         }
         let data: IntradayData = serde_json::from_str(&payload)
             .map_err(|error| StorageError::Corrupt(format!("intraday cache: {error}")))?;
-        Ok(Some(data))
+        Ok(Some(CachedSeries { data, fetched_at }))
     }
 
-    /// Caches a daily series under **the adjustment the caller requested**,
-    /// which is not always the one the payload carries: a provider without
-    /// adjustment support (Sina) answers every request with unadjusted bars, so
-    /// keying on the payload would make a forward-adjusted lookup miss forever.
+    /// Caches a daily series under the requested adjustment. The actual value
+    /// is recorded for diagnostics; Service rejects mismatched provider data.
     pub fn save_kline(
         &mut self,
         source: panban_core::DataSource,
@@ -797,7 +583,7 @@ impl Store {
         adjustment: Adjustment,
         max_age_ms: i64,
         now_ms: i64,
-    ) -> Result<Option<KlineData>, StorageError> {
+    ) -> Result<Option<CachedSeries<KlineData>>, StorageError> {
         let row: Option<(String, i64, i64)> = self
             .conn
             .query_row(
@@ -815,18 +601,7 @@ impl Store {
         }
         let data: KlineData = serde_json::from_str(&payload)
             .map_err(|error| StorageError::Corrupt(format!("kline cache: {error}")))?;
-        Ok(Some(data))
-    }
-
-    /// Drops both series caches.
-    ///
-    /// Called when the data source changes: a cached series belongs to the
-    /// provider that fetched it, and painting another source's bars - even for
-    /// a single frame - is exactly the mixing this app does not do.
-    pub fn clear_caches(&mut self) -> Result<usize, StorageError> {
-        let intraday = self.conn.execute("DELETE FROM intraday_cache", [])?;
-        let kline = self.conn.execute("DELETE FROM kline_cache", [])?;
-        Ok(intraday + kline)
+        Ok(Some(CachedSeries { data, fetched_at }))
     }
 
     pub fn prune_caches(&mut self, older_than_ms: i64) -> Result<usize, StorageError> {
@@ -877,9 +652,10 @@ fn watchlist_state(tx: &rusqlite::Transaction<'_>) -> Result<WatchlistState, Sto
     let mut items = Vec::new();
     for row in rows {
         let (code, market, name, added_at) = row?;
-        if let Some(market) = market_from_key(&market) {
-            items.push(WatchItem::new(Symbol::new(code, market), name, added_at));
-        }
+        let market = market_from_key(&market).ok_or_else(|| {
+            StorageError::Corrupt(format!("watchlist {code} has unknown market {market}"))
+        })?;
+        items.push(WatchItem::new(Symbol::new(code, market), name, added_at));
     }
     Ok(WatchlistState {
         revision: domain_revision(tx, "watchlist")?,
@@ -969,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_market_rows_are_skipped_not_fatal() {
+    fn unknown_market_rows_are_corruption() {
         let store = store();
         store
             .conn
@@ -978,129 +754,51 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert!(store.load_watchlist().unwrap().is_empty());
+        assert!(matches!(
+            store.load_watchlist(),
+            Err(StorageError::Corrupt(_))
+        ));
     }
 
     #[test]
-    fn settings_round_trip_and_clamp() {
+    fn shared_settings_round_trip() {
         let mut store = store();
         assert_eq!(store.load_settings().unwrap(), StoredSettings::default());
-
         store
-            .save_settings(&StoredSettings {
-                always_on_top: false,
-                opacity: 0.78,
-                passthrough: true,
-                detail_opacity: 0.85,
-                compact: false,
-                locked: true,
-                refresh_secs: 10,
-                display_style: "minimal".into(),
-                compact_width: 152.0,
-                standard_width: 260.0,
-                launch_at_login: true,
-                profile_initialized: true,
-                data_source: "sina".into(),
-            })
+            .save_shared_settings(DataSource::Eastmoney, 10, true)
             .unwrap();
         let loaded = store.load_settings().unwrap();
-        assert!(!loaded.always_on_top);
-        assert!((loaded.opacity - 0.78).abs() < 0.001);
-        assert!(loaded.passthrough);
-        assert_eq!(loaded.data_source, "sina");
-        assert_eq!(loaded.display_style, "minimal");
-        assert!((loaded.detail_opacity - 0.85).abs() < 0.01);
-        assert!(!loaded.compact);
-        assert!(loaded.locked);
+        assert_eq!(loaded.data_source, "eastmoney");
         assert_eq!(loaded.refresh_secs, 10);
-        assert!((loaded.compact_width - 152.0).abs() < 0.5);
-        assert!((loaded.standard_width - 260.0).abs() < 0.5);
-        assert!(loaded.launch_at_login);
         assert!(loaded.profile_initialized);
-
-        // Out-of-range values in the file must not reach the window.
-        store
-            .conn
-            .execute(
-                "INSERT INTO settings (key, value) VALUES ('opacity', '0.1') ON CONFLICT(key) DO UPDATE SET value = '0.1'",
-                [],
-            )
-            .unwrap();
-        assert!((store.load_settings().unwrap().opacity - MIN_OPACITY).abs() < 0.001);
-        store
-            .conn
-            .execute(
-                "INSERT INTO settings (key, value) VALUES ('detail_opacity', '0.1') ON CONFLICT(key) DO UPDATE SET value = '0.1'",
-                [],
-            )
-            .unwrap();
-        assert!((store.load_settings().unwrap().detail_opacity - MIN_OPACITY).abs() < 0.001);
     }
 
     #[test]
-    fn non_finite_settings_fall_back_instead_of_reaching_windows() {
-        let mut store = store();
-        store
-            .save_settings(&StoredSettings {
-                opacity: f32::NAN,
-                detail_opacity: f32::INFINITY,
-                compact_width: f32::NAN,
-                standard_width: f32::NEG_INFINITY,
-                ..StoredSettings::default()
-            })
-            .unwrap();
-        let loaded = store.load_settings().unwrap();
-        assert_eq!(loaded.opacity, 1.0);
-        assert_eq!(loaded.detail_opacity, 1.0);
-        assert_eq!(loaded.compact_width, 150.0);
-        assert_eq!(loaded.standard_width, 248.0);
-
-        store
-            .conn
-            .execute(
-                "UPDATE settings SET value = 'NaN' WHERE key = 'opacity'",
-                [],
-            )
-            .unwrap();
-        assert_eq!(store.load_settings().unwrap().opacity, 1.0);
-    }
-
-    #[test]
-    fn window_state_upserts() {
-        let mut store = store();
-        assert_eq!(store.load_window("main").unwrap(), None);
-        store
-            .save_window(
-                "main",
-                StoredWindow {
-                    x: 10,
-                    y: 20,
-                    width: 300,
-                    height: 452,
-                },
-            )
-            .unwrap();
-        store
-            .save_window(
-                "main",
-                StoredWindow {
-                    x: -100,
-                    y: 30,
-                    width: 320,
-                    height: 500,
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            store.load_window("main").unwrap(),
-            Some(StoredWindow {
-                x: -100,
-                y: 30,
-                width: 320,
-                height: 500
-            })
-        );
-        assert_eq!(store.load_window("detail").unwrap(), None);
+    fn invalid_shared_settings_are_corruption() {
+        let store = store();
+        for (key, value) in [
+            ("refresh_secs", "0"),
+            ("refresh_secs", "not-a-number"),
+            ("profile_initialized", "yes"),
+            ("data_source", ""),
+        ] {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO settings(key, value) VALUES(?, ?)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, value],
+                )
+                .unwrap();
+            assert!(matches!(
+                store.load_settings(),
+                Err(StorageError::Corrupt(_))
+            ));
+            store
+                .conn
+                .execute("DELETE FROM settings WHERE key = ?", params![key])
+                .unwrap();
+        }
     }
 
     fn sample_intraday() -> IntradayData {
@@ -1184,77 +882,6 @@ mod tests {
                 .load_kline(
                     DataSource::Sina,
                     &sample_kline().symbol,
-                    Adjustment::Backward,
-                    60_000,
-                    now
-                )
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn switching_sources_drops_both_caches() {
-        let mut store = store();
-        store
-            .save_intraday(DataSource::Sina, &sample_intraday(), 1_000)
-            .unwrap();
-        store
-            .save_kline(
-                DataSource::Sina,
-                &sample_kline(),
-                Adjustment::Forward,
-                1_000,
-            )
-            .unwrap();
-        assert_eq!(store.clear_caches().unwrap(), 2);
-        assert!(
-            store
-                .load_intraday(DataSource::Sina, &sample_intraday().symbol, i64::MAX, 1_000)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            store
-                .load_kline(
-                    DataSource::Sina,
-                    &sample_kline().symbol,
-                    Adjustment::Forward,
-                    i64::MAX,
-                    1_000
-                )
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn a_provider_without_adjustment_still_finds_its_own_cache() {
-        let mut store = store();
-        let now = 1_000_000i64;
-        // Sina answers a forward-adjusted request with unadjusted bars; the
-        // entry is keyed by the request, so the next lookup still hits.
-        let mut data = sample_kline();
-        data.adjustment = Adjustment::None;
-        store
-            .save_kline(DataSource::Sina, &data, Adjustment::Forward, now)
-            .unwrap();
-        let hit = store
-            .load_kline(
-                DataSource::Sina,
-                &data.symbol,
-                Adjustment::Forward,
-                60_000,
-                now + 1_000,
-            )
-            .unwrap()
-            .expect("cached series");
-        assert_eq!(hit.adjustment, Adjustment::None);
-        assert!(
-            store
-                .load_kline(
-                    DataSource::Sina,
-                    &data.symbol,
                     Adjustment::Backward,
                     60_000,
                     now
@@ -1417,8 +1044,8 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(sina.bars[0].close, 1485.0);
-        assert_eq!(east.bars[0].close, 1500.0);
+        assert_eq!(sina.data.bars[0].close, 1485.0);
+        assert_eq!(east.data.bars[0].close, 1500.0);
     }
 
     #[test]
@@ -1450,24 +1077,6 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(loaded.bars.len(), 2);
-    }
-
-    #[test]
-    fn shared_settings_do_not_overwrite_desktop_fields() {
-        let mut store = store();
-        store
-            .save_settings(&StoredSettings {
-                opacity: 0.7,
-                ..Default::default()
-            })
-            .unwrap();
-        store
-            .save_shared_settings(DataSource::Eastmoney, 5, true)
-            .unwrap();
-        let settings = store.load_settings().unwrap();
-        assert_eq!(settings.opacity, 0.7);
-        assert_eq!(settings.data_source, "eastmoney");
-        assert_eq!(settings.refresh_secs, 5);
+        assert_eq!(loaded.data.bars.len(), 2);
     }
 }

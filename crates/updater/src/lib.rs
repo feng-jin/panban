@@ -84,10 +84,6 @@ pub fn manifest_url() -> String {
 pub struct Manifest {
     pub version: String,
     pub notes: String,
-    /// ISO-8601 publish time. Optional: an older manifest without it still
-    /// parses, and nothing in the app depends on it yet.
-    #[serde(default)]
-    pub pub_date: Option<String>,
     pub assets: Assets,
 }
 
@@ -108,22 +104,25 @@ pub struct Asset {
     pub size: u64,
 }
 
-/// Numeric semver comparison; build metadata and pre-release tags are ignored
-/// because the product only ships plain `MAJOR.MINOR.PATCH` versions.
-pub fn is_newer(candidate: &str, current: &str) -> bool {
-    match (parse(candidate), parse(current)) {
-        (Some(candidate), Some(current)) => candidate > current,
-        _ => false,
-    }
+/// Compares plain `MAJOR.MINOR.PATCH` versions. Invalid signed metadata is an
+/// error rather than an up-to-date result.
+pub fn is_newer(candidate: &str, current: &str) -> Result<bool, UpdateError> {
+    let candidate = parse(candidate)
+        .ok_or_else(|| UpdateError::Signature(format!("无效的更新版本号：{candidate}")))?;
+    let current = parse(current)
+        .ok_or_else(|| UpdateError::Signature(format!("无效的当前版本号：{current}")))?;
+    Ok(candidate > current)
 }
 
 fn parse(version: &str) -> Option<(u64, u64, u64)> {
     let core = version.trim().trim_start_matches('v');
-    let core = core.split(['-', '+']).next()?;
     let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
-    let minor = parts.next().unwrap_or("0").parse().ok()?;
-    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
     Some((major, minor, patch))
 }
 
@@ -136,11 +135,13 @@ mod tests {
 
     #[test]
     fn compares_numeric_versions() {
-        assert!(is_newer("0.2.0", "0.1.9"));
-        assert!(is_newer("v1.0.0", "0.9.9"));
-        assert!(!is_newer("0.1.0", "0.1.0"));
-        assert!(!is_newer("0.1.0", "0.2.0"));
-        assert!(!is_newer("nightly", "0.1.0"));
+        assert!(is_newer("0.2.0", "0.1.9").unwrap());
+        assert!(is_newer("v1.0.0", "0.9.9").unwrap());
+        assert!(!is_newer("0.1.0", "0.1.0").unwrap());
+        assert!(!is_newer("0.1.0", "0.2.0").unwrap());
+        assert!(is_newer("nightly", "0.1.0").is_err());
+        assert!(is_newer("1.0", "0.1.0").is_err());
+        assert!(is_newer("1.0.0.1", "0.1.0").is_err());
     }
 
     #[test]
@@ -155,23 +156,9 @@ mod tests {
         }"#;
         let manifest: Manifest = serde_json::from_str(json).unwrap();
         assert_eq!(manifest.version, "0.2.0");
-        // A manifest without a publish date still parses.
-        assert!(manifest.pub_date.is_none());
         assert_eq!(manifest.assets.macos_arm64.unwrap().size, 10);
         assert!(manifest.assets.macos_x64.is_none());
         assert_eq!(manifest.assets.windows_x64.unwrap().sha256, "bb");
-    }
-
-    #[test]
-    fn reads_the_publish_date_when_present() {
-        let json = r#"{
-            "version": "0.2.0",
-            "notes": "",
-            "pub_date": "2026-12-03T18:00:00Z",
-            "assets": {}
-        }"#;
-        let manifest: Manifest = serde_json::from_str(json).unwrap();
-        assert_eq!(manifest.pub_date.as_deref(), Some("2026-12-03T18:00:00Z"));
     }
 
     #[test]

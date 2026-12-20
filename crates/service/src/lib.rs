@@ -11,10 +11,9 @@ use panban_core::{
     DataSource, FeedHealth, FeedStatus, MarketData, MarketError, Quote, QuoteBook, SearchHit,
     clock::{self, SessionState},
 };
-use panban_ipc::Profile;
 use panban_protocol::{
-    DaemonState, DaemonStatus, ErrorCode, Event, EventKind, ProtocolError, QuoteBatch,
-    SharedSettings, WatchlistSnapshot,
+    ChartBatch, DaemonSnapshot, DaemonState, DaemonStatus, ErrorCode, Event, EventKind,
+    ProtocolError, QuoteBatch, SharedSettings, SourceCapabilities, WatchlistSnapshot,
 };
 use panban_storage::{Store, WatchlistState};
 use panban_watchlist::{Symbol, WatchItem, Watchlist};
@@ -68,6 +67,12 @@ impl From<panban_storage::StorageError> for ServiceError {
     }
 }
 
+impl From<panban_watchlist::WatchlistError> for ServiceError {
+    fn from(error: panban_watchlist::WatchlistError) -> Self {
+        Self::new(ErrorCode::Storage, error.to_string())
+    }
+}
+
 impl From<ServiceError> for ProtocolError {
     fn from(error: ServiceError) -> Self {
         Self::new(error.code, error.message)
@@ -76,7 +81,7 @@ impl From<ServiceError> for ProtocolError {
 
 pub struct QuoteSubscription {
     pub id: String,
-    pub initial: QuoteBatch,
+    pub initial: DaemonSnapshot,
     pub events: broadcast::Receiver<Event>,
 }
 
@@ -120,15 +125,25 @@ pub struct ServiceHandle {
 
 impl ServiceHandle {
     pub fn open(
-        profile: &Profile,
+        database_path: impl AsRef<std::path::Path>,
         provider_factory: ProviderFactory,
     ) -> Result<Self, ServiceError> {
-        let store = Store::open(profile.database_path())?;
+        let mut store = Store::open(database_path)?;
+        let cutoff = clock::now_ms().saturating_sub(30 * 24 * 60 * 60 * 1000);
+        if let Err(error) = store.prune_caches(cutoff) {
+            tracing::warn!(%error, "failed to prune the quote caches");
+        }
         let stored = store.load_settings()?;
-        let source = DataSource::parse(&stored.data_source).unwrap_or_default();
+        let source = DataSource::parse(&stored.data_source).ok_or_else(|| {
+            ServiceError::new(
+                ErrorCode::Storage,
+                format!("数据库包含未知数据源：{}", stored.data_source),
+            )
+        })?;
         let provider = provider_factory(source).map_err(ServiceError::provider)?;
         let settings_revision = store.settings_revision()?;
         let WatchlistState { revision, items } = store.load_watchlist_state()?;
+        let watchlist = Watchlist::new(items)?;
         let mut service = Service {
             provider: provider.market,
             provider_factory,
@@ -137,7 +152,7 @@ impl ServiceHandle {
             mock_mode: provider.mock,
             refresh_secs: stored.refresh_secs.clamp(1, 60),
             settings_revision,
-            watchlist: Watchlist::new(items),
+            watchlist,
             watchlist_revision: revision,
             quotes: QuoteBook::default(),
             quotes_fetched_at: None,
@@ -210,14 +225,17 @@ impl ServiceHandle {
         self.inner.lock().await.watchlist_snapshot()
     }
 
+    pub async fn snapshot(&self) -> DaemonSnapshot {
+        self.inner.lock().await.daemon_snapshot()
+    }
+
     pub async fn add_watchlist(&self, item: WatchItem) -> Result<WatchlistSnapshot, ServiceError> {
-        let snapshot = {
-            let mut service = self.inner.lock().await;
-            let state = service.store.add_watchlist(&item)?;
-            service.replace_watchlist(state);
-            service.watchlist_snapshot()
-        };
-        self.publish_watchlist(&snapshot).await;
+        let mut service = self.inner.lock().await;
+        let state = service.store.add_watchlist(&item)?;
+        service.replace_watchlist(state)?;
+        let snapshot = service.watchlist_snapshot();
+        service.publish(EventKind::Watchlist(snapshot.clone()));
+        drop(service);
         self.changed.notify_waiters();
         Ok(snapshot)
     }
@@ -226,13 +244,12 @@ impl ServiceHandle {
         &self,
         symbol: &Symbol,
     ) -> Result<WatchlistSnapshot, ServiceError> {
-        let snapshot = {
-            let mut service = self.inner.lock().await;
-            let state = service.store.remove_watchlist(symbol)?;
-            service.replace_watchlist(state);
-            service.watchlist_snapshot()
-        };
-        self.publish_watchlist(&snapshot).await;
+        let mut service = self.inner.lock().await;
+        let state = service.store.remove_watchlist(symbol)?;
+        service.replace_watchlist(state)?;
+        let snapshot = service.watchlist_snapshot();
+        service.publish(EventKind::Watchlist(snapshot.clone()));
+        drop(service);
         self.changed.notify_waiters();
         Ok(snapshot)
     }
@@ -242,13 +259,12 @@ impl ServiceHandle {
         item: WatchItem,
         position: usize,
     ) -> Result<WatchlistSnapshot, ServiceError> {
-        let snapshot = {
-            let mut service = self.inner.lock().await;
-            let state = service.store.restore_watchlist(&item, position)?;
-            service.replace_watchlist(state);
-            service.watchlist_snapshot()
-        };
-        self.publish_watchlist(&snapshot).await;
+        let mut service = self.inner.lock().await;
+        let state = service.store.restore_watchlist(&item, position)?;
+        service.replace_watchlist(state)?;
+        let snapshot = service.watchlist_snapshot();
+        service.publish(EventKind::Watchlist(snapshot.clone()));
+        drop(service);
         self.changed.notify_waiters();
         Ok(snapshot)
     }
@@ -258,13 +274,12 @@ impl ServiceHandle {
         symbols: &[Symbol],
         base_revision: u64,
     ) -> Result<WatchlistSnapshot, ServiceError> {
-        let snapshot = {
-            let mut service = self.inner.lock().await;
-            let state = service.store.reorder_watchlist(symbols, base_revision)?;
-            service.replace_watchlist(state);
-            service.watchlist_snapshot()
-        };
-        self.publish_watchlist(&snapshot).await;
+        let mut service = self.inner.lock().await;
+        let state = service.store.reorder_watchlist(symbols, base_revision)?;
+        service.replace_watchlist(state)?;
+        let snapshot = service.watchlist_snapshot();
+        service.publish(EventKind::Watchlist(snapshot.clone()));
+        drop(service);
         Ok(snapshot)
     }
 
@@ -329,7 +344,7 @@ impl ServiceHandle {
             },
         );
         tracing::debug!(subscription_id = %id, total = service.session.subscriptions.len(), "subscription added");
-        let initial = service.quote_snapshot();
+        let initial = service.daemon_snapshot();
         let events = service.events.subscribe();
         drop(service);
         self.changed.notify_waiters();
@@ -360,30 +375,62 @@ impl ServiceHandle {
     pub async fn intraday(
         &self,
         symbol: &Symbol,
-        source: Option<DataSource>,
-    ) -> Result<IntradayData, ServiceError> {
-        let (source, provider, mock) = self.provider_for(source).await?;
-        let cached = {
-            let service = self.inner.lock().await;
-            service
-                .store
-                .load_intraday(source, symbol, 60_000, clock::now_ms())?
-        };
+        requested_source: Option<DataSource>,
+    ) -> Result<ChartBatch<IntradayData>, ServiceError> {
+        let (source, provider, mock) = self.provider_for(requested_source).await?;
         match provider.intraday(symbol).await {
             Ok(data) => {
-                let data = data.sanitize();
+                let data = data
+                    .normalize()
+                    .map_err(|error| ServiceError::new(ErrorCode::Provider, error.to_string()))?;
+                let fetched_at = clock::now_ms();
+                let mut warning = None;
                 if !mock {
-                    let mut service = self.inner.lock().await;
+                    let result = {
+                        let mut service = self.inner.lock().await;
+                        service.store.save_intraday(source, &data, fetched_at)
+                    };
+                    if let Err(error) = result {
+                        tracing::warn!(%error, %symbol, "failed to cache intraday data");
+                        warning = Some(format!("实时数据已更新，但缓存写入失败：{error}"));
+                    }
+                }
+                Ok(ChartBatch {
+                    data,
+                    source,
+                    fetched_at,
+                    cached: false,
+                    stale: false,
+                    warning,
+                })
+            }
+            Err(error) => {
+                let cached = {
+                    let service = self.inner.lock().await;
                     service
                         .store
-                        .save_intraday(source, &data, clock::now_ms())?;
+                        .load_intraday(source, symbol, 60_000, clock::now_ms())
+                };
+                match cached {
+                    Ok(Some(cached)) => {
+                        let warning = format!("实时分时获取失败，当前显示缓存：{error}");
+                        tracing::warn!(%error, %symbol, "using cached intraday data");
+                        Ok(ChartBatch {
+                            data: cached.data,
+                            source,
+                            fetched_at: cached.fetched_at,
+                            cached: true,
+                            stale: true,
+                            warning: Some(warning),
+                        })
+                    }
+                    Ok(None) => Err(ServiceError::provider(error)),
+                    Err(cache_error) => {
+                        tracing::warn!(%cache_error, %symbol, "failed to read intraday cache");
+                        Err(ServiceError::provider(error))
+                    }
                 }
-                Ok(data)
             }
-            Err(error) => match cached {
-                Some(data) => Ok(data),
-                None => Err(ServiceError::provider(error)),
-            },
         }
     }
 
@@ -392,28 +439,20 @@ impl ServiceHandle {
         symbol: &Symbol,
         limit: usize,
         adjustment: Adjustment,
-        source: Option<DataSource>,
-    ) -> Result<KlineData, ServiceError> {
-        let (source, provider, mock) = self.provider_for(source).await?;
+        requested_source: Option<DataSource>,
+    ) -> Result<ChartBatch<KlineData>, ServiceError> {
+        let (source, provider, mock) = self.provider_for(requested_source).await?;
         if !provider.capabilities().adjustments.contains(&adjustment) {
             return Err(ServiceError::new(
                 ErrorCode::Unsupported,
                 format!("{} 不支持{}", source.label(), adjustment.label()),
             ));
         }
-        let cached = {
-            let service = self.inner.lock().await;
-            service.store.load_kline(
-                source,
-                symbol,
-                adjustment,
-                6 * 3600 * 1000,
-                clock::now_ms(),
-            )?
-        };
         match provider.kline(symbol, limit, adjustment).await {
             Ok(data) => {
-                let data = data.sanitize();
+                let data = data
+                    .normalize()
+                    .map_err(|error| ServiceError::new(ErrorCode::Provider, error.to_string()))?;
                 if data.adjustment != adjustment {
                     return Err(ServiceError::new(
                         ErrorCode::Provider,
@@ -425,18 +464,60 @@ impl ServiceHandle {
                         ),
                     ));
                 }
+                let fetched_at = clock::now_ms();
+                let mut warning = None;
                 if !mock {
-                    let mut service = self.inner.lock().await;
-                    service
-                        .store
-                        .save_kline(source, &data, adjustment, clock::now_ms())?;
+                    let result = {
+                        let mut service = self.inner.lock().await;
+                        service
+                            .store
+                            .save_kline(source, &data, adjustment, fetched_at)
+                    };
+                    if let Err(error) = result {
+                        tracing::warn!(%error, %symbol, "failed to cache daily bars");
+                        warning = Some(format!("实时数据已更新，但缓存写入失败：{error}"));
+                    }
                 }
-                Ok(data.keep_latest(limit))
+                Ok(ChartBatch {
+                    data: data.keep_latest(limit),
+                    source,
+                    fetched_at,
+                    cached: false,
+                    stale: false,
+                    warning,
+                })
             }
-            Err(error) => match cached {
-                Some(data) => Ok(data.keep_latest(limit)),
-                None => Err(ServiceError::provider(error)),
-            },
+            Err(error) => {
+                let cached = {
+                    let service = self.inner.lock().await;
+                    service.store.load_kline(
+                        source,
+                        symbol,
+                        adjustment,
+                        6 * 3600 * 1000,
+                        clock::now_ms(),
+                    )
+                };
+                match cached {
+                    Ok(Some(cached)) => {
+                        let warning = format!("实时日K获取失败，当前显示缓存：{error}");
+                        tracing::warn!(%error, %symbol, "using cached daily bars");
+                        Ok(ChartBatch {
+                            data: cached.data.keep_latest(limit),
+                            source,
+                            fetched_at: cached.fetched_at,
+                            cached: true,
+                            stale: true,
+                            warning: Some(warning),
+                        })
+                    }
+                    Ok(None) => Err(ServiceError::provider(error)),
+                    Err(cache_error) => {
+                        tracing::warn!(%cache_error, %symbol, "failed to read daily cache");
+                        Err(ServiceError::provider(error))
+                    }
+                }
+            }
         }
     }
 
@@ -446,41 +527,40 @@ impl ServiceHandle {
     }
 
     pub async fn set_source(&self, source: DataSource) -> Result<SharedSettings, ServiceError> {
-        let settings = {
-            let mut service = self.inner.lock().await;
-            let provider =
-                service.provider_factory.clone()(source).map_err(ServiceError::provider)?;
-            service.provider = provider.market;
-            service.mock_mode = provider.mock;
-            service.source = source;
-            service.quotes = QuoteBook::default();
-            service.quotes_fetched_at = None;
-            service.session.last_market_session = None;
-            service.session.last_symbols.clear();
-            service.health = FeedHealth {
-                market_open: clock::is_market_open(clock::now_ms()),
-                ..Default::default()
-            };
-            service.persist_settings()?;
-            service.settings()
+        let mut service = self.inner.lock().await;
+        let provider = service.provider_factory.clone()(source).map_err(ServiceError::provider)?;
+        let refresh_secs = service.refresh_secs;
+        service.settings_revision =
+            service
+                .store
+                .save_shared_settings(source, refresh_secs, true)?;
+        service.provider = provider.market;
+        service.mock_mode = provider.mock;
+        service.source = source;
+        service.quotes = QuoteBook::default();
+        service.quotes_fetched_at = None;
+        service.session.last_market_session = None;
+        service.session.last_symbols.clear();
+        service.health = FeedHealth {
+            market_open: clock::is_market_open(clock::now_ms()),
+            ..Default::default()
         };
-        self.publish_settings(settings).await;
+        let settings = service.settings();
+        service.publish(EventKind::Settings(settings));
+        drop(service);
         self.changed.notify_waiters();
         Ok(settings)
     }
 
     pub async fn set_refresh_secs(&self, seconds: u64) -> Result<SharedSettings, ServiceError> {
-        let settings = {
-            let mut service = self.inner.lock().await;
-            service.refresh_secs = seconds.clamp(1, 60);
-            let interval = Duration::from_secs(service.refresh_secs);
-            for subscription in service.session.subscriptions.values_mut() {
-                subscription.interval = interval;
-            }
-            service.persist_settings()?;
-            service.settings()
-        };
-        self.publish_settings(settings).await;
+        let mut service = self.inner.lock().await;
+        let seconds = seconds.clamp(1, 60);
+        let source = service.source;
+        service.settings_revision = service.store.save_shared_settings(source, seconds, true)?;
+        service.refresh_secs = seconds;
+        let settings = service.settings();
+        service.publish(EventKind::Settings(settings));
+        drop(service);
         self.changed.notify_waiters();
         Ok(settings)
     }
@@ -500,16 +580,6 @@ impl ServiceHandle {
         }
         let provider = (service.provider_factory)(source).map_err(ServiceError::provider)?;
         Ok((source, provider.market, provider.mock))
-    }
-
-    async fn publish_watchlist(&self, snapshot: &WatchlistSnapshot) {
-        let mut service = self.inner.lock().await;
-        service.publish(EventKind::Watchlist(snapshot.clone()), None);
-    }
-
-    async fn publish_settings(&self, settings: SharedSettings) {
-        let mut service = self.inner.lock().await;
-        service.publish(EventKind::Settings(settings), None);
     }
 
     async fn session_loop(&self) {
@@ -541,16 +611,16 @@ impl ServiceHandle {
                         let fetched_at = clock::now_ms();
                         service.apply_quotes(quotes, fetched_at);
                         let batch = service.quote_snapshot();
-                        service.publish(EventKind::Quotes(batch), None);
+                        service.publish(EventKind::Quotes(batch));
                         let health = service.health;
-                        service.publish(EventKind::Health(health), None);
+                        service.publish(EventKind::Health(health));
                     }
                     Ok(_) => {}
                     Err(error) => {
                         service.health.record_failure();
                         let health = service.health;
                         tracing::warn!(error = %error, "shared quote refresh failed");
-                        service.publish(EventKind::Health(health), None);
+                        service.publish(EventKind::Health(health));
                     }
                 }
             }
@@ -595,9 +665,24 @@ impl Service {
         }
     }
 
-    fn replace_watchlist(&mut self, state: WatchlistState) {
-        self.watchlist = Watchlist::new(state.items);
+    fn daemon_snapshot(&self) -> DaemonSnapshot {
+        DaemonSnapshot {
+            instance_id: self.instance_id.clone(),
+            sequence: self.sequence,
+            watchlist: self.watchlist_snapshot(),
+            settings: self.settings(),
+            capabilities: SourceCapabilities {
+                adjustments: self.provider.capabilities().adjustments.to_vec(),
+            },
+            quotes: self.quote_snapshot(),
+            health: self.health,
+        }
+    }
+
+    fn replace_watchlist(&mut self, state: WatchlistState) -> Result<(), ServiceError> {
+        self.watchlist = Watchlist::new(state.items)?;
         self.watchlist_revision = state.revision;
+        Ok(())
     }
 
     fn quote_batch(
@@ -714,12 +799,12 @@ impl Service {
         })
     }
 
-    fn publish(&mut self, kind: EventKind, subscription_id: Option<&str>) {
+    fn publish(&mut self, kind: EventKind) {
         self.sequence = self.sequence.saturating_add(1);
         let event = Event {
             instance_id: self.instance_id.clone(),
             sequence: self.sequence,
-            subscription_id: subscription_id.unwrap_or("").into(),
+            subscription_id: String::new(),
             kind,
         };
         let _ = self.events.send(event);
@@ -745,10 +830,54 @@ mod tests {
         })
     }
 
+    struct FailingCharts {
+        mock: MockMarketData,
+    }
+
+    impl MarketData for FailingCharts {
+        fn search<'a>(&'a self, query: &'a str) -> panban_core::MarketFuture<'a, Vec<SearchHit>> {
+            self.mock.search(query)
+        }
+
+        fn quotes<'a>(
+            &'a self,
+            symbols: &'a [Symbol],
+        ) -> panban_core::MarketFuture<'a, Vec<Quote>> {
+            self.mock.quotes(symbols)
+        }
+
+        fn intraday<'a>(
+            &'a self,
+            _symbol: &'a Symbol,
+        ) -> panban_core::MarketFuture<'a, IntradayData> {
+            Box::pin(async { Err(MarketError::Unavailable("chart feed offline".into())) })
+        }
+
+        fn kline<'a>(
+            &'a self,
+            _symbol: &'a Symbol,
+            _limit: usize,
+            _adjustment: Adjustment,
+        ) -> panban_core::MarketFuture<'a, KlineData> {
+            Box::pin(async { Err(MarketError::Unavailable("chart feed offline".into())) })
+        }
+    }
+
+    fn failing_charts_factory() -> ProviderFactory {
+        Arc::new(|_| {
+            Ok(Provider {
+                market: Arc::new(FailingCharts {
+                    mock: MockMarketData::new(),
+                }),
+                mock: false,
+            })
+        })
+    }
+
     fn service() -> (tempfile::TempDir, ServiceHandle) {
         let directory = tempfile::tempdir().unwrap();
-        let profile = Profile::new(directory.path()).unwrap();
-        let service = ServiceHandle::open(&profile, mock_factory()).unwrap();
+        let service =
+            ServiceHandle::open(directory.path().join("panban.sqlite3"), mock_factory()).unwrap();
         (directory, service)
     }
 
@@ -770,6 +899,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn snapshots_and_events_describe_the_same_revision() {
+        let (_directory, service) = service();
+        let subscription = service
+            .subscribe_quotes(Vec::new(), None, 3_000)
+            .await
+            .unwrap();
+        let initial = subscription.initial;
+        let mut events = subscription.events;
+        let added = service
+            .add_watchlist(WatchItem::new(
+                Symbol::new("600519", Market::Shanghai),
+                "贵州茅台",
+                1,
+            ))
+            .await
+            .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.instance_id, initial.instance_id);
+        assert!(event.sequence > initial.sequence);
+        match event.kind {
+            EventKind::Watchlist(snapshot) => assert_eq!(snapshot, added),
+            other => panic!("unexpected event: {other:?}"),
+        }
+        let snapshot = service.snapshot().await;
+        assert_eq!(snapshot.watchlist, added);
+        assert!(
+            snapshot
+                .capabilities
+                .adjustments
+                .contains(&Adjustment::Forward)
+        );
+        assert_eq!(snapshot.sequence, event.sequence);
+        service.stop();
+    }
+
+    #[tokio::test]
     async fn one_shot_quotes_never_turn_mock_off() {
         let (_directory, service) = service();
         let batch = service
@@ -784,6 +952,43 @@ mod tests {
         assert!(batch.mock);
         assert_eq!(batch.quotes.len(), 1);
         assert_eq!(batch.source, DataSource::Sina);
+    }
+
+    #[tokio::test]
+    async fn cached_chart_fallback_is_explicit() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("panban.sqlite3");
+        let symbol = Symbol::new("600519", Market::Shanghai);
+        let mock = MockMarketData::new();
+        let intraday = mock.intraday(&symbol).await.unwrap();
+        let kline = mock.kline(&symbol, 20, Adjustment::None).await.unwrap();
+        let now = clock::now_ms();
+        let mut store = Store::open(&database).unwrap();
+        store
+            .save_intraday(DataSource::Sina, &intraday, now)
+            .unwrap();
+        store
+            .save_kline(DataSource::Sina, &kline, Adjustment::None, now)
+            .unwrap();
+        drop(store);
+
+        let service = ServiceHandle::open(&database, failing_charts_factory()).unwrap();
+        let cached = service.intraday(&symbol, None).await.unwrap();
+        assert!(cached.cached);
+        assert!(cached.stale);
+        assert!(cached.warning.is_some());
+        assert_eq!(cached.source, DataSource::Sina);
+        assert!(!cached.data.points.is_empty());
+
+        let cached = service
+            .kline(&symbol, 20, Adjustment::None, None)
+            .await
+            .unwrap();
+        assert!(cached.cached);
+        assert!(cached.stale);
+        assert!(cached.warning.is_some());
+        assert!(!cached.data.bars.is_empty());
+        service.stop();
     }
 
     #[tokio::test]

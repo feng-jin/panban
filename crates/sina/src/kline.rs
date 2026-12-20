@@ -21,7 +21,6 @@ use serde_json::Value;
 use crate::client::{BASE_KLINE, SinaClient};
 use crate::errors::SinaError;
 use crate::sina_symbol;
-use tracing::warn;
 
 pub struct RawBar {
     pub day: String,
@@ -40,11 +39,7 @@ pub async fn fetch_bars(
     scale: u32,
     datalen: usize,
 ) -> Result<Vec<RawBar>, SinaError> {
-    let worker = client.clone();
-    let symbol = symbol.clone();
-    client
-        .spawn(async move { request_bars(&worker, &symbol, scale, datalen).await })
-        .await
+    request_bars(client, symbol, scale, datalen).await
 }
 
 /// The request itself, without the spawn: the daily bar needs two calls to the
@@ -72,7 +67,7 @@ pub fn parse_bars(body: &Value) -> Result<Vec<RawBar>, SinaError> {
         .get("status")
         .and_then(|status| status.get("code"))
         .and_then(Value::as_i64)
-        .unwrap_or(0);
+        .ok_or_else(|| SinaError::Decode("缺少接口状态码".into()))?;
     if code != 0 {
         let message = result
             .get("status")
@@ -87,25 +82,33 @@ pub fn parse_bars(body: &Value) -> Result<Vec<RawBar>, SinaError> {
 
     let mut bars = Vec::with_capacity(rows.len());
     for row in rows {
-        let Some(day) = row.get("day").and_then(Value::as_str) else {
-            continue;
-        };
+        let day = row
+            .get("day")
+            .and_then(Value::as_str)
+            .ok_or_else(|| SinaError::Decode("K线记录缺少 day".into()))?;
         let number = |key: &str| {
             row.get(key)
                 .and_then(Value::as_str)
                 .and_then(|value| value.parse::<f64>().ok())
                 .filter(|value| value.is_finite())
         };
-        let (Some(open), Some(high), Some(low), Some(close)) = (
-            number("open"),
-            number("high"),
-            number("low"),
-            number("close"),
-        ) else {
-            continue;
+        let required = |key: &str| {
+            number(key).ok_or_else(|| SinaError::Decode(format!("K线记录缺少有效 {key}")))
         };
-        if open <= 0.0 || high <= 0.0 || low <= 0.0 || close <= 0.0 {
-            continue;
+        let open = required("open")?;
+        let high = required("high")?;
+        let low = required("low")?;
+        let close = required("close")?;
+        let volume_shares = required("volume")?;
+        let amount = number("amount");
+        if open <= 0.0
+            || high <= 0.0
+            || low <= 0.0
+            || close <= 0.0
+            || volume_shares < 0.0
+            || amount.is_some_and(|value| value < 0.0)
+        {
+            return Err(SinaError::Decode("K线记录数值超出有效范围".into()));
         }
         bars.push(RawBar {
             day: day.to_owned(),
@@ -113,8 +116,8 @@ pub fn parse_bars(body: &Value) -> Result<Vec<RawBar>, SinaError> {
             high,
             low,
             close,
-            volume_shares: number("volume").unwrap_or(0.0),
-            amount: number("amount"),
+            volume_shares,
+            amount,
         });
     }
     if bars.is_empty() {
@@ -134,75 +137,65 @@ pub async fn kline(
     symbol: &Symbol,
     limit: usize,
 ) -> Result<KlineData, SinaError> {
-    let worker = client.clone();
-    let symbol = symbol.clone();
-    client
-        .spawn(async move {
-            let raw = request_bars(&worker, &symbol, 240, limit).await?;
-            let bars = raw
-                .into_iter()
-                .filter_map(|bar| {
-                    let timestamp = parse_day(&bar.day)?;
-                    Some(Bar {
-                        timestamp,
-                        open: bar.open,
-                        high: bar.high,
-                        low: bar.low,
-                        close: bar.close,
-                        volume: (bar.volume_shares / 100.0).max(0.0),
-                        amount: bar.amount.unwrap_or(0.0),
-                    })
-                })
-                .collect::<Vec<_>>();
-            if bars.is_empty() {
-                return Err(SinaError::Empty);
-            }
-            let session = session_bar(&worker, &symbol).await;
-            Ok(KlineData {
-                symbol,
-                // Sina's public K-line is always unadjusted.
-                adjustment: Adjustment::None,
-                bars,
-            }
-            .sanitize()
-            .with_session_bar(session))
-        })
-        .await
+    let raw = request_bars(client, symbol, 240, limit).await?;
+    let mut bars = Vec::with_capacity(raw.len());
+    for bar in raw {
+        let timestamp =
+            parse_day(&bar.day).ok_or_else(|| SinaError::Decode("K线记录日期无效".into()))?;
+        bars.push(Bar {
+            timestamp,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume_shares / 100.0,
+            amount: bar.amount.unwrap_or(0.0),
+        });
+    }
+    if bars.is_empty() {
+        return Err(SinaError::Empty);
+    }
+    let session = session_bar(client, symbol).await?;
+    KlineData {
+        symbol: symbol.clone(),
+        adjustment: Adjustment::None,
+        bars,
+    }
+    .normalize()
+    .map_err(|error| SinaError::Decode(error.to_string()))?
+    .with_session_bar(session)
+    .map_err(|error| SinaError::Decode(error.to_string()))
 }
 
-/// Today's bar, from the same provider's snapshot feed.
-///
-/// Falls back to the historical series alone when the snapshot is unavailable:
-/// the chart is still correct, only missing the session in progress, and the
-/// warning says why.
-async fn session_bar(client: &SinaClient, symbol: &Symbol) -> Option<Bar> {
-    match crate::quote::quotes(client, std::slice::from_ref(symbol)).await {
-        Ok(quotes) => quotes.first().and_then(bar_from_quote),
-        Err(error) => {
-            warn!(
-                %error,
-                "sina snapshot unavailable, the session bar is missing from the daily chart"
-            );
-            None
-        }
-    }
+/// Today's bar from the same provider's snapshot feed. Network failures remain
+/// errors; a suspended or pre-open snapshot legitimately contributes no bar.
+async fn session_bar(client: &SinaClient, symbol: &Symbol) -> Result<Option<Bar>, SinaError> {
+    let quotes = crate::quote::quotes(client, std::slice::from_ref(symbol)).await?;
+    quotes.first().map_or(Ok(None), bar_from_quote)
 }
 
 /// A snapshot as the session's daily bar. Pre-open and suspended snapshots
 /// carry no traded price and must never become a candle.
-fn bar_from_quote(quote: &Quote) -> Option<Bar> {
+fn bar_from_quote(quote: &Quote) -> Result<Option<Bar>, SinaError> {
     if quote.open <= 0.0 || quote.last <= 0.0 || quote.high <= 0.0 || quote.low <= 0.0 {
-        return None;
+        return Ok(None);
     }
-    Some(Bar {
-        timestamp: daily_stamp(quote.updated_at)?,
+    if quote.high < quote.open.max(quote.last).max(quote.low)
+        || quote.low > quote.open.min(quote.last)
+    {
+        return Err(SinaError::Decode("快照无法构成有效日K".into()));
+    }
+    let timestamp =
+        daily_stamp(quote.updated_at).ok_or_else(|| SinaError::Decode("快照日期无效".into()))?;
+    Ok(Some(Bar {
+        timestamp,
         open: quote.open,
-        high: quote.high.max(quote.last),
-        low: quote.low.min(quote.last),
+        high: quote.high,
+        low: quote.low,
         close: quote.last,
         volume: quote.volume,
         amount: quote.amount,
-    })
+    }))
 }
 
 /// The quote's own trading day, stamped at 15:00 so it lines up with the daily
@@ -262,7 +255,8 @@ mod tests {
                 })
                 .collect(),
         }
-        .sanitize();
+        .normalize()
+        .unwrap();
         assert_eq!(data.bars[0].volume, 39808.35);
     }
 
@@ -304,7 +298,9 @@ mod tests {
 
     #[test]
     fn a_snapshot_becomes_the_session_bar() {
-        let bar = bar_from_quote(&quote_at(10, 0)).expect("traded snapshot");
+        let bar = bar_from_quote(&quote_at(10, 0))
+            .unwrap()
+            .expect("traded snapshot");
         // Stamped at the close, like every other daily bar.
         assert_eq!(bar.timestamp, parse_day("2026-12-08").unwrap());
         assert!((bar.open - 1535.0).abs() < 1e-9);
@@ -322,14 +318,14 @@ mod tests {
         pre_open.high = 0.0;
         pre_open.low = 0.0;
         pre_open.last = 0.0;
-        assert!(bar_from_quote(&pre_open).is_none());
+        assert!(bar_from_quote(&pre_open).unwrap().is_none());
     }
 
     #[test]
     fn a_snapshot_for_an_existing_day_does_not_move_the_candle() {
         // Saturday: the snapshot still carries Friday's session.
         let friday = quote_at(15, 0);
-        let session = bar_from_quote(&friday).expect("bar");
+        let session = bar_from_quote(&friday).unwrap().expect("bar");
         let official = Bar {
             timestamp: session.timestamp,
             open: session.open,
@@ -344,7 +340,8 @@ mod tests {
             adjustment: Adjustment::None,
             bars: vec![official],
         }
-        .with_session_bar(Some(session));
+        .with_session_bar(Some(session))
+        .unwrap();
         assert_eq!(data.bars.len(), 1);
         assert_eq!(data.bars[0].close, official.close);
     }

@@ -73,7 +73,7 @@ fn json(output: &Output) -> serde_json::Value {
 fn cli_auto_starts_and_stops_the_real_daemon() {
     let profile = DaemonProfile::new();
     let listed = json(&profile.run(&["list", "--json"]));
-    assert_eq!(listed["output_version"], 1);
+    assert_eq!(listed["output_version"], 2);
     assert!(listed["data"]["items"].as_array().unwrap().is_empty());
 
     let added = json(&profile.run(&["add", "000001", "--name", "平安银行", "--json"]));
@@ -106,7 +106,7 @@ fn cli_auto_starts_and_stops_the_real_daemon() {
 fn profile_env_is_used_without_initializing_the_daemon() {
     let profile = DaemonProfile::new();
     let version = json(&profile.run_with_env(&["version", "--json"]));
-    assert_eq!(version["data"]["protocol_version"], 1);
+    assert_eq!(version["data"]["protocol_version"], 2);
     assert!(!profile.path().join("daemon.lock").exists());
     assert!(!profile.path().join("panban.sqlite3").exists());
 
@@ -125,6 +125,6 @@ fn jsonl_errors_remain_structured() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["output_version"], 1);
+    assert_eq!(error["output_version"], 2);
     assert_eq!(error["error"]["code"], "unavailable");
 }

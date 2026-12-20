@@ -23,7 +23,7 @@ struct Inner {
 
 /// Async client for Sina's public quote endpoints.
 ///
-/// Transport (runtime, throttle, retry, TLS) lives in `panban-http`; only the
+/// Transport throttling, retry and TLS live in `panban-http`; only the
 /// encoding rules are Sina's own.
 #[derive(Clone)]
 pub struct SinaClient {
@@ -42,16 +42,6 @@ impl SinaClient {
         Ok(Self {
             inner: Arc::new(Inner { http }),
         })
-    }
-
-    /// Runs a request on the shared runtime; GPUI's executor is not a Tokio
-    /// reactor.
-    pub(crate) async fn spawn<F, T>(&self, future: F) -> Result<T, SinaError>
-    where
-        F: std::future::Future<Output = Result<T, SinaError>> + Send + 'static,
-        T: Send + 'static,
-    {
-        self.inner.http.spawn(future).await
     }
 
     pub(crate) async fn get_text(&self, url: &str) -> Result<String, SinaError> {
@@ -84,7 +74,7 @@ impl SinaClient {
 impl From<HttpError> for SinaError {
     fn from(error: HttpError) -> Self {
         match error {
-            HttpError::Network(message) | HttpError::Task(message) => SinaError::Network(message),
+            HttpError::Network(message) => SinaError::Network(message),
             HttpError::Http(status) => SinaError::Http(status),
             HttpError::Decode(message) => SinaError::Decode(message),
         }

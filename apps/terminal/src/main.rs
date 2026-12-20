@@ -42,7 +42,19 @@ async fn main() -> ExitCode {
             command: DaemonCommand::Run,
         } => {
             let profile = client.profile().clone();
-            let _ = std::fs::remove_file(profile.stop_marker_path());
+            match std::fs::remove_file(profile.stop_marker_path()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return report(
+                        panban_client::ClientError::new(
+                            panban_protocol::ErrorCode::Unavailable,
+                            format!("无法清除 daemon 停止标记：{error}"),
+                        ),
+                        json,
+                    );
+                }
+            }
             panban_daemon::run(profile, provider_factory())
                 .await
                 .map_err(|error| {

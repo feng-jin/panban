@@ -16,17 +16,12 @@ use panban_watchlist::{Board, Market, Symbol};
 /// Public token embedded in Eastmoney's own web page; optional but harmless.
 const SEARCH_TOKEN: &str = "D43BF722C8E33BDC906FB84D85E326E8";
 
-/// Searches through the client's own runtime. Kept in one place so no caller
-/// accidentally polls an Eastmoney request on a non-Tokio executor.
+/// Searches through the shared HTTP stack used by every other provider call.
 pub async fn search(
     client: &EastmoneyClient,
     query: &str,
 ) -> Result<Vec<SearchHit>, EastmoneyError> {
-    let worker = client.clone();
-    let query = query.trim().to_owned();
-    client
-        .spawn(async move { search_inner(&worker, &query).await })
-        .await
+    search_inner(client, query.trim()).await
 }
 
 async fn search_inner(
@@ -58,7 +53,10 @@ pub fn parse_search(body: &Value) -> Result<Vec<SearchHit>, EastmoneyError> {
         .get("QuotationCodeTable")
         .ok_or_else(|| EastmoneyError::Decode("缺少 QuotationCodeTable".into()))?;
 
-    let status = table.get("Status").and_then(Value::as_i64).unwrap_or(0);
+    let status = table
+        .get("Status")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| EastmoneyError::Decode("搜索响应缺少 Status".into()))?;
     if status != 0 {
         let message = text(table, "Message").unwrap_or_default();
         return Err(EastmoneyError::Decode(format!(

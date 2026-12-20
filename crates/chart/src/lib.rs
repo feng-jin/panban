@@ -2,8 +2,8 @@
 //!
 //! Timestamps are Unix epoch **milliseconds**, prices are yuan, volume is in
 //! lots (手, 1 lot = 100 shares) and amount is yuan — matching what Eastmoney
-//! returns after scaling. Normalisation lives here so every chart sees clean,
-//! sorted data even when a provider returns duplicates or junk.
+//! returns after scaling. Validation and normalisation live here: invalid values
+//! are errors, timestamps are sorted, and duplicate samples keep the latest.
 
 use panban_watchlist::Symbol;
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,14 @@ pub struct KlineData {
     pub bars: Vec<Bar>,
 }
 
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ChartError {
+    #[error("分时数据无效：{0}")]
+    Intraday(&'static str),
+    #[error("日K数据无效：{0}")]
+    Kline(&'static str),
+}
+
 /// Sorts a series by timestamp and keeps the **last** sample of every
 /// timestamp.
 ///
@@ -95,25 +103,25 @@ fn sort_and_keep_latest<T>(items: &mut Vec<T>, timestamp: impl Fn(&T) -> i64) {
 }
 
 impl IntradayData {
-    pub fn sanitize(mut self) -> Self {
-        self.points
-            .retain(|point| point.price.is_finite() && point.price > 0.0);
-        sort_and_keep_latest(&mut self.points, |point| point.timestamp);
-        for point in &mut self.points {
-            if !point.avg_price.is_finite() || point.avg_price <= 0.0 {
-                point.avg_price = point.price;
-            }
-            if !point.volume.is_finite() || point.volume < 0.0 {
-                point.volume = 0.0;
-            }
-            if !point.amount.is_finite() || point.amount < 0.0 {
-                point.amount = 0.0;
-            }
-        }
+    pub fn normalize(mut self) -> Result<Self, ChartError> {
         if !self.pre_close.is_finite() || self.pre_close <= 0.0 {
-            self.pre_close = self.points.first().map_or(0.0, |point| point.price);
+            return Err(ChartError::Intraday("missing previous close"));
         }
-        self
+        if self.points.iter().any(|point| {
+            point.timestamp <= 0
+                || !point.price.is_finite()
+                || point.price <= 0.0
+                || !point.avg_price.is_finite()
+                || point.avg_price <= 0.0
+                || !point.volume.is_finite()
+                || point.volume < 0.0
+                || !point.amount.is_finite()
+                || point.amount < 0.0
+        }) {
+            return Err(ChartError::Intraday("invalid point"));
+        }
+        sort_and_keep_latest(&mut self.points, |point| point.timestamp);
+        Ok(self)
     }
 
     pub fn last(&self) -> Option<&IntradayPoint> {
@@ -131,29 +139,28 @@ impl IntradayData {
 }
 
 impl KlineData {
-    pub fn sanitize(mut self) -> Self {
-        self.bars.retain(|bar| {
-            bar.open.is_finite()
-                && bar.high.is_finite()
-                && bar.low.is_finite()
-                && bar.close.is_finite()
-                && bar.open > 0.0
-                && bar.high > 0.0
-                && bar.low > 0.0
-                && bar.close > 0.0
-        });
-        sort_and_keep_latest(&mut self.bars, |bar| bar.timestamp);
-        for bar in &mut self.bars {
-            bar.high = bar.high.max(bar.open).max(bar.close).max(bar.low);
-            bar.low = bar.low.min(bar.open).min(bar.close);
-            if !bar.volume.is_finite() || bar.volume < 0.0 {
-                bar.volume = 0.0;
-            }
-            if !bar.amount.is_finite() || bar.amount < 0.0 {
-                bar.amount = 0.0;
-            }
+    pub fn normalize(mut self) -> Result<Self, ChartError> {
+        if self.bars.iter().any(|bar| {
+            bar.timestamp <= 0
+                || !bar.open.is_finite()
+                || !bar.high.is_finite()
+                || !bar.low.is_finite()
+                || !bar.close.is_finite()
+                || bar.open <= 0.0
+                || bar.high <= 0.0
+                || bar.low <= 0.0
+                || bar.close <= 0.0
+                || bar.high < bar.open.max(bar.close).max(bar.low)
+                || bar.low > bar.open.min(bar.close)
+                || !bar.volume.is_finite()
+                || bar.volume < 0.0
+                || !bar.amount.is_finite()
+                || bar.amount < 0.0
+        }) {
+            return Err(ChartError::Kline("invalid bar"));
         }
-        self
+        sort_and_keep_latest(&mut self.bars, |bar| bar.timestamp);
+        Ok(self)
     }
 
     pub fn keep_latest(mut self, limit: usize) -> Self {
@@ -177,15 +184,13 @@ impl KlineData {
     /// day**. A bar the provider did publish always wins, so a later refresh
     /// that carries the official close replaces the synthesized bar instead of
     /// leaving two candles on the same date.
-    pub fn with_session_bar(mut self, session: Option<Bar>) -> Self {
-        let Some(bar) = session else {
-            return self;
-        };
-        if self.bars.iter().any(|held| held.timestamp == bar.timestamp) {
-            return self;
+    pub fn with_session_bar(mut self, session: Option<Bar>) -> Result<Self, ChartError> {
+        if let Some(bar) = session
+            && !self.bars.iter().any(|held| held.timestamp == bar.timestamp)
+        {
+            self.bars.push(bar);
         }
-        self.bars.push(bar);
-        self.sanitize()
+        self.normalize()
     }
 }
 
@@ -338,18 +343,18 @@ mod tests {
     }
 
     #[test]
-    fn kline_sorts_drops_duplicates_and_repairs_ohlc() {
+    fn kline_sorts_and_deduplicates_without_repairing_values() {
         let data = KlineData {
             symbol: symbol(),
             adjustment: Adjustment::Forward,
             bars: vec![
-                bar(300, 10.0, 9.0, 11.0, 10.5), // high/low swapped
+                bar(300, 10.0, 12.0, 9.5, 11.5),
                 bar(100, 10.0, 11.0, 9.0, 10.0),
-                bar(300, 10.0, 12.0, 9.5, 11.5), // duplicate timestamp wins
-                bar(200, f64::NAN, 11.0, 9.0, 10.0),
+                bar(300, 10.0, 12.5, 9.5, 11.8),
             ],
         }
-        .sanitize();
+        .normalize()
+        .unwrap();
 
         assert_eq!(
             data.bars
@@ -358,14 +363,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             [100, 300]
         );
-        let repaired = data.bars[1];
-        assert!(repaired.high >= repaired.close);
-        assert!(repaired.low <= repaired.open);
-        // The later sample must be the one that survives: a provider repeats
-        // the open bar with a fresher close while the day is still trading.
-        assert_eq!(repaired.close, 11.5);
-        assert_eq!(repaired.open, 10.0);
-        assert_eq!(repaired.high, 12.0);
+        assert_eq!(data.bars[1].close, 11.8);
+        assert_eq!(data.bars[1].high, 12.5);
+    }
+
+    #[test]
+    fn kline_rejects_invalid_bars() {
+        for invalid in [
+            bar(300, 10.0, 9.0, 11.0, 10.5),
+            bar(200, f64::NAN, 11.0, 9.0, 10.0),
+        ] {
+            let result = KlineData {
+                symbol: symbol(),
+                adjustment: Adjustment::Forward,
+                bars: vec![invalid],
+            }
+            .normalize();
+            assert!(result.is_err());
+        }
     }
 
     #[test]
@@ -378,7 +393,7 @@ mod tests {
         // Built from the provider's own snapshot: open/high/low/last/volume.
         let session = bar(200, 10.5, 12.0, 10.0, 11.8);
 
-        let filled = series().with_session_bar(Some(session));
+        let filled = series().with_session_bar(Some(session)).unwrap();
         assert_eq!(filled.bars.len(), 2);
         assert_eq!(filled.bars[1].timestamp, 200);
         assert_eq!(filled.bars[1].close, 11.8);
@@ -389,42 +404,46 @@ mod tests {
             bars: vec![bar(100, 10.0, 11.0, 9.0, 10.5), official],
             ..series()
         }
-        .with_session_bar(Some(session));
+        .with_session_bar(Some(session))
+        .unwrap();
         assert_eq!(kept.bars.len(), 2, "one candle per trading day");
         assert_eq!(kept.bars[1].close, 12.1, "the official close wins");
 
         // A suspended or pre-open snapshot has no bar to contribute.
-        assert_eq!(series().with_session_bar(None).bars.len(), 1);
+        assert_eq!(series().with_session_bar(None).unwrap().bars.len(), 1);
     }
 
     #[test]
-    fn intraday_handles_empty_and_invalid_points() {
+    fn intraday_validates_empty_and_invalid_points() {
         let empty = IntradayData {
             symbol: symbol(),
-            pre_close: 0.0,
+            pre_close: 10.0,
             points: Vec::new(),
         }
-        .sanitize();
+        .normalize()
+        .unwrap();
         assert!(empty.points.is_empty());
         assert_eq!(empty.change_pct(), None);
 
-        let data = IntradayData {
-            symbol: symbol(),
-            pre_close: 0.0,
-            points: vec![
-                point(3, 11.0, 0.0),
-                point(1, 10.0, 10.0),
-                point(1, 10.0, 10.0),
-                point(2, -1.0, 9.0),
-            ],
+        for data in [
+            IntradayData {
+                symbol: symbol(),
+                pre_close: 0.0,
+                points: vec![point(1, 10.0, 10.0)],
+            },
+            IntradayData {
+                symbol: symbol(),
+                pre_close: 10.0,
+                points: vec![point(1, 11.0, 0.0)],
+            },
+            IntradayData {
+                symbol: symbol(),
+                pre_close: 10.0,
+                points: vec![point(1, -1.0, 9.0)],
+            },
+        ] {
+            assert!(data.normalize().is_err());
         }
-        .sanitize();
-        assert_eq!(data.points.len(), 2);
-        assert_eq!(data.points[0].timestamp, 1);
-        // Missing average falls back to the traded price.
-        assert_eq!(data.points[1].avg_price, 11.0);
-        // Pre-close falls back to the first point.
-        assert_eq!(data.pre_close, 10.0);
     }
 
     #[test]
@@ -438,7 +457,8 @@ mod tests {
                 point(2, 10.9, 10.5),
             ],
         }
-        .sanitize();
+        .normalize()
+        .unwrap();
         assert_eq!(data.points.len(), 2);
         assert_eq!(data.points[1].timestamp, 2);
         assert_eq!(data.points[1].price, 10.9);

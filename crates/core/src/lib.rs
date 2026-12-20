@@ -38,7 +38,6 @@ pub enum MarketError {
 #[derive(Debug, Clone, Copy)]
 pub struct ProviderCapabilities {
     pub adjustments: &'static [Adjustment],
-    pub intraday_history: bool,
 }
 
 const ALL_ADJUSTMENTS: &[Adjustment] =
@@ -50,7 +49,6 @@ pub trait MarketData: Send + Sync {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             adjustments: ALL_ADJUSTMENTS,
-            intraday_history: false,
         }
     }
 
@@ -276,11 +274,15 @@ impl QuoteBook {
     }
 
     /// Merges a refresh. Quotes that the feed did not return keep their last
-    /// known values; a failed refresh never erases good data.
+    /// known values, and an older observation cannot replace a newer one.
     pub fn apply(&mut self, quotes: impl IntoIterator<Item = Quote>) -> usize {
         let mut updated = 0;
         for quote in quotes {
-            if quote.symbol.code.is_empty() {
+            if self
+                .quotes
+                .get(&quote.symbol)
+                .is_some_and(|current| current.updated_at > quote.updated_at)
+            {
                 continue;
             }
             self.quotes.insert(quote.symbol.clone(), quote);
@@ -408,11 +410,15 @@ mod tests {
     }
 
     #[test]
-    fn empty_quotes_are_ignored() {
+    fn older_quotes_do_not_replace_newer_values() {
         let mut book = QuoteBook::default();
-        let mut broken = quote("600519", 10.0, 9.0, 1);
-        broken.symbol.code.clear();
-        assert_eq!(book.apply([broken]), 0);
-        assert!(book.is_empty());
+        book.apply([quote("600519", 11.0, 9.0, 2)]);
+        assert_eq!(book.apply([quote("600519", 10.0, 9.0, 1)]), 0);
+        assert_eq!(
+            book.get(&Symbol::new("600519", Market::Shanghai))
+                .unwrap()
+                .last,
+            11.0
+        );
     }
 }

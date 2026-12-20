@@ -29,6 +29,7 @@ fn both_providers_report_volume_in_lots() {
     // Sina sends shares and converts on parse: 2,983,443 shares == 29,834.43 手.
     const SINA: &str = r#"var hq_str_sh600519="贵州茅台,1477.020,1481.780,1485.000,1485.000,1466.000,1483.000,1485.000,2983443,4403979322.000,100,1483.000,100,1482.170,1000,1482.070,200,1481.800,300,1481.100,27320,1485.000,100,1485.020,800,1485.150,100,1485.160,100,1485.190,2026-12-03,15:34:59,00,D|300|445500.00";"#;
     let (_, sina) = panban_sina::quote::parse_snapshots(SINA)
+        .expect("sina response")
         .pop()
         .expect("sina snapshot");
     assert!((sina.volume - 29834.43).abs() < 1e-6);
@@ -51,6 +52,7 @@ fn both_providers_report_volume_in_lots() {
 fn both_providers_return_epoch_milliseconds() {
     const SINA: &str = r#"var hq_str_sh600519="贵州茅台,1477.020,1481.780,1485.000,1485.000,1466.000,1483.000,1485.000,2983443,4403979322.000,100,1483.000,100,1482.170,1000,1482.070,200,1481.800,300,1481.100,27320,1485.000,100,1485.020,800,1485.150,100,1485.160,100,1485.190,2026-12-03,15:34:59,00,D|300|445500.00";"#;
     let (_, sina) = panban_sina::quote::parse_snapshots(SINA)
+        .expect("sina response")
         .pop()
         .expect("sina snapshot");
     // 2026-12-03 15:34:59 Asia/Shanghai.
@@ -61,7 +63,10 @@ fn both_providers_return_epoch_milliseconds() {
         .unwrap()
         .as_millis() as i64;
     let body: serde_json::Value = serde_json::json!({
-        "rc": 0, "data": {"f43": 1481.78, "f58": "贵州茅台", "f60": 1481.06}
+        "rc": 0, "data": {
+            "f43": 1481.78, "f44": 1494.74, "f45": 1462.0, "f46": 1470.58,
+            "f47": 39828, "f48": 5.897e9, "f58": "贵州茅台", "f60": 1481.06
+        }
     });
     let east =
         panban_eastmoney::quote::parse_quote(&body, &Symbol::new("600519", Market::Shanghai))

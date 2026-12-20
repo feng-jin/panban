@@ -74,7 +74,11 @@ pub struct SearchWindow {
 
 impl SearchWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let _native = crate::window_shell::adopt(window, "search");
+        if let Some(native) = crate::window_shell::adopt(window, "search") {
+            let handle = window.window_handle();
+            app.update(cx, |app, _| app.attach_search_window(native, handle));
+        }
+        let search_id = window.window_handle().window_id();
         let query = cx.new(|cx| InputState::new(window, cx));
         query.update(cx, |input, cx| {
             input.set_placeholder("代码、名称或拼音", window, cx)
@@ -108,14 +112,12 @@ impl SearchWindow {
 
         let app_for_close = app.clone();
         window.on_window_should_close(cx, move |_window, cx| {
-            app_for_close.update(cx, |app, _| app.set_search_window(None));
+            app_for_close.update(cx, |app, _| app.clear_search_window(search_id));
             true
         });
 
         let focus = query.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-
-        let search_id = window.window_handle().window_id();
         let key_app = app.clone();
         let search_view = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
@@ -125,7 +127,7 @@ impl SearchWindow {
             let close_shortcut =
                 event.keystroke.key == "w" && event.keystroke.modifiers.secondary(cx);
             if event.keystroke.key == "escape" || close_shortcut {
-                key_app.update(cx, |app, _| app.set_search_window(None));
+                key_app.update(cx, |app, _| app.clear_search_window(search_id));
                 crate::window_shell::close_later_and_refocus(window, key_app.clone(), cx);
                 cx.stop_propagation();
                 return;
@@ -161,7 +163,7 @@ impl SearchWindow {
                 .search_window()
                 .is_some_and(|handle| handle.window_id() == search_id);
             if is_current {
-                deactivate_app.update(cx, |app, _| app.set_search_window(None));
+                deactivate_app.update(cx, |app, _| app.clear_search_window(search_id));
                 crate::window_shell::close_later(window, cx);
             }
         });
@@ -194,7 +196,9 @@ impl SearchWindow {
         let open_existing = app.update(cx, |app, cx| app.confirm_search_hit(index, cx));
         if open_existing {
             crate::detail_window::show(app.clone(), cx);
-            app.update(cx, |app, _| app.set_search_window(None));
+            app.update(cx, |app, _| {
+                app.clear_search_window(window.window_handle().window_id())
+            });
             crate::window_shell::close_later(window, cx);
         }
     }
@@ -442,7 +446,9 @@ impl SearchWindow {
             )
             .child(
                 theme::close_button("search-close").on_click(move |_, window, cx| {
-                    app.update(cx, |app, _| app.set_search_window(None));
+                    app.update(cx, |app, _| {
+                        app.clear_search_window(window.window_handle().window_id())
+                    });
                     crate::window_shell::close_later_and_refocus(window, app.clone(), cx);
                 }),
             )
@@ -562,10 +568,13 @@ pub(crate) fn adjacent_bounds(
 /// Opens the palette, or brings it forward when it is already open.
 pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     if let Some(handle) = app.read(cx).search_window() {
-        handle
+        if handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
-            .ok();
-        return;
+            .is_ok()
+        {
+            return;
+        }
+        app.update(cx, |app, _| app.release_closed_window(handle.window_id()));
     }
 
     let window_size = size(px(WIDTH), px(HEIGHT));
@@ -595,7 +604,6 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     });
     cx.spawn(async move |cx| match opened.await {
         Ok((handle, _view)) => {
-            app.update(cx, |app, _| app.set_search_window(Some(handle)));
             let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
         }
         Err(error) => error!(%error, "failed to open the search window"),

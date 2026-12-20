@@ -2,7 +2,7 @@
 //!
 //! One entity owns everything the app remembers, split by domain:
 //!
-//! * [`quotes`] — the poll loop, feed health and the data-source switch;
+//! * [`quotes`] — the daemon subscription, feed health and data-source switch;
 //! * [`watchlist`] — rows, ordering, selection and the search that adds them;
 //! * [`detail`] — the selected symbol, its tab and the two loaded series;
 //! * [`settings`] — what the user can change and what must survive a restart;
@@ -10,23 +10,21 @@
 //!   the view performs because the state may not open a window;
 //! * [`update`] — the update channel's application side.
 //!
-//! `panban-ui` renders it; only this crate talks to a `MarketData` provider or
-//! to SQLite, so a view cannot grow its own I/O. GPUI appears here only as the
-//! entity/executor mechanism (`Context`, `cx.spawn`).
-
-use std::sync::Arc;
+//! `panban-ui` renders it; this crate is the only Desktop owner of the daemon
+//! client and `DesktopStore`, so a view cannot grow its own I/O. GPUI appears
+//! here only as the entity/executor mechanism (`Context`, `cx.spawn`).
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::clock::{self, SessionState, now_ms};
-use panban_core::{DataSource, FeedHealth, MarketData, QuoteBook, SearchHit};
+use panban_core::{DataSource, FeedHealth, QuoteBook, SearchHit};
 use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
 use panban_platform::tray::TrayHandle;
-use panban_storage::{DesktopStore, Store, StoredWindow};
-use panban_watchlist::{Symbol, Watchlist};
+use panban_watchlist::Watchlist;
 use tracing::warn;
 
+mod desktop;
 mod detail;
 mod quotes;
 mod settings;
@@ -36,6 +34,7 @@ use shell::Shell;
 mod update;
 mod watchlist;
 
+pub use desktop::{DesktopSettings, DesktopStore, MAX_OPACITY, MIN_OPACITY, StoredWindow};
 pub use detail::{DetailState, DetailTab, LoadState};
 pub use update::UpdateStatus;
 
@@ -61,10 +60,6 @@ pub enum UiRequest {
     /// Something asked for the add-a-stock palette; only a view can open it.
     OpenSearch,
 }
-
-/// Builds the transport for a data source. Kept as a closure so `core` never
-/// depends on a provider and the UI can swap sources at runtime.
-pub type ProviderFactory = Arc<dyn Fn(DataSource) -> Option<Arc<dyn MarketData>>>;
 
 /// A window frame in logical points with a top-left origin in the global
 /// desktop coordinate space. GPUI's [`Window::bounds`] is the only source; the
@@ -92,7 +87,8 @@ impl Frame {
 ///
 /// A style is a whole palette, not a colour knob: each one answers "how loud is
 /// this widget" differently, and nothing else about the layout changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DisplayStyle {
     /// A-share convention at full saturation: red up, green down.
     Standard,
@@ -106,25 +102,12 @@ pub enum DisplayStyle {
 impl DisplayStyle {
     pub const ALL: [Self; 3] = [Self::Standard, Self::Discreet, Self::Minimal];
 
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Discreet => "discreet",
-            Self::Minimal => "minimal",
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Standard => "标准",
             Self::Discreet => "低调",
             Self::Minimal => "极简",
         }
-    }
-
-    /// An unknown id (older or newer build) falls back to the default.
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|style| style.id() == id)
     }
 }
 
@@ -176,10 +159,8 @@ pub struct SearchState {
 }
 
 pub struct PanBanApp {
-    provider: Arc<dyn MarketData>,
-    provider_factory: ProviderFactory,
     pub data_source: DataSource,
-    /// True when no provider could be built and the deterministic mock is used.
+    source_capabilities: panban_protocol::SourceCapabilities,
     mock_mode: bool,
     /// Last failed attempt to switch sources, shown in settings.
     pub source_error: Option<String>,
@@ -216,15 +197,16 @@ pub struct PanBanApp {
     pub session: SessionState,
     pub stored_main_window: Option<StoredWindow>,
     pub stored_detail_window: Option<StoredWindow>,
-    store: Option<Store>,
-    pub(crate) client: Option<panban_client::Client>,
+    pub(crate) client: panban_client::Client,
     pub(crate) desktop: Option<DesktopStore>,
     pub(crate) watchlist_revision: u64,
+    settings_revision: u64,
+    daemon_instance_id: Option<String>,
+    daemon_sequence: u64,
+    quotes_fetched_at: Option<i64>,
+    quote_stale: bool,
     quote_subscription_task: Option<Task<()>>,
-    storage_write_blocked: bool,
-    profile_initialized: bool,
     window_save_task: Option<Task<()>>,
-    last_intraday_cache: Option<(Symbol, i64)>,
     _hotkey: Option<HotkeyHandle>,
     _tray: Option<TrayHandle>,
     _window_closed: Subscription,
@@ -233,26 +215,14 @@ pub struct PanBanApp {
 }
 
 impl PanBanApp {
-    /// Builds the state, installs the native entry points, and starts the two
-    /// poll loops. A test builds through [`Self::assemble`], which stops after
-    /// the state.
+    /// Builds the single daemon-backed state, then installs native entry points
+    /// and starts the subscription loops.
     pub fn new(
         client: panban_client::Client,
         desktop: Option<DesktopStore>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let remote =
-            Arc::new(panban_client::RemoteMarketData::new(client.clone())) as Arc<dyn MarketData>;
-        let factory: ProviderFactory = Arc::new(move |_| Some(remote.clone()));
-        let mut app = Self::assemble(factory, None, cx);
-        app.client = Some(client);
-        app.desktop = desktop;
-        app.storage_error = if app.desktop.is_some() {
-            None
-        } else {
-            Some("Desktop 配置不可用，本次运行不会保存窗口与桌面设置".into())
-        };
-        app.restore_desktop_state();
+        let mut app = Self::assemble(client, desktop, cx);
         match panban_platform::autostart::registration_state() {
             panban_platform::autostart::RegistrationState::Current => {
                 app.settings.launch_at_login = true;
@@ -277,63 +247,16 @@ impl PanBanApp {
         app
     }
 
-    /// Everything [`Self::new`] does except the parts that need a real desktop:
-    /// the tray, the global hotkey and the two forever loops.
+    /// Builds the same production state without native entry points or forever
+    /// loops, so headless tests exercise the daemon-backed composition too.
     fn assemble(
-        provider_factory: ProviderFactory,
-        store: Option<Store>,
+        client: panban_client::Client,
+        desktop: Option<DesktopStore>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut storage_error = store
+        let storage_error = desktop
             .is_none()
-            .then(|| "本地数据库不可用，本次运行不会保存自选股与设置".to_string());
-        let mut storage_write_blocked = false;
-        let stored_settings = store
-            .as_ref()
-            .and_then(|store| match store.load_settings() {
-                Ok(settings) => Some(settings),
-                Err(error) => {
-                    warn!(%error, "failed to load settings");
-                    storage_error = Some(format!("读取本地设置失败：{error}"));
-                    storage_write_blocked = true;
-                    None
-                }
-            });
-        let data_source = stored_settings
-            .as_ref()
-            .and_then(|settings| DataSource::parse(&settings.data_source))
-            .unwrap_or_default();
-        let (provider, mock_mode, source_error) = match provider_factory(data_source) {
-            Some(provider) => (provider, false, None),
-            None => {
-                warn!(source = data_source.id(), "数据源不可用，回退到模拟数据");
-                (
-                    Arc::new(panban_core::mock::MockMarketData::new()) as Arc<dyn MarketData>,
-                    true,
-                    Some(format!(
-                        "{} 初始化失败，当前使用模拟数据",
-                        data_source.label()
-                    )),
-                )
-            }
-        };
-        let settings = stored_settings
-            .as_ref()
-            .map(|stored| AppSettings {
-                always_on_top: stored.always_on_top,
-                opacity: stored.opacity,
-                // Click-through is never restored silently.
-                passthrough: false,
-                compact: stored.compact,
-                locked: stored.locked,
-                refresh_secs: stored.refresh_secs,
-                display_style: DisplayStyle::from_id(&stored.display_style).unwrap_or_default(),
-                compact_width: stored.compact_width,
-                standard_width: stored.standard_width,
-                launch_at_login: stored.launch_at_login,
-            })
-            .unwrap_or_default();
-
+            .then(|| "Desktop 配置不可用，本次运行不会保存窗口与桌面设置".to_string());
         let hotkey_label = Hotkey::default().to_string();
 
         let weak = cx.weak_entity();
@@ -371,9 +294,6 @@ impl PanBanApp {
                     app.hide_main_window(cx);
                     return true;
                 }
-                // Nothing in this window is modal any more: the search palette
-                // and the settings panel are their own windows and handle their
-                // own Escape.
                 app.hide_main_window(cx);
                 true
             });
@@ -384,23 +304,19 @@ impl PanBanApp {
 
         let now = now_ms();
         let mut app = Self {
-            provider,
-            provider_factory,
-            data_source,
-            mock_mode,
-            source_error,
+            data_source: DataSource::default(),
+            source_capabilities: Default::default(),
+            mock_mode: false,
+            source_error: None,
             watchlist: Watchlist::default(),
             quotes: QuoteBook::default(),
             health: FeedHealth {
                 market_open: clock::is_market_open(now),
                 ..Default::default()
             },
-            settings,
+            settings: AppSettings::default(),
             update: UpdateStatus::Idle,
-            detail_opacity: stored_settings
-                .as_ref()
-                .map(|stored| stored.detail_opacity)
-                .unwrap_or(1.0),
+            detail_opacity: 1.0,
             search: SearchState::default(),
             last_removed: None,
             undo_generation: 0,
@@ -417,17 +333,16 @@ impl PanBanApp {
             session: clock::session_state(now),
             stored_main_window: None,
             stored_detail_window: None,
-            store,
-            client: None,
-            desktop: None,
+            client,
+            desktop,
             watchlist_revision: 0,
+            settings_revision: 0,
+            daemon_instance_id: None,
+            daemon_sequence: 0,
+            quotes_fetched_at: None,
+            quote_stale: false,
             quote_subscription_task: None,
-            storage_write_blocked,
-            profile_initialized: stored_settings
-                .as_ref()
-                .is_some_and(|stored| stored.profile_initialized),
             window_save_task: None,
-            last_intraday_cache: None,
             storage_error,
             _hotkey: None,
             _tray: None,
@@ -435,34 +350,8 @@ impl PanBanApp {
             _on_quit: on_quit,
             _escape: escape,
         };
-        let restored = app.restore_persisted_state();
-        if restored && app.storage_error.is_none() && !app.profile_initialized {
-            app.profile_initialized = true;
-            app.persist_settings();
-        }
-        // The login item on disk is the truth, so a registration removed by
-        // hand cannot leave the switch lying.
-        let registered = panban_platform::autostart::is_enabled();
-        if app.settings.launch_at_login != registered {
-            app.settings.launch_at_login = registered;
-            app.persist_settings();
-        }
+        app.restore_desktop_state();
         app.sync_menu();
-        // Click-through is deliberately not restored; make the file say so
-        // instead of leaving a stale `true` that never takes effect.
-        if stored_settings
-            .as_ref()
-            .is_some_and(|stored| stored.passthrough)
-        {
-            app.settings.passthrough = false;
-            app.persist_settings();
-        }
-        // Keep one valid selection so opening a detail never starts blank.
-        if app.detail.symbol.is_none()
-            && let Some(first) = app.watchlist.items().first().cloned()
-        {
-            app.open_detail(first.symbol, cx);
-        }
         app
     }
 
@@ -601,7 +490,7 @@ impl PanBanApp {
 /// A frame saved on a monitor the user has unplugged must not reopen the window
 /// off-screen; both the floating and the detail window use this check.
 pub fn frame_is_reachable(
-    window: &panban_storage::StoredWindow,
+    window: &StoredWindow,
     displays: &[Bounds<Pixels>],
     min_width: u32,
     min_height: u32,

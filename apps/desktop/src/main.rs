@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use gpui_kit::AppContext as _;
-use panban_storage::DesktopStore;
+use panban_state::DesktopStore;
 use tracing::{error, info};
 
 mod logging;
@@ -54,7 +54,14 @@ fn main() {
                     return;
                 }
             };
-            let _ = std::fs::remove_file(profile.stop_marker_path());
+            match std::fs::remove_file(profile.stop_marker_path()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    error!(%error, "无法清除 daemon 停止标记");
+                    return;
+                }
+            }
             let desktop = match DesktopStore::open(profile.root()) {
                 Ok(store) => Some(store),
                 Err(error) => {

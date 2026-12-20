@@ -20,29 +20,23 @@ pub async fn search(client: &SinaClient, query: &str) -> Result<Vec<SearchHit>, 
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    let worker = client.clone();
-    let query = query.to_owned();
-    client
-        .spawn(async move {
-            let url = format!(
-                "{BASE_SEARCH}?type=11&key={}&name=suggestdata",
-                encode(&query)
-            );
-            let body = worker.get_text(&url).await?;
-            Ok(parse_search(&body))
-        })
-        .await
+    let url = format!(
+        "{BASE_SEARCH}?type=11&key={}&name=suggestdata",
+        encode(query)
+    );
+    let body = client.get_text(&url).await?;
+    parse_search(&body)
 }
 
-pub fn parse_search(body: &str) -> Vec<SearchHit> {
+pub fn parse_search(body: &str) -> Result<Vec<SearchHit>, SinaError> {
     let Some(start) = body.find('"') else {
-        return Vec::new();
+        return Err(SinaError::Decode("搜索响应缺少起始引号".into()));
     };
     let Some(end) = body.rfind("\";") else {
-        return Vec::new();
+        return Err(SinaError::Decode("搜索响应缺少结束标记".into()));
     };
     if start >= end {
-        return Vec::new();
+        return Err(SinaError::Decode("搜索响应边界无效".into()));
     }
     let payload = &body[start + 1..end];
 
@@ -80,7 +74,7 @@ pub fn parse_search(body: &str) -> Vec<SearchHit> {
             break;
         }
     }
-    hits
+    Ok(hits)
 }
 
 fn is_supported_board(code: &str, market: Market) -> bool {
@@ -116,7 +110,7 @@ mod tests {
 
     #[test]
     fn parses_a_share_suggestion() {
-        let hits = parse_search(SUGGEST);
+        let hits = parse_search(SUGGEST).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, "贵州茅台");
         assert_eq!(hits[0].symbol.secid(), "1.600519");
@@ -125,10 +119,15 @@ mod tests {
     #[test]
     fn filters_non_a_share_and_unsupported_boards() {
         let body = r#"var suggestdata="腾讯控股,31,00700,hk00700,腾讯控股;;北京某股,11,830799,bj830799,某北交;平安银行,11,000001,sz000001,平安银行;;中芯国际,11,688981,sh688981,中芯国际";"#;
-        let hits = parse_search(body);
+        let hits = parse_search(body).unwrap();
         let codes: Vec<&str> = hits.iter().map(|hit| hit.symbol.code.as_str()).collect();
         assert_eq!(codes, ["830799", "000001", "688981"]);
         assert_eq!(hits[0].symbol.market, Market::Beijing);
+    }
+
+    #[test]
+    fn malformed_search_envelopes_are_errors() {
+        assert!(parse_search("not a search response").is_err());
     }
 
     #[test]

@@ -27,12 +27,29 @@ impl PanBanApp {
         snapshot: WatchlistSnapshot,
         cx: &mut Context<Self>,
     ) {
+        if snapshot.revision < self.watchlist_revision {
+            debug!(
+                revision = snapshot.revision,
+                current = self.watchlist_revision,
+                "ignored an older watchlist snapshot"
+            );
+            return;
+        }
         debug!(
             revision = snapshot.revision,
             items = snapshot.items.len(),
             "received watchlist snapshot"
         );
-        self.watchlist = Watchlist::new(snapshot.items);
+        let watchlist = match Watchlist::new(snapshot.items) {
+            Ok(watchlist) => watchlist,
+            Err(error) => {
+                warn!(%error, "received an invalid watchlist snapshot");
+                self.source_error = Some(format!("自选股快照无效：{error}"));
+                cx.notify();
+                return;
+            }
+        };
+        self.watchlist = watchlist;
         self.watchlist_revision = snapshot.revision;
         self.ensure_selection(cx);
         self.sync_menu();
@@ -40,9 +57,7 @@ impl PanBanApp {
     }
 
     pub(crate) fn reload_watchlist(&self, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let client = self.client.clone();
         cx.spawn(async move |this, cx| {
             let result = client.watchlist().await;
             let _ = this.update(cx, |app, cx| match result {
@@ -54,29 +69,6 @@ impl PanBanApp {
             });
         })
         .detach();
-    }
-
-    pub(crate) fn persist_watchlist(&mut self) -> bool {
-        if self.storage_write_blocked {
-            self.storage_error.get_or_insert_with(|| {
-                "本地数据读取失败，本次运行已停止写入以避免覆盖旧数据".to_string()
-            });
-            return false;
-        }
-        let Some(store) = &mut self.store else {
-            self.storage_error.get_or_insert_with(|| {
-                "本地数据库不可用，本次运行不会保存自选股与设置".to_string()
-            });
-            return false;
-        };
-        match store.save_watchlist(self.watchlist.items()) {
-            Ok(()) => true,
-            Err(error) => {
-                warn!(%error, "failed to persist the watchlist");
-                self.storage_error = Some(format!("保存本地自选股失败：{error}"));
-                false
-            }
-        }
     }
 
     /// Keeps exactly one valid selection: the current one, otherwise the first
@@ -123,27 +115,24 @@ impl PanBanApp {
                 // the selected row (and the list scrolls it into view).
                 self.detail.symbol = Some(hit.symbol.clone());
                 debug!(symbol = %hit.symbol, "added to watchlist");
-                if let Some(client) = self.client.clone() {
-                    cx.spawn(
-                        async move |this, cx| match client.add_watchlist(item).await {
-                            Ok(snapshot) => {
-                                let _ = this.update(cx, |app, cx| {
-                                    app.apply_watchlist_snapshot(snapshot, cx);
-                                    app.restart_quote_subscription(cx);
-                                });
-                            }
-                            Err(error) => {
-                                let _ = this.update(cx, |app, cx| {
-                                    app.search.error = Some(error.message);
-                                    app.reload_watchlist(cx);
-                                });
-                            }
-                        },
-                    )
-                    .detach();
-                } else {
-                    self.persist_watchlist();
-                }
+                let client = self.client.clone();
+                cx.spawn(
+                    async move |this, cx| match client.add_watchlist(item).await {
+                        Ok(snapshot) => {
+                            let _ = this.update(cx, |app, cx| {
+                                app.apply_watchlist_snapshot(snapshot, cx);
+                                app.restart_quote_subscription(cx);
+                            });
+                        }
+                        Err(error) => {
+                            let _ = this.update(cx, |app, cx| {
+                                app.search.error = Some(error.message);
+                                app.reload_watchlist(cx);
+                            });
+                        }
+                    },
+                )
+                .detach();
                 self.ensure_selection(cx);
                 self.request_quotes_now(cx);
             }
@@ -195,32 +184,28 @@ impl PanBanApp {
             return false;
         }
         debug!(%symbol, from, to, "reordered watchlist");
-        if let Some(client) = self.client.clone() {
-            let symbols = self
-                .watchlist
-                .items()
-                .iter()
-                .map(|item| item.symbol.clone())
-                .collect();
-            let base_revision = self.watchlist_revision;
-            cx.spawn(async move |this, cx| {
-                match client.reorder_watchlist(symbols, base_revision).await {
-                    Ok(snapshot) => {
-                        let _ =
-                            this.update(cx, |app, cx| app.apply_watchlist_snapshot(snapshot, cx));
-                    }
-                    Err(error) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.search.error = Some(error.message);
-                            app.reload_watchlist(cx);
-                        });
-                    }
+        let client = self.client.clone();
+        let symbols = self
+            .watchlist
+            .items()
+            .iter()
+            .map(|item| item.symbol.clone())
+            .collect();
+        let base_revision = self.watchlist_revision;
+        cx.spawn(async move |this, cx| {
+            match client.reorder_watchlist(symbols, base_revision).await {
+                Ok(snapshot) => {
+                    let _ = this.update(cx, |app, cx| app.apply_watchlist_snapshot(snapshot, cx));
                 }
-            })
-            .detach();
-        } else {
-            self.persist_watchlist();
-        }
+                Err(error) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.search.error = Some(error.message);
+                        app.reload_watchlist(cx);
+                    });
+                }
+            }
+        })
+        .detach();
         cx.notify();
         true
     }
@@ -264,31 +249,28 @@ impl PanBanApp {
             position,
             quote,
         });
-        if let Some(client) = self.client.clone() {
-            let symbol = symbol.clone();
-            cx.spawn(
-                async move |this, cx| match client.remove_watchlist(symbol).await {
-                    Ok(snapshot) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.apply_watchlist_snapshot(snapshot, cx);
-                            app.restart_quote_subscription(cx);
-                        });
-                    }
-                    Err(error) => {
-                        let _ = this.update(cx, |app, cx| {
-                            if app.undo_generation == undo_generation {
-                                app.last_removed = None;
-                            }
-                            app.search.error = Some(error.message);
-                            app.reload_watchlist(cx);
-                        });
-                    }
-                },
-            )
-            .detach();
-        } else {
-            self.persist_watchlist();
-        }
+        let client = self.client.clone();
+        let remote_symbol = symbol.clone();
+        cx.spawn(
+            async move |this, cx| match client.remove_watchlist(remote_symbol).await {
+                Ok(snapshot) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.apply_watchlist_snapshot(snapshot, cx);
+                        app.restart_quote_subscription(cx);
+                    });
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |app, cx| {
+                        if app.undo_generation == undo_generation {
+                            app.last_removed = None;
+                        }
+                        app.search.error = Some(error.message);
+                        app.reload_watchlist(cx);
+                    });
+                }
+            },
+        )
+        .detach();
         if self.detail.symbol.as_ref() == Some(symbol) {
             self.detail = DetailState::default();
         }
@@ -334,29 +316,25 @@ impl PanBanApp {
             self.quotes.apply([quote]);
         }
         self.detail.symbol = Some(item.symbol.clone());
-        if let Some(client) = self.client.clone() {
-            cx.spawn(
-                async move |this, cx| match client.restore_watchlist(item, position).await {
-                    Ok(snapshot) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.apply_watchlist_snapshot(snapshot, cx);
-                            app.restart_quote_subscription(cx);
-                            app.request_quotes_now(cx);
-                        });
-                    }
-                    Err(error) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.search.error = Some(error.message);
-                            app.reload_watchlist(cx);
-                        });
-                    }
-                },
-            )
-            .detach();
-        } else {
-            self.persist_watchlist();
-            self.request_quotes_now(cx);
-        }
+        let client = self.client.clone();
+        cx.spawn(
+            async move |this, cx| match client.restore_watchlist(item, position).await {
+                Ok(snapshot) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.apply_watchlist_snapshot(snapshot, cx);
+                        app.restart_quote_subscription(cx);
+                        app.request_quotes_now(cx);
+                    });
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.search.error = Some(error.message);
+                        app.reload_watchlist(cx);
+                    });
+                }
+            },
+        )
+        .detach();
         cx.notify();
     }
 
@@ -415,7 +393,7 @@ impl PanBanApp {
         self.search.hits.clear();
         self.search.error = None;
         self.search.loading = true;
-        let provider = self.provider.clone();
+        let client = self.client.clone();
         cx.spawn(async move |this, cx| {
             // Small debounce so typing a name does not fire a request per key.
             cx.background_executor()
@@ -427,7 +405,7 @@ impl PanBanApp {
             if stale {
                 return;
             }
-            let result = provider.search(query.as_str()).await;
+            let result = client.search(query.as_str(), None).await;
             let _ = this.update(cx, |this, cx| {
                 if this.search.generation != generation {
                     return;
@@ -440,7 +418,7 @@ impl PanBanApp {
                     }
                     Err(error) => {
                         this.search.hits.clear();
-                        this.search.error = Some(error.to_string());
+                        this.search.error = Some(error.message);
                     }
                 }
                 cx.notify();

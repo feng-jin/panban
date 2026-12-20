@@ -5,8 +5,8 @@ use panban_core::{DataSource, FeedHealth, Quote, SearchHit};
 use panban_watchlist::{Symbol, WatchItem};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u16 = 1;
-pub const OUTPUT_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
+pub const OUTPUT_VERSION: u16 = 2;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,25 +31,22 @@ impl Request {
 pub enum Operation {
     Ping,
     Status,
+    Snapshot,
     Shutdown,
     ShutdownIfIdle,
     Capabilities,
     WatchlistList,
     WatchlistAdd {
-        operation_id: String,
         item: WatchItem,
     },
     WatchlistRemove {
-        operation_id: String,
         symbol: Symbol,
     },
     WatchlistRestore {
-        operation_id: String,
         item: WatchItem,
         position: usize,
     },
     WatchlistReorder {
-        operation_id: String,
         symbols: Vec<Symbol>,
         base_revision: u64,
     },
@@ -119,17 +116,18 @@ pub enum ResponseData {
         protocol_version: u16,
     },
     Status(DaemonStatus),
+    Snapshot(DaemonSnapshot),
     Shutdown,
     Capabilities(Vec<String>),
     Watchlist(WatchlistSnapshot),
     Quotes(QuoteBatch),
     Subscribed {
         subscription_id: String,
-        snapshot: QuoteBatch,
+        snapshot: DaemonSnapshot,
     },
     Search(Vec<SearchHit>),
-    Intraday(IntradayData),
-    Kline(KlineData),
+    Intraday(ChartBatch<IntradayData>),
+    Kline(ChartBatch<KlineData>),
     Settings(SharedSettings),
     Health(FeedHealth),
 }
@@ -147,17 +145,24 @@ pub struct DaemonStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DaemonState {
-    Starting,
     Running,
     Draining,
-    Upgrading,
-    Stopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchlistSnapshot {
     pub revision: u64,
     pub items: Vec<WatchItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartBatch<T> {
+    pub data: T,
+    pub source: DataSource,
+    pub fetched_at: i64,
+    pub cached: bool,
+    pub stale: bool,
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -176,6 +181,22 @@ pub struct SharedSettings {
     pub source: DataSource,
     pub refresh_secs: u64,
     pub revision: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceCapabilities {
+    pub adjustments: Vec<Adjustment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonSnapshot {
+    pub instance_id: String,
+    pub sequence: u64,
+    pub watchlist: WatchlistSnapshot,
+    pub settings: SharedSettings,
+    pub capabilities: SourceCapabilities,
+    pub quotes: QuoteBatch,
+    pub health: FeedHealth,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

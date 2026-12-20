@@ -129,12 +129,8 @@ impl Symbol {
             if prefix > 1 {
                 return None;
             }
-            let market = Market::infer_from_code(code).unwrap_or(if prefix == 1 {
-                Market::Shanghai
-            } else {
-                Market::Shenzhen
-            });
-            return Some(Self::new(code.to_owned(), market));
+            let market = Market::infer_from_code(code)?;
+            return (market.secid_prefix() == prefix).then(|| Self::new(code.to_owned(), market));
         }
         Some(Self::new(value.to_owned(), Market::infer_from_code(value)?))
     }
@@ -189,16 +185,12 @@ pub struct Watchlist {
 }
 
 impl Watchlist {
-    pub fn new(items: impl IntoIterator<Item = WatchItem>) -> Self {
+    pub fn new(items: impl IntoIterator<Item = WatchItem>) -> Result<Self, WatchlistError> {
         let mut list = Self::default();
         for item in items {
-            // Persisted rows may contain duplicates after a manual edit; keep
-            // the first occurrence instead of failing to start.
-            if !list.contains(&item.symbol) {
-                list.items.push(item);
-            }
+            list.add(item)?;
         }
-        list
+        Ok(list)
     }
 
     pub fn items(&self) -> &[WatchItem] {
@@ -291,6 +283,9 @@ mod tests {
             Symbol::parse("0.300750").map(|symbol| symbol.market),
             Some(Market::Shenzhen)
         );
+        assert_eq!(Symbol::parse("1.not-a-stock"), None);
+        assert_eq!(Symbol::parse("1."), None);
+        assert_eq!(Symbol::parse("1.000001"), None);
     }
 
     #[test]
@@ -339,7 +334,8 @@ mod tests {
             item("600519", Market::Shanghai, "a"),
             item("300750", Market::Shenzhen, "b"),
             item("000001", Market::Shenzhen, "c"),
-        ]);
+        ])
+        .unwrap();
         assert!(list.reorder(2, 0));
         assert_eq!(
             list.items()
@@ -355,13 +351,15 @@ mod tests {
     }
 
     #[test]
-    fn constructor_drops_duplicate_rows() {
-        let list = Watchlist::new([
+    fn constructor_rejects_duplicate_rows() {
+        let result = Watchlist::new([
             item("600519", Market::Shanghai, "a"),
             item("600519", Market::Shanghai, "b"),
         ]);
-        assert_eq!(list.len(), 1);
-        assert_eq!(list.items()[0].name, "a");
+        assert_eq!(
+            result.unwrap_err(),
+            WatchlistError::AlreadyWatched("600519".into())
+        );
     }
 
     #[test]
@@ -370,7 +368,8 @@ mod tests {
             item("600519", Market::Shanghai, "a"),
             item("300750", Market::Shenzhen, "b"),
             item("000001", Market::Shenzhen, "c"),
-        ]);
+        ])
+        .unwrap();
         let removed = list
             .remove(&Symbol::new("300750", Market::Shenzhen))
             .unwrap();

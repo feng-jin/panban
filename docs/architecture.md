@@ -2,7 +2,7 @@
 
 > Reader: anyone changing code under `apps/` or `crates/`.
 > Read it before: adding a crate, a capability, or a module boundary.
-> Last verified: 2026-12-20.
+> Last verified: 2026-12-21.
 
 PanBan has two user interfaces over one user-local daemon. CLI and Desktop
 consume the same operations; no client writes the shared SQLite database or
@@ -53,11 +53,13 @@ dependency.
 - IPC uses a Unix domain socket on macOS/Linux and a named pipe on Windows. The
   profile runtime directory and endpoint are restricted to the current user.
 - Requests carry `protocol_version`, `request_id` and typed operations. Writes
-  use idempotent business keys or a persisted `operation_id`; `base_revision`
-  protects ordering based on an old snapshot.
+  use idempotent business keys; `base_revision` protects reorder based on an old
+  snapshot. An unknown write outcome is resolved by reading a fresh snapshot.
 - Business revisions persist. Event `sequence`, `subscription_id` and daemon
-  `instance_id` belong to the runtime. A reconnect returns a complete snapshot;
-  there is no event log or replay.
+  `instance_id` belong to the runtime. Startup and subscription establishment
+  return one atomic `DaemonSnapshot`; reconnect resets through a fresh complete
+  snapshot rather than replaying an event log. Runtime provider capabilities are
+  part of that snapshot, so Desktop does not duplicate source-specific rules.
 - `Service` handles one-shot work. `Session` merges quote subscriptions by symbol
   and uses the shortest allowed interval. All clients see the same QuoteBook and
   FeedHealth. A one-shot query may reuse data satisfying its freshness policy.
@@ -81,7 +83,7 @@ entry. Desktop updates keep the same helper version and registration path.
 | ---- | ----- | ----------- |
 | Watchlist, shared source, refresh cadence | daemon | `panban.sqlite3` with domain revisions |
 | Quote/chart caches | daemon | source/symbol/timeframe/adjustment-scoped tables |
-| Desktop window geometry and native visual settings | Desktop | `desktop.json`, atomic temporary-file replacement |
+| Desktop window geometry and native visual settings | `panban-state` | `desktop.json`, atomic temporary-file replacement |
 | IPC endpoint, daemon lock and stop marker | daemon/client | profile `run/` and lifecycle files |
 
 Shared writes use idempotent add/remove, revision-CAS reorder and field-level
@@ -90,6 +92,8 @@ settings updates. Desktop's six-second undo uses the idempotent
 daemon transaction; it is a Desktop interaction primitive, so the CLI exposes
 add/remove/move instead. Cache writes reject older data and narrower history.
 Requested and actual adjustment are separate; unsupported adjustment is an error.
+Chart responses carry source, fetch time, cache/stale state and an optional warning,
+so a provider failure served from cache is visible to CLI and Desktop.
 Mock data is explicit and never silently replaces a provider failure in normal CLI use.
 
 Migration reads `user_version` only after `BEGIN IMMEDIATE`. Dry-run instead uses
@@ -105,13 +109,13 @@ refused at handshake rather than allowed to write old data.
 | `core` never sees a transport | providers implement `MarketData` from outside |
 | `platform` never sees GPUI | it depends on `raw-window-handle`, not GPUI |
 | A view has no platform branches | no `#[cfg(target_os)]` in `crates/ui` |
-| The adopted window has one owner | `shell::MainWindow` holds native handle, GPUI handle and id |
+| Every adopted window has one owner | `shell::AdoptedWindow` holds native handle, GPUI handle and id |
 | The state cannot open a window | window-level actions are `UiRequest`s |
 | A user-driven close cannot kill the process | close is deferred out of the AppKit display cycle |
 | Touch Bar teardown remains safe | `patches/accesskit_macos` carries the upstream 0.27.2 fix |
-| A slow refresh cannot erase good quotes | `QuoteBook::apply` merges partial responses |
-| Stale async responses are dropped | generation counters plus daemon/source identity |
-| A failed persistent read is not empty data | the affected session becomes read-only and reports the error |
+| A slow or older refresh cannot erase good quotes | `QuoteBook::apply` merges partial responses and checks `updated_at` |
+| Stale async responses are dropped | instance/sequence/revision checks plus generation and source identity |
+| A failed persistent read is not empty data | Desktop refuses writes; daemon startup fails instead of substituting defaults |
 | Window checkpoints are durable | they advance only after the atomic Desktop write succeeds |
 
 ## UI capability ownership

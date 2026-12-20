@@ -69,7 +69,6 @@ impl MarketData for SinaClient {
     fn capabilities(&self) -> panban_core::ProviderCapabilities {
         panban_core::ProviderCapabilities {
             adjustments: &[Adjustment::None],
-            intraday_history: false,
         }
     }
 
