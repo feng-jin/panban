@@ -39,14 +39,14 @@ Use `--source eastmoney` or `--source sina` for a one-shot override. This does n
 ## Change shared state
 
 ```bash
-panban add 000001 --name 平安银行 --yes --json
-panban remove 000001 --yes --json
+panban add 000001 --name 平安银行 --json
+panban remove 000001 --json
 panban move 000001 0 --json
 panban settings set-source eastmoney --json
 panban settings set-refresh 5 --json
 ```
 
-Adding an existing symbol and removing an absent symbol are idempotent. `move` uses the current watchlist revision and can fail with `conflict`; reload with `panban list --json` before retrying.
+Adding an existing symbol and removing an absent symbol are idempotent. Write commands execute directly without interactive confirmation. `move` uses the current watchlist revision and can fail with `conflict`; reload with `panban list --json` before retrying.
 
 Do not assume a write failed when the daemon connection closes. An error code of `outcome_unknown` means the write may have committed. Query the latest watchlist or settings before any retry.
 

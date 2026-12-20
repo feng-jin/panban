@@ -15,12 +15,11 @@ _panban() {
 
     local context curcontext="$curcontext" state line
     _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
-'-h[Print help]' \
-'--help[Print help]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
 '-V[Print version]' \
 '--version[Print version]' \
 ":: :_panban_commands" \
@@ -34,108 +33,102 @@ _panban() {
         case $line[1] in
             (list)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (quote)
 _arguments "${_arguments_options[@]}" : \
-'--max-age-ms=[]:MAX_AGE_MS:_default' \
-'--interval-ms=[]:INTERVAL_MS:_default' \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--watch[]' \
-'--jsonl[]' \
-'--fresh[]' \
-'--json[]' \
+'--max-age-ms=[接受不超过指定时间的缓存，单位为毫秒]:MILLISECONDS:_default' \
+'--interval-ms=[持续订阅的期望刷新间隔，单位为毫秒；daemon 会合并多个客户端的请求]:MILLISECONDS:_default' \
+'--source=[本次请求使用指定数据源，不修改持久化设置]:SOURCE:(eastmoney sina)' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--watch[持续订阅行情，直到按 Ctrl+C 退出]' \
+'--jsonl[逐行输出完整 JSON 快照，运行错误也使用 JSON；供脚本和 Agent 使用]' \
+'--fresh[忽略缓存，强制请求最新行情]' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
-'*::symbols:_default' \
+'*::symbols -- 六位 A 股代码或带市场的代码，可输入多只:_default' \
 && ret=0
 ;;
 (search)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--source=[本次请求使用指定数据源，不修改持久化设置]:SOURCE:(eastmoney sina)' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':query:_default' \
+':query -- 股票名称或代码，例如：茅台、600519:_default' \
 && ret=0
 ;;
 (intraday)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--source=[本次请求使用指定数据源，不修改持久化设置]:SOURCE:(eastmoney sina)' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':symbol:_default' \
+':symbol -- 六位 A 股代码或带市场的代码:_default' \
 && ret=0
 ;;
 (kline)
 _arguments "${_arguments_options[@]}" : \
-'--days=[]:DAYS:_default' \
-'--adjustment=[]:ADJUSTMENT:(none forward backward)' \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--days=[返回最近 N 根日 K]:N:_default' \
+'--adjustment=[复权方式：none 不复权，forward 前复权，backward 后复权]:ADJUSTMENT:(none forward backward)' \
+'--source=[本次请求使用指定数据源，不修改持久化设置]:SOURCE:(eastmoney sina)' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':symbol:_default' \
+':symbol -- 六位 A 股代码或带市场的代码:_default' \
 && ret=0
 ;;
 (add)
 _arguments "${_arguments_options[@]}" : \
-'--name=[]:NAME:_default' \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--yes[]' \
-'--json[]' \
+'--name=[指定显示名称；省略时通过行情源查询]:NAME:_default' \
+'--source=[本次请求使用指定数据源，不修改持久化设置]:SOURCE:(eastmoney sina)' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':symbol:_default' \
+':symbol -- 要添加的六位 A 股代码或带市场的代码:_default' \
 && ret=0
 ;;
 (remove)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--yes[]' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':symbol:_default' \
+':symbol -- 要移除的六位 A 股代码或带市场的代码:_default' \
 && ret=0
 ;;
 (move)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':symbol:_default' \
-':to:_default' \
+':symbol -- 要移动的自选股代码:_default' \
+':to -- 目标位置，从 0 开始:_default' \
 && ret=0
 ;;
 (settings)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ":: :_panban__subcmd__settings_commands" \
@@ -150,33 +143,31 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (get)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (set-source)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':source:(eastmoney sina)' \
+':source -- 默认数据源：eastmoney 或 sina:(eastmoney sina)' \
 && ret=0
 ;;
 (set-refresh)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':seconds:_default' \
+':seconds -- 刷新周期，单位为秒，超出范围时收敛到 1–60:_default' \
 && ret=0
 ;;
 (help)
@@ -217,72 +208,65 @@ esac
 ;;
 (health)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (capabilities)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (version)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (migrate)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--dry-run[]' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--dry-run[在数据库副本上验证迁移，不修改当前数据库]' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (completions)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
-':shell:(bash elvish fish powershell zsh)' \
+':shell -- 目标 Shell:(bash elvish fish powershell zsh)' \
 && ret=0
 ;;
 (manpage)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (daemon)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 ":: :_panban__subcmd__daemon_commands" \
@@ -297,50 +281,45 @@ _arguments "${_arguments_options[@]}" : \
         case $line[1] in
             (run)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (start)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (stop)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (status)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
 ;;
 (restart)
 _arguments "${_arguments_options[@]}" : \
-'--profile=[]:PROFILE:_files' \
-'--timeout=[]:TIMEOUT:_default' \
-'--source=[]:SOURCE:(eastmoney sina)' \
-'--json[]' \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
 && ret=0
@@ -537,22 +516,22 @@ esac
 (( $+functions[_panban_commands] )) ||
 _panban_commands() {
     local commands; commands=(
-'list:' \
-'quote:' \
-'search:' \
-'intraday:' \
-'kline:' \
-'add:' \
-'remove:' \
-'move:' \
-'settings:' \
-'health:' \
-'capabilities:' \
-'version:' \
-'migrate:' \
-'completions:' \
-'manpage:' \
-'daemon:' \
+'list:列出自选股，保持当前显示顺序' \
+'quote:查询一只或多只股票的最新行情，也可持续订阅' \
+'search:按股票名称或代码搜索 A 股' \
+'intraday:获取一只股票的当日分时数据' \
+'kline:获取一只股票的日 K 数据，支持复权方式选择' \
+'add:添加自选股，重复添加不会产生重复项' \
+'remove:移除自选股，移除不存在的股票也会成功返回' \
+'move:调整自选股顺序，目标位置从 0 开始' \
+'settings:查看或修改 daemon 共享的数据源与刷新周期' \
+'health:查看行情连接、最近成功时间和连续失败次数' \
+'capabilities:列出 daemon 支持的操作，供脚本和 Agent 发现能力' \
+'version:显示应用、IPC 协议和 JSON 输出协议版本' \
+'migrate:检查或执行当前 profile 的数据库迁移' \
+'completions:生成 Shell 自动补全脚本并写入 stdout' \
+'manpage:生成 man page 并写入 stdout' \
+'daemon:管理本地 daemon 的启动、状态、停止和重启' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'panban commands' commands "$@"
@@ -575,11 +554,11 @@ _panban__subcmd__completions_commands() {
 (( $+functions[_panban__subcmd__daemon_commands] )) ||
 _panban__subcmd__daemon_commands() {
     local commands; commands=(
-'run:' \
-'start:' \
-'stop:' \
-'status:' \
-'restart:' \
+'run:在前台运行 daemon；通常由客户端自动启动，用于诊断' \
+'start:启动当前 CLI 对应的 daemon，并解除手动停止状态' \
+'stop:停止 daemon，并阻止客户端自动重新拉起' \
+'status:显示 daemon 版本、协议、数据库和订阅状态，不自动启动' \
+'restart:协调停止并重启 daemon，使用当前 CLI 对应的版本' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'panban daemon commands' commands "$@"
@@ -587,11 +566,11 @@ _panban__subcmd__daemon_commands() {
 (( $+functions[_panban__subcmd__daemon__subcmd__help_commands] )) ||
 _panban__subcmd__daemon__subcmd__help_commands() {
     local commands; commands=(
-'run:' \
-'start:' \
-'stop:' \
-'status:' \
-'restart:' \
+'run:在前台运行 daemon；通常由客户端自动启动，用于诊断' \
+'start:启动当前 CLI 对应的 daemon，并解除手动停止状态' \
+'stop:停止 daemon，并阻止客户端自动重新拉起' \
+'status:显示 daemon 版本、协议、数据库和订阅状态，不自动启动' \
+'restart:协调停止并重启 daemon，使用当前 CLI 对应的版本' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'panban daemon help commands' commands "$@"
@@ -659,22 +638,22 @@ _panban__subcmd__health_commands() {
 (( $+functions[_panban__subcmd__help_commands] )) ||
 _panban__subcmd__help_commands() {
     local commands; commands=(
-'list:' \
-'quote:' \
-'search:' \
-'intraday:' \
-'kline:' \
-'add:' \
-'remove:' \
-'move:' \
-'settings:' \
-'health:' \
-'capabilities:' \
-'version:' \
-'migrate:' \
-'completions:' \
-'manpage:' \
-'daemon:' \
+'list:列出自选股，保持当前显示顺序' \
+'quote:查询一只或多只股票的最新行情，也可持续订阅' \
+'search:按股票名称或代码搜索 A 股' \
+'intraday:获取一只股票的当日分时数据' \
+'kline:获取一只股票的日 K 数据，支持复权方式选择' \
+'add:添加自选股，重复添加不会产生重复项' \
+'remove:移除自选股，移除不存在的股票也会成功返回' \
+'move:调整自选股顺序，目标位置从 0 开始' \
+'settings:查看或修改 daemon 共享的数据源与刷新周期' \
+'health:查看行情连接、最近成功时间和连续失败次数' \
+'capabilities:列出 daemon 支持的操作，供脚本和 Agent 发现能力' \
+'version:显示应用、IPC 协议和 JSON 输出协议版本' \
+'migrate:检查或执行当前 profile 的数据库迁移' \
+'completions:生成 Shell 自动补全脚本并写入 stdout' \
+'manpage:生成 man page 并写入 stdout' \
+'daemon:管理本地 daemon 的启动、状态、停止和重启' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'panban help commands' commands "$@"
@@ -697,11 +676,11 @@ _panban__subcmd__help__subcmd__completions_commands() {
 (( $+functions[_panban__subcmd__help__subcmd__daemon_commands] )) ||
 _panban__subcmd__help__subcmd__daemon_commands() {
     local commands; commands=(
-'run:' \
-'start:' \
-'stop:' \
-'status:' \
-'restart:' \
+'run:在前台运行 daemon；通常由客户端自动启动，用于诊断' \
+'start:启动当前 CLI 对应的 daemon，并解除手动停止状态' \
+'stop:停止 daemon，并阻止客户端自动重新拉起' \
+'status:显示 daemon 版本、协议、数据库和订阅状态，不自动启动' \
+'restart:协调停止并重启 daemon，使用当前 CLI 对应的版本' \
     )
     _describe -t commands 'panban help daemon commands' commands "$@"
 }
@@ -788,9 +767,9 @@ _panban__subcmd__help__subcmd__search_commands() {
 (( $+functions[_panban__subcmd__help__subcmd__settings_commands] )) ||
 _panban__subcmd__help__subcmd__settings_commands() {
     local commands; commands=(
-'get:' \
-'set-source:' \
-'set-refresh:' \
+'get:显示当前共享数据源、刷新周期和设置 revision' \
+'set-source:设置并持久化默认行情数据源' \
+'set-refresh:设置并持久化行情刷新周期，有效范围为 1–60 秒' \
     )
     _describe -t commands 'panban help settings commands' commands "$@"
 }
@@ -862,9 +841,9 @@ _panban__subcmd__search_commands() {
 (( $+functions[_panban__subcmd__settings_commands] )) ||
 _panban__subcmd__settings_commands() {
     local commands; commands=(
-'get:' \
-'set-source:' \
-'set-refresh:' \
+'get:显示当前共享数据源、刷新周期和设置 revision' \
+'set-source:设置并持久化默认行情数据源' \
+'set-refresh:设置并持久化行情刷新周期，有效范围为 1–60 秒' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'panban settings commands' commands "$@"
@@ -877,9 +856,9 @@ _panban__subcmd__settings__subcmd__get_commands() {
 (( $+functions[_panban__subcmd__settings__subcmd__help_commands] )) ||
 _panban__subcmd__settings__subcmd__help_commands() {
     local commands; commands=(
-'get:' \
-'set-source:' \
-'set-refresh:' \
+'get:显示当前共享数据源、刷新周期和设置 revision' \
+'set-source:设置并持久化默认行情数据源' \
+'set-refresh:设置并持久化行情刷新周期，有效范围为 1–60 秒' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'panban settings help commands' commands "$@"

@@ -10,6 +10,11 @@ use panban_service::{Provider, ProviderFactory};
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    let json = cli.json
+        || matches!(
+            cli.command.as_ref(),
+            Some(Command::Quote { jsonl: true, .. })
+        );
     let client = match cli.client() {
         Ok(client) => client,
         Err(error) => return report(error, cli.json),
@@ -32,7 +37,6 @@ async fn main() -> ExitCode {
         println!();
         return ExitCode::SUCCESS;
     };
-    let json = cli.json;
     let result = match command {
         Command::Daemon {
             command: DaemonCommand::Run,
@@ -79,7 +83,7 @@ async fn main() -> ExitCode {
             Ok(())
         }
         Command::Manpage => panban_cli::write_manpage(&mut std::io::stdout().lock()),
-        command => panban_cli::execute(command, client, json, cli.source).await,
+        command => panban_cli::execute(command, client, json).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

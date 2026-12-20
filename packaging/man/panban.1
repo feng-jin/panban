@@ -2,73 +2,96 @@
 .el .ds Aq '
 .TH panban 1  "panban 0.6.0"
 .SH NAME
-panban \- PanBan A 股行情与命令行工具
+panban \- PanBan A 股自选、行情与本地自动化工具
 .SH SYNOPSIS
-\fBpanban\fR [\fB\-\-profile\fR] [\fB\-\-json\fR] [\fB\-\-timeout\fR] [\fB\-\-source\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
+\fBpanban\fR [\fB\-\-profile\fR] [\fB\-\-json\fR] [\fB\-\-timeout\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIsubcommands\fR]
 .SH DESCRIPTION
-PanBan A 股行情与命令行工具
+Desktop 用于持续看盘，CLI 用于快速查询、自选股管理和自动化。
+所有客户端通过本地 daemon 共享自选股、设置和行情；需要数据的命令会自动启动 daemon。
+默认输出便于阅读，\-\-json 和 \-\-jsonl 适合脚本与 Agent。
 .SH OPTIONS
 .TP
-\fB\-\-profile\fR \fI<PROFILE>\fR
-
+\fB\-\-profile\fR \fI<DIR>\fR
+使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC
 .TP
 \fB\-\-json\fR
-
+结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr
 .TP
-\fB\-\-timeout\fR \fI<TIMEOUT>\fR [default: 30]
-
-.TP
-\fB\-\-source\fR \fI<SOURCE>\fR
-
-.br
-\fIPossible values:\fR
-.RS 14
-.IP \(bu 2
-eastmoney
-.IP \(bu 2
-sina
-.RE
+\fB\-\-timeout\fR \fI<SECONDS>\fR [default: 30]
+daemon 请求超时时间，单位为秒
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 \fB\-V\fR, \fB\-\-version\fR
 Print version
 .SH SUBCOMMANDS
 .TP
 panban\-list(1)
+列出自选股，保持当前显示顺序
 .TP
 panban\-quote(1)
+查询一只或多只股票的最新行情，也可持续订阅
 .TP
 panban\-search(1)
+按股票名称或代码搜索 A 股
 .TP
 panban\-intraday(1)
+获取一只股票的当日分时数据
 .TP
 panban\-kline(1)
+获取一只股票的日 K 数据，支持复权方式选择
 .TP
 panban\-add(1)
+添加自选股，重复添加不会产生重复项
 .TP
 panban\-remove(1)
+移除自选股，移除不存在的股票也会成功返回
 .TP
 panban\-move(1)
+调整自选股顺序，目标位置从 0 开始
 .TP
 panban\-settings(1)
+查看或修改 daemon 共享的数据源与刷新周期
 .TP
 panban\-health(1)
+查看行情连接、最近成功时间和连续失败次数
 .TP
 panban\-capabilities(1)
+列出 daemon 支持的操作，供脚本和 Agent 发现能力
 .TP
 panban\-version(1)
+显示应用、IPC 协议和 JSON 输出协议版本
 .TP
 panban\-migrate(1)
+检查或执行当前 profile 的数据库迁移
 .TP
 panban\-completions(1)
+生成 Shell 自动补全脚本并写入 stdout
 .TP
 panban\-manpage(1)
+生成 man page 并写入 stdout
 .TP
 panban\-daemon(1)
+管理本地 daemon 的启动、状态、停止和重启
 .TP
 panban\-help(1)
 Print this message or the help of the given subcommand(s)
+.SH EXTRA
+常用示例：
+  panban list
+  panban quote 600519 300750
+  panban search 茅台
+  panban add 600519
+  panban kline 600519 \-\-days 240
+  panban quote 600519 \-\-watch \-\-jsonl
+  panban daemon status
+
+脚本与 Agent：
+  panban capabilities \-\-json
+  panban version \-\-json
+
+正常数据写入 stdout，运行错误写入 stderr。退出码 0 表示成功，1 表示运行失败，
+2 表示命令行参数错误。使用 `panban <命令> \-\-help` 查看命令说明和示例。
 .SH VERSION
 v0.6.0

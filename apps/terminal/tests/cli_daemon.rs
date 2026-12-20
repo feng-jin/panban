@@ -76,7 +76,7 @@ fn cli_auto_starts_and_stops_the_real_daemon() {
     assert_eq!(listed["output_version"], 1);
     assert!(listed["data"]["items"].as_array().unwrap().len() >= 4);
 
-    let added = json(&profile.run(&["add", "000001", "--name", "平安银行", "--yes", "--json"]));
+    let added = json(&profile.run(&["add", "000001", "--name", "平安银行", "--json"]));
     assert!(added["data"]["items"].as_array().unwrap().len() >= 5);
 
     let quotes = json(&profile.run(&["quote", "600519", "300750", "--json"]));
@@ -114,4 +114,17 @@ fn profile_env_is_used_without_initializing_the_daemon() {
     assert_eq!(migration["data"]["from"], 0);
     assert_eq!(migration["data"]["to"], 3);
     assert!(!profile.path().join("panban.sqlite3").exists());
+}
+
+#[test]
+fn jsonl_errors_remain_structured() {
+    let profile = DaemonProfile::new();
+    std::fs::write(profile.path().join("daemon.stopped"), b"stopped\n").unwrap();
+
+    let output = profile.run(&["quote", "600519", "--watch", "--jsonl"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["output_version"], 1);
+    assert_eq!(error["error"]["code"], "unavailable");
 }

@@ -209,7 +209,7 @@ _panban() {
 
     case "${cmd}" in
         panban)
-            opts="-h -V --profile --json --timeout --source --help --version list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help"
+            opts="-h -V --profile --json --timeout --help --version list quote search intraday kline add remove move settings health capabilities version migrate completions manpage daemon help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -223,10 +223,6 @@ _panban() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
-                    return 0
-                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -235,7 +231,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__add)
-            opts="-h --name --yes --profile --json --timeout --source --help"
+            opts="-h --name --source --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -245,16 +241,16 @@ _panban() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source)
+                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
+                    return 0
+                    ;;
                 --profile)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -265,7 +261,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__capabilities)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -277,10 +273,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -291,7 +283,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__completions)
-            opts="-h --profile --json --timeout --source --help bash elvish fish powershell zsh"
+            opts="-h --profile --json --timeout --help bash elvish fish powershell zsh"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -303,10 +295,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -317,7 +305,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__daemon)
-            opts="-h --profile --json --timeout --source --help run start stop status restart help"
+            opts="-h --profile --json --timeout --help run start stop status restart help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -329,10 +317,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -441,7 +425,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__daemon__subcmd__restart)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -453,10 +437,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -467,7 +447,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__daemon__subcmd__run)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -479,10 +459,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -493,7 +469,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__daemon__subcmd__start)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -505,10 +481,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -519,7 +491,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__daemon__subcmd__status)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -531,10 +503,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -545,7 +513,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__daemon__subcmd__stop)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -559,10 +527,6 @@ _panban() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
-                    return 0
-                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -571,7 +535,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__health)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -583,10 +547,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -961,22 +921,22 @@ _panban() {
             return 0
             ;;
         panban__subcmd__intraday)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --source --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source)
+                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
+                    return 0
+                    ;;
                 --profile)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -987,7 +947,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__kline)
-            opts="-h --days --adjustment --profile --json --timeout --source --help"
+            opts="-h --days --adjustment --source --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1001,16 +961,16 @@ _panban() {
                     COMPREPLY=($(compgen -W "none forward backward" -- "${cur}"))
                     return 0
                     ;;
+                --source)
+                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
+                    return 0
+                    ;;
                 --profile)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1021,7 +981,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__list)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1033,10 +993,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1047,7 +1003,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__manpage)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1059,10 +1015,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1073,7 +1025,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__migrate)
-            opts="-h --dry-run --profile --json --timeout --source --help"
+            opts="-h --dry-run --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1085,10 +1037,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1099,7 +1047,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__move)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1113,10 +1061,6 @@ _panban() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
-                    return 0
-                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1125,7 +1069,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__quote)
-            opts="-h --watch --jsonl --fresh --max-age-ms --interval-ms --profile --json --timeout --source --help"
+            opts="-h --watch --jsonl --fresh --max-age-ms --interval-ms --source --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1139,16 +1083,16 @@ _panban() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --source)
+                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
+                    return 0
+                    ;;
                 --profile)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1159,7 +1103,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__remove)
-            opts="-h --yes --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1171,10 +1115,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1185,22 +1125,22 @@ _panban() {
             return 0
             ;;
         panban__subcmd__search)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --source --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
             case "${prev}" in
+                --source)
+                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
+                    return 0
+                    ;;
                 --profile)
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1211,7 +1151,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__settings)
-            opts="-h --profile --json --timeout --source --help get set-source set-refresh help"
+            opts="-h --profile --json --timeout --help get set-source set-refresh help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1225,10 +1165,6 @@ _panban() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
-                    return 0
-                    ;;
                 *)
                     COMPREPLY=()
                     ;;
@@ -1237,7 +1173,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__settings__subcmd__get)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1249,10 +1185,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1333,7 +1265,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__settings__subcmd__set__subcmd__refresh)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1345,10 +1277,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)
@@ -1381,7 +1309,7 @@ _panban() {
             return 0
             ;;
         panban__subcmd__version)
-            opts="-h --profile --json --timeout --source --help"
+            opts="-h --profile --json --timeout --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1393,10 +1321,6 @@ _panban() {
                     ;;
                 --timeout)
                     COMPREPLY=($(compgen -f "${cur}"))
-                    return 0
-                    ;;
-                --source)
-                    COMPREPLY=($(compgen -W "eastmoney sina" -- "${cur}"))
                     return 0
                     ;;
                 *)

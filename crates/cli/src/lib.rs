@@ -11,17 +11,55 @@ use panban_protocol::{
 };
 use panban_watchlist::{Symbol, WatchItem, Watchlist};
 
+const SOURCE_HELP: &str = "本次请求使用指定数据源，不修改持久化设置";
+const ROOT_EXAMPLES: &str = "常用示例：
+  panban list
+  panban quote 600519 300750
+  panban search 茅台
+  panban add 600519
+  panban kline 600519 --days 240
+  panban quote 600519 --watch --jsonl
+  panban daemon status
+
+脚本与 Agent：
+  panban capabilities --json
+  panban version --json
+
+正常数据写入 stdout，运行错误写入 stderr。退出码 0 表示成功，1 表示运行失败，
+2 表示命令行参数错误。使用 `panban <命令> --help` 查看命令说明和示例。";
+
 #[derive(Debug, Parser)]
-#[command(name = "panban", version, about = "PanBan A 股行情与命令行工具")]
+#[command(
+    name = "panban",
+    version,
+    about = "PanBan A 股自选、行情与本地自动化工具",
+    long_about = "Desktop 用于持续看盘，CLI 用于快速查询、自选股管理和自动化。\n\
+所有客户端通过本地 daemon 共享自选股、设置和行情；需要数据的命令会自动启动 daemon。\n\
+默认输出便于阅读，--json 和 --jsonl 适合脚本与 Agent。",
+    after_help = ROOT_EXAMPLES
+)]
 pub struct Cli {
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        value_name = "DIR",
+        help = "使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC"
+    )]
     pub profile: Option<PathBuf>,
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = "结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr"
+    )]
     pub json: bool,
-    #[arg(long, global = true, default_value = "30")]
+    #[arg(
+        long,
+        global = true,
+        default_value = "30",
+        value_name = "SECONDS",
+        help = "daemon 请求超时时间，单位为秒"
+    )]
     pub timeout: u64,
-    #[arg(long, global = true)]
-    pub source: Option<SourceArg>,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -72,64 +110,154 @@ impl From<AdjustmentArg> for Adjustment {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(about = "列出自选股，保持当前显示顺序")]
     List,
+    #[command(
+        about = "查询一只或多只股票的最新行情，也可持续订阅",
+        after_help = "示例：
+  panban quote 600519 300750
+  panban quote 600519 --fresh --json
+  panban quote 600519 --max-age-ms 3000 --json
+  panban quote 600519 --source eastmoney --json
+  panban quote 600519 --watch --jsonl
+
+--watch 持续运行，Ctrl+C 只退出当前订阅。休市时可能没有新的快照。
+daemon 重启或重连后会发送新的完整快照，调用方应替换本地状态。"
+    )]
     Quote {
+        #[arg(
+            value_name = "SYMBOL",
+            help = "六位 A 股代码或带市场的代码，可输入多只"
+        )]
         symbols: Vec<String>,
-        #[arg(long)]
+        #[arg(long, help = "持续订阅行情，直到按 Ctrl+C 退出")]
         watch: bool,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "逐行输出完整 JSON 快照，运行错误也使用 JSON；供脚本和 Agent 使用"
+        )]
         jsonl: bool,
-        #[arg(long)]
+        #[arg(long, help = "忽略缓存，强制请求最新行情")]
         fresh: bool,
-        #[arg(long)]
+        #[arg(
+            long,
+            value_name = "MILLISECONDS",
+            help = "接受不超过指定时间的缓存，单位为毫秒"
+        )]
         max_age_ms: Option<i64>,
-        #[arg(long, default_value = "3000")]
+        #[arg(
+            long,
+            default_value = "3000",
+            value_name = "MILLISECONDS",
+            help = "持续订阅的期望刷新间隔，单位为毫秒；daemon 会合并多个客户端的请求"
+        )]
         interval_ms: u64,
+        #[arg(long, help = SOURCE_HELP)]
+        source: Option<SourceArg>,
     },
+    #[command(
+        about = "按股票名称或代码搜索 A 股",
+        after_help = "示例：\n  panban search 茅台\n  panban search 600519 --json"
+    )]
     Search {
+        #[arg(value_name = "TEXT", help = "股票名称或代码，例如：茅台、600519")]
         query: String,
+        #[arg(long, help = SOURCE_HELP)]
+        source: Option<SourceArg>,
     },
+    #[command(
+        about = "获取一只股票的当日分时数据",
+        after_help = "示例：\n  panban intraday 600519\n  panban intraday 600519 --json\n\n默认显示最后一个数据点；--json 返回完整分时数据。"
+    )]
     Intraday {
+        #[arg(value_name = "SYMBOL", help = "六位 A 股代码或带市场的代码")]
         symbol: String,
+        #[arg(long, help = SOURCE_HELP)]
+        source: Option<SourceArg>,
     },
+    #[command(
+        about = "获取一只股票的日 K 数据，支持复权方式选择",
+        after_help = "示例：\n  panban kline 600519\n  panban kline 600519 --days 240 --adjustment forward --json\n\n新浪仅支持不复权数据；不支持的复权方式会返回错误，不会静默替换。"
+    )]
     Kline {
+        #[arg(value_name = "SYMBOL", help = "六位 A 股代码或带市场的代码")]
         symbol: String,
-        #[arg(long, default_value = "240")]
+        #[arg(
+            long,
+            default_value = "240",
+            value_name = "N",
+            help = "返回最近 N 根日 K"
+        )]
         days: usize,
-        #[arg(long, default_value = "forward")]
+        #[arg(
+            long,
+            default_value = "forward",
+            help = "复权方式：none 不复权，forward 前复权，backward 后复权"
+        )]
         adjustment: AdjustmentArg,
+        #[arg(long, help = SOURCE_HELP)]
+        source: Option<SourceArg>,
     },
+    #[command(
+        about = "添加自选股，重复添加不会产生重复项",
+        after_help = "示例：\n  panban add 600519\n  panban add 000001 --name 平安银行 --json\n\n命令直接执行，不等待交互确认。"
+    )]
     Add {
+        #[arg(value_name = "SYMBOL", help = "要添加的六位 A 股代码或带市场的代码")]
         symbol: String,
-        #[arg(long)]
+        #[arg(long, value_name = "NAME", help = "指定显示名称；省略时通过行情源查询")]
         name: Option<String>,
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, help = SOURCE_HELP)]
+        source: Option<SourceArg>,
     },
+    #[command(
+        about = "移除自选股，移除不存在的股票也会成功返回",
+        after_help = "示例：\n  panban remove 600519\n  panban remove 600519 --json\n\n命令直接执行，不等待交互确认。"
+    )]
     Remove {
+        #[arg(value_name = "SYMBOL", help = "要移除的六位 A 股代码或带市场的代码")]
         symbol: String,
-        #[arg(long)]
-        yes: bool,
     },
+    #[command(
+        about = "调整自选股顺序，目标位置从 0 开始",
+        after_help = "示例：\n  panban move 600519 0\n\n0 表示移到最前。并发修改时使用 revision 防止覆盖其他客户端。"
+    )]
     Move {
+        #[arg(value_name = "SYMBOL", help = "要移动的自选股代码")]
         symbol: String,
+        #[arg(value_name = "INDEX", help = "目标位置，从 0 开始")]
         to: usize,
     },
+    #[command(about = "查看或修改 daemon 共享的数据源与刷新周期")]
     Settings {
         #[command(subcommand)]
         command: SettingsCommand,
     },
+    #[command(about = "查看行情连接、最近成功时间和连续失败次数")]
     Health,
+    #[command(about = "列出 daemon 支持的操作，供脚本和 Agent 发现能力")]
     Capabilities,
+    #[command(about = "显示应用、IPC 协议和 JSON 输出协议版本")]
     Version,
+    #[command(
+        about = "检查或执行当前 profile 的数据库迁移",
+        after_help = "示例：\n  panban migrate --dry-run --json\n\n--dry-run 在数据库副本上验证，不修改当前数据库。正式迁移前请停止对应 daemon。"
+    )]
     Migrate {
-        #[arg(long)]
+        #[arg(long, help = "在数据库副本上验证迁移，不修改当前数据库")]
         dry_run: bool,
     },
+    #[command(about = "生成 Shell 自动补全脚本并写入 stdout")]
     Completions {
+        #[arg(value_name = "SHELL", help = "目标 Shell")]
         shell: clap_complete::Shell,
     },
+    #[command(about = "生成 man page 并写入 stdout")]
     Manpage,
+    #[command(
+        about = "管理本地 daemon 的启动、状态、停止和重启",
+        after_help = "需要数据的普通命令会自动启动 daemon。status 和 stop 不会自动启动已停止的 daemon。"
+    )]
     Daemon {
         #[command(subcommand)]
         command: DaemonCommand,
@@ -138,26 +266,38 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum SettingsCommand {
+    #[command(about = "显示当前共享数据源、刷新周期和设置 revision")]
     Get,
-    SetSource { source: SourceArg },
-    SetRefresh { seconds: u64 },
+    #[command(about = "设置并持久化默认行情数据源")]
+    SetSource {
+        #[arg(value_name = "SOURCE", help = "默认数据源：eastmoney 或 sina")]
+        source: SourceArg,
+    },
+    #[command(about = "设置并持久化行情刷新周期，有效范围为 1–60 秒")]
+    SetRefresh {
+        #[arg(
+            value_name = "SECONDS",
+            help = "刷新周期，单位为秒，超出范围时收敛到 1–60"
+        )]
+        seconds: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub enum DaemonCommand {
+    #[command(about = "在前台运行 daemon；通常由客户端自动启动，用于诊断")]
     Run,
+    #[command(about = "启动当前 CLI 对应的 daemon，并解除手动停止状态")]
     Start,
+    #[command(about = "停止 daemon，并阻止客户端自动重新拉起")]
     Stop,
+    #[command(about = "显示 daemon 版本、协议、数据库和订阅状态，不自动启动")]
     Status,
+    #[command(about = "协调停止并重启 daemon，使用当前 CLI 对应的版本")]
     Restart,
 }
 
-pub async fn execute(
-    command: Command,
-    client: Client,
-    json: bool,
-    source: Option<SourceArg>,
-) -> Result<(), ClientError> {
+pub async fn execute(command: Command, client: Client, json: bool) -> Result<(), ClientError> {
     match command {
         Command::List => {
             let snapshot = client.watchlist().await?;
@@ -179,6 +319,7 @@ pub async fn execute(
             fresh,
             max_age_ms,
             interval_ms,
+            source,
         } => {
             let symbols = parse_symbols(symbols)?;
             if watch {
@@ -201,7 +342,7 @@ pub async fn execute(
                 print_quotes(&batch, json || jsonl)?;
             }
         }
-        Command::Search { query } => {
+        Command::Search { query, source } => {
             let hits = client.search(query, source.map(Into::into)).await?;
             if json {
                 print_json(&hits)?;
@@ -211,7 +352,7 @@ pub async fn execute(
                 }
             }
         }
-        Command::Intraday { symbol } => {
+        Command::Intraday { symbol, source } => {
             let data = client
                 .intraday(parse_symbol(&symbol)?, source.map(Into::into))
                 .await?;
@@ -227,6 +368,7 @@ pub async fn execute(
             symbol,
             days,
             adjustment,
+            source,
         } => {
             let data = client
                 .kline(
@@ -247,7 +389,11 @@ pub async fn execute(
                 );
             }
         }
-        Command::Add { symbol, name, .. } => {
+        Command::Add {
+            symbol,
+            name,
+            source,
+        } => {
             let symbol = parse_symbol(&symbol)?;
             let name = match name {
                 Some(name) => name,
@@ -529,6 +675,61 @@ fn json_error(error: serde_json::Error) -> ClientError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_documented(command: &clap::Command) {
+        if command.get_name() != "help" {
+            assert!(
+                command.get_about().is_some(),
+                "missing command help: {}",
+                command.get_name()
+            );
+        }
+        for argument in command.get_arguments() {
+            assert!(
+                argument.get_help().is_some(),
+                "missing argument help: {} {}",
+                command.get_name(),
+                argument.get_id()
+            );
+        }
+        for subcommand in command.get_subcommands() {
+            if subcommand.get_name() != "help" {
+                assert_documented(subcommand);
+            }
+        }
+    }
+
+    #[test]
+    fn every_command_and_argument_is_documented() {
+        assert_documented(&Cli::command());
+
+        let mut command = Cli::command();
+        let help = command.render_long_help().to_string();
+        assert!(help.contains("panban quote 600519 300750"));
+        assert!(help.contains("脚本与 Agent"));
+    }
+
+    #[test]
+    fn source_is_scoped_to_market_operations() {
+        let cli = Cli::parse_from(["panban", "quote", "600519", "--source", "eastmoney"]);
+        assert!(matches!(
+            cli.command,
+            Some(Command::Quote {
+                source: Some(SourceArg::Eastmoney),
+                ..
+            })
+        ));
+
+        let mut command = Cli::command();
+        let daemon = command.find_subcommand_mut("daemon").unwrap();
+        let restart = daemon.find_subcommand_mut("restart").unwrap();
+        assert!(
+            restart
+                .get_arguments()
+                .all(|argument| argument.get_id() != "source")
+        );
+        assert!(Cli::try_parse_from(["panban", "add", "000001", "--yes"]).is_err());
+    }
 
     #[test]
     fn version_does_not_need_a_profile() {
