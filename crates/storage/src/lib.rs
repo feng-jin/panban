@@ -64,6 +64,29 @@ pub struct Store {
     conn: Connection,
 }
 
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
+fn retry_busy<T>(mut operation: impl FnMut() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match operation() {
+            Err(error) if is_busy(&error) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref();
@@ -103,7 +126,7 @@ impl Store {
         // Two instances (or a backup tool) can hold the write lock for a moment.
         // Set the timeout before WAL setup, which also takes the write lock.
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL"))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self { conn };
         store.migrate()?;
@@ -113,9 +136,19 @@ impl Store {
     /// Applies every migration while holding SQLite's write lock. Reading the
     /// version before that lock would let two first-run processes migrate twice.
     pub fn migrate(&mut self) -> Result<(), StorageError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let tx = loop {
+            match self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            {
+                Ok(tx) => break tx,
+                Err(error) if is_busy(&error) && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > CURRENT_SCHEMA_VERSION {
             return Err(StorageError::UnsupportedVersion(version));
