@@ -37,8 +37,10 @@ panban-sina      --+--> panban-http   one throttled, retrying client
 ```
 
 `crates/<x>` is `panban-<x>`; the arch guard fails when it is not. It also checks
-the direct layer edges and verifies that the terminal has no transitive GPUI
-dependency.
+the direct layer edges against a fixed denylist of crates and verifies that the
+terminal has no transitive GPUI dependency. The denylist is not an allowlist: a
+new direct dependency nobody named passes the guard, so review still owns the
+full edge.
 
 ## Daemon ownership and lifecycle
 
@@ -54,7 +56,12 @@ dependency.
   profile runtime directory and endpoint are restricted to the current user.
 - Requests carry `protocol_version`, `request_id` and typed operations. Writes
   use idempotent business keys; `base_revision` protects reorder based on an old
-  snapshot. An unknown write outcome is resolved by reading a fresh snapshot.
+  snapshot. A write whose response is lost after the request was sent (a
+  timeout or a dropped connection) is reported as `OutcomeUnknown`: the client
+  does not know whether it landed, and the caller must re-read the state before
+  retrying. Before the request is written, a connection failure keeps its own
+  code (`Unavailable`, or `Timeout` while waiting for readiness) and a write
+  cannot have committed; an explicit daemon error also stays that error.
 - Business revisions persist. Event `sequence`, `subscription_id` and daemon
   `instance_id` belong to the runtime. Startup and subscription establishment
   return one atomic `DaemonSnapshot`; reconnect resets through a fresh complete
@@ -91,9 +98,16 @@ settings updates. Desktop's six-second undo uses the idempotent
 `watchlist.restore` operation to restore the item at its original position in one
 daemon transaction; it is a Desktop interaction primitive, so the CLI exposes
 add/remove/move instead. Cache writes reject older data and narrower history.
-Requested and actual adjustment are separate; unsupported adjustment is an error.
+The service rejects an adjustment the provider does not support. Desktop has no
+adjustment choice: its detail state falls back to the first adjustment the
+source capabilities offer before requesting K-line data, and the view labels the
+returned series with the adjustment actually used.
 Chart responses carry source, fetch time, cache/stale state and an optional warning,
 so a provider failure served from cache is visible to CLI and Desktop.
+Chart background refreshes are session-gated and single-flight per series; a
+selection does not fetch while no detail window exists. Each response is tied
+to its generation, source and request token, so an older reply cannot land over
+newer data.
 Mock data is explicit and never silently replaces a provider failure in normal CLI use.
 
 Migration reads `user_version` only after `BEGIN IMMEDIATE`. Dry-run instead uses
@@ -105,7 +119,7 @@ refused at handshake rather than allowed to write old data.
 
 | Invariant | Enforced by |
 | --------- | ----------- |
-| A view cannot reach SQLite, HTTP or the updater | `panban-ui` has no such dependency |
+| Views have no direct SQLite, HTTP or updater dependency | `panban-ui` direct deps; the guard checks only its denylist (`state` links the updater) |
 | `core` never sees a transport | providers implement `MarketData` from outside |
 | `platform` never sees GPUI | it depends on `raw-window-handle`, not GPUI |
 | A view has no platform branches | no `#[cfg(target_os)]` in `crates/ui` |
@@ -114,9 +128,16 @@ refused at handshake rather than allowed to write old data.
 | A user-driven close cannot kill the process | close is deferred out of the AppKit display cycle |
 | Touch Bar teardown remains safe | `patches/accesskit_macos` carries the upstream 0.27.2 fix |
 | A slow or older refresh cannot erase good quotes | `QuoteBook::apply` merges partial responses and checks `updated_at` |
-| Stale async responses are dropped | instance/sequence/revision checks plus generation and source identity |
+| Stale async responses are dropped | instance/sequence/revision checks plus generation, source and per-request chart tokens |
 | A failed persistent read is not empty data | Desktop refuses writes; daemon startup fails instead of substituting defaults |
 | Window checkpoints are durable | they advance only after the atomic Desktop write succeeds |
+
+The `Enforced by` column names the mechanism that usually catches a regression,
+not a proof. `scripts/arch-guard.sh` is a denylist of named crates and a few
+greps: its window-attribute check greps only for `WindowController`, while
+`crates/ui/src/window_shell.rs::adopt` calls `NativeWindow::make_frameless`
+directly before handing the window to `state`. A different native call or a new
+direct dependency can pass the guard, so review still owns the table.
 
 ## UI capability ownership
 

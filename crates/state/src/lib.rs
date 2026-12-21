@@ -57,6 +57,9 @@ pub enum UiRequest {
     RecreateMainWindow,
     /// The tray asked for the settings panel.
     OpenSettings,
+    /// The tray's Check for updates item: show the About page, where update
+    /// progress is rendered.
+    OpenSettingsAbout,
     /// Something asked for the add-a-stock palette; only a view can open it.
     OpenSearch,
 }
@@ -153,6 +156,8 @@ pub struct SearchState {
     pub query: String,
     pub hits: Vec<SearchHit>,
     pub loading: bool,
+    /// Failure of the search request itself, shown in the palette. Watchlist
+    /// write failures live in `PanBanApp::watchlist_error` instead.
     pub error: Option<String>,
     /// Drops out-of-order responses.
     pub generation: u64,
@@ -172,6 +177,10 @@ pub struct PanBanApp {
     pub detail_opacity: f32,
     pub update: UpdateStatus,
     pub search: SearchState,
+    /// Last failed watchlist write (add, remove, reorder, undo), shown by the
+    /// floating window itself. Search failures stay in `search.error`: the
+    /// palette may be closed when a write fails.
+    pub watchlist_error: Option<String>,
     last_removed: Option<watchlist::RemovedWatchItem>,
     undo_generation: u64,
     pub detail: DetailState,
@@ -318,6 +327,7 @@ impl PanBanApp {
             update: UpdateStatus::Idle,
             detail_opacity: 1.0,
             search: SearchState::default(),
+            watchlist_error: None,
             last_removed: None,
             undo_generation: 0,
             detail: DetailState::default(),
@@ -473,7 +483,12 @@ impl PanBanApp {
                 let locked = !self.settings.locked;
                 self.set_locked(locked, cx);
             }
-            PlatformEvent::CheckForUpdates => self.check_updates(cx),
+            PlatformEvent::CheckForUpdates => {
+                self.show_main_window(cx);
+                self.shell.request(UiRequest::OpenSettingsAbout);
+                self.check_updates(cx);
+                cx.notify();
+            }
             PlatformEvent::OpenSearch => self.open_search_from_command(cx),
             PlatformEvent::OpenSettings => {
                 self.show_main_window(cx);

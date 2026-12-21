@@ -17,10 +17,62 @@ use tracing::{debug, trace};
 /// Most public quote endpoints accept a batch of this size comfortably.
 const BATCH_SIZE: usize = 40;
 
-const QUOTE_FIELDS: &str = "f43,f44,f45,f46,f47,f48,f57,f58,f60,f168,f169,f170";
+const QUOTE_FIELDS: &str = "f43,f44,f45,f46,f47,f48,f57,f58,f60,f86,f124,f168,f169,f170";
 
 /// Requested batch fields; keep the parse below in sync.
-const BATCH_FIELDS: &str = "f2,f3,f4,f5,f6,f8,f12,f13,f14,f15,f16,f17,f18";
+const BATCH_FIELDS: &str = "f2,f3,f4,f5,f6,f8,f12,f13,f14,f15,f16,f17,f18,f86,f124";
+
+/// Eastmoney does not document a timestamp here, so it is read only when the
+/// response happens to carry one (`f86` on `stock/get`, `f124` on batch rows).
+/// A missing or unexpected value falls back to local receipt time, which is
+/// the pre-existing behavior; a present market timestamp makes `stale` and
+/// the monotonic quote merge meaningful for this provider too.
+fn observation_time(object: &Value) -> Option<i64> {
+    ["f86", "f124"]
+        .into_iter()
+        .find_map(|key| object.get(key).and_then(parse_observation_value))
+}
+
+fn parse_observation_value(value: &Value) -> Option<i64> {
+    use chrono::NaiveDateTime;
+    use panban_core::clock;
+
+    let raw = match value {
+        Value::Number(number) => number.as_i64()?.to_string(),
+        Value::String(text) => text.trim().to_owned(),
+        _ => return None,
+    };
+    if raw.is_empty() || raw == "-" {
+        return None;
+    }
+    if raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return match raw.len() {
+            // Compact market wall-clock stamps: YYYYMMDDHHMM[SS].
+            12 => NaiveDateTime::parse_from_str(&raw, "%Y%m%d%H%M")
+                .ok()
+                .map(clock::market_ms),
+            14 => NaiveDateTime::parse_from_str(&raw, "%Y%m%d%H%M%S")
+                .ok()
+                .map(clock::market_ms),
+            // Unix seconds / milliseconds, as used by the batch endpoint.
+            10 => raw
+                .parse::<i64>()
+                .ok()
+                .filter(|seconds| *seconds >= 1_000_000_000)
+                .map(|seconds| seconds * 1000),
+            13 => raw.parse::<i64>().ok(),
+            _ => None,
+        };
+    }
+    for format in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
+        if let Ok(time) = NaiveDateTime::parse_from_str(&raw, format) {
+            return Some(clock::market_ms(time));
+        }
+    }
+    chrono::DateTime::parse_from_rfc3339(&raw)
+        .ok()
+        .map(|time| time.timestamp_millis())
+}
 
 pub async fn quote(client: &EastmoneyClient, symbol: &Symbol) -> Result<Quote, EastmoneyError> {
     fetch_single(client, symbol).await
@@ -170,7 +222,7 @@ pub fn parse_quote(body: &Value, symbol: &Symbol) -> Result<Quote, EastmoneyErro
         volume,
         amount,
         turnover: number(data, "f168"),
-        updated_at: panban_core::clock::now_ms(),
+        updated_at: observation_time(data).unwrap_or_else(panban_core::clock::now_ms),
     })
 }
 
@@ -196,6 +248,7 @@ pub fn parse_batch(body: &Value, requested: &[Symbol]) -> Result<Vec<Quote>, Eas
     }
 
     let mut quotes = Vec::with_capacity(requested.len());
+    let received_at = panban_core::clock::now_ms();
     for symbol in requested {
         let Some(row) = rows
             .iter()
@@ -233,7 +286,7 @@ pub fn parse_batch(body: &Value, requested: &[Symbol]) -> Result<Vec<Quote>, Eas
             volume,
             amount,
             turnover: number(row, "f8"),
-            updated_at: panban_core::clock::now_ms(),
+            updated_at: observation_time(row).unwrap_or(received_at),
         });
     }
     Ok(quotes)
@@ -264,6 +317,24 @@ mod tests {
         assert!((quote.volume - 39828.0).abs() < 1e-9);
         assert_eq!(quote.turnover, Some(0.32));
         assert!(quote.has_price());
+    }
+
+    #[test]
+    fn a_provider_timestamp_is_used_when_the_response_carries_one() {
+        let mut body: Value = serde_json::from_str(SINGLE).unwrap();
+        body["data"]["f86"] = serde_json::json!("202612021501");
+        let quote = parse_quote(&body, &Symbol::new("600519", Market::Shanghai)).unwrap();
+        let expected = chrono::NaiveDateTime::parse_from_str("2026-12-02 15:01", "%Y-%m-%d %H:%M")
+            .map(panban_core::clock::market_ms)
+            .unwrap();
+        assert_eq!(quote.updated_at, expected);
+
+        let mut batch: Value = serde_json::json!({"rc":0,"data":{"diff":[
+            {"f2":1481.78,"f5":1000,"f6":1481780,"f12":"600519","f14":"贵州茅台","f15":1495.0,"f16":1460.0,"f17":1470.0,"f18":1481.06}
+        ]}});
+        batch["data"]["diff"][0]["f124"] = serde_json::json!(expected / 1000);
+        let quotes = parse_batch(&batch, &[Symbol::new("600519", Market::Shanghai)]).unwrap();
+        assert_eq!(quotes[0].updated_at, expected);
     }
 
     #[test]

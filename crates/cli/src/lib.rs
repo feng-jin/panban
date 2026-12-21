@@ -122,7 +122,8 @@ pub enum Command {
   panban quote 600519 --watch --jsonl
 
 --watch 持续运行，Ctrl+C 只退出当前订阅。休市时可能没有新的快照。
-daemon 重启或重连后会发送新的完整快照，调用方应替换本地状态。"
+daemon 重启或重连后会发送新的完整快照，调用方应替换本地状态。
+--watch 不能与 --fresh、--max-age-ms、--source 同用。"
     )]
     Quote {
         #[arg(
@@ -137,10 +138,11 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
             help = "逐行输出完整 JSON 快照，运行错误也使用 JSON；供脚本和 Agent 使用"
         )]
         jsonl: bool,
-        #[arg(long, help = "忽略缓存，强制请求最新行情")]
+        #[arg(long, conflicts_with = "watch", help = "忽略缓存，强制请求最新行情")]
         fresh: bool,
         #[arg(
             long,
+            conflicts_with = "watch",
             value_name = "MILLISECONDS",
             help = "接受不超过指定时间的缓存，单位为毫秒"
         )]
@@ -148,11 +150,12 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
         #[arg(
             long,
             default_value = "3000",
+            requires = "watch",
             value_name = "MILLISECONDS",
             help = "持续订阅的期望刷新间隔，单位为毫秒；daemon 会合并多个客户端的请求"
         )]
         interval_ms: u64,
-        #[arg(long, help = SOURCE_HELP)]
+        #[arg(long, conflicts_with = "watch", help = SOURCE_HELP)]
         source: Option<SourceArg>,
     },
     #[command(
@@ -239,6 +242,8 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
     Capabilities,
     #[command(about = "显示应用、IPC 协议和 JSON 输出协议版本")]
     Version,
+    #[command(about = "打印供 Agent 读取的 Markdown 使用说明（始终为 Markdown）")]
+    Skill,
     #[command(
         about = "检查或执行当前 profile 的数据库迁移",
         after_help = "示例：\n  panban migrate --dry-run --json\n\n--dry-run 在数据库副本上验证，不修改当前数据库。正式迁移前请停止对应 daemon。"
@@ -507,6 +512,7 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
                 println!("panban {}", env!("CARGO_PKG_VERSION"));
             }
         }
+        Command::Skill => write_skill(&mut std::io::stdout().lock())?,
         Command::Migrate { .. }
         | Command::Completions { .. }
         | Command::Manpage
@@ -593,6 +599,16 @@ pub fn write_manpage(writer: &mut dyn Write) -> Result<(), ClientError> {
     Ok(())
 }
 
+/// The same file an Agent reads from the repository, embedded in the binary so
+/// `panban skill` works from an installed CLI too.
+pub const AGENT_SKILL: &str = include_str!("../../../skills/panban/SKILL.md");
+
+pub fn write_skill(writer: &mut dyn Write) -> Result<(), ClientError> {
+    writer
+        .write_all(AGENT_SKILL.as_bytes())
+        .map_err(|error| ClientError::new(ErrorCode::Closed, error.to_string()))
+}
+
 fn parse_symbols(values: Vec<String>) -> Result<Vec<Symbol>, ClientError> {
     if values.is_empty() {
         return Err(ClientError::new(
@@ -614,12 +630,7 @@ fn parse_symbol(value: &str) -> Result<Symbol, ClientError> {
 
 fn print_quotes(batch: &panban_protocol::QuoteBatch, json: bool) -> Result<(), ClientError> {
     if json {
-        let mut value = serde_json::to_value(batch).map_err(json_error)?;
-        value
-            .as_object_mut()
-            .ok_or_else(|| ClientError::new(ErrorCode::Provider, "行情输出格式错误"))?
-            .insert("output_version".into(), OUTPUT_VERSION.into());
-        print_value(&value)
+        print_json(batch)
     } else {
         for quote in &batch.quotes {
             println!(
@@ -683,10 +694,6 @@ pub fn json_text(value: &serde_json::Value) -> String {
         }
     }
     output
-}
-
-fn json_error(error: serde_json::Error) -> ClientError {
-    ClientError::new(ErrorCode::Provider, error.to_string())
 }
 
 #[cfg(test)]
@@ -785,5 +792,40 @@ mod tests {
     fn invalid_symbols_are_structured_errors() {
         let error = parse_symbol("not-a-stock").unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn watch_rejects_one_shot_only_quote_flags() {
+        for args in [
+            vec!["panban", "quote", "600519", "--watch", "--fresh"],
+            vec![
+                "panban",
+                "quote",
+                "600519",
+                "--watch",
+                "--max-age-ms",
+                "3000",
+            ],
+            vec![
+                "panban",
+                "quote",
+                "600519",
+                "--watch",
+                "--source",
+                "eastmoney",
+            ],
+            vec!["panban", "quote", "600519", "--interval-ms", "3000"],
+        ] {
+            assert!(
+                Cli::try_parse_from(args).is_err(),
+                "expected clap to reject the one-shot flag combination"
+            );
+        }
+    }
+
+    #[test]
+    fn the_agent_skill_is_embedded_in_the_binary() {
+        assert!(AGENT_SKILL.contains("# PanBan CLI"));
+        assert!(AGENT_SKILL.contains("## Read data"));
     }
 }

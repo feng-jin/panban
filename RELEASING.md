@@ -29,7 +29,7 @@ it (the repository is maintained by one person pushing to `main`).
 ```bash
 git checkout main && git pull
 # wait for CI on main to be green
-scripts/bump.sh 0.2.0
+./scripts/bump.sh 0.2.0
 ```
 
 That script:
@@ -39,10 +39,10 @@ That script:
    (`PANBAN_SKIP_CI_CHECK=1` overrides). The release workflow itself does not run
    the tests — that would compile the workspace twice — so this preflight is what
    keeps an untested commit from being tagged;
-2. bumps `Cargo.toml` and refreshes `Cargo.lock`;
-3. regenerates `CHANGELOG.md` with `git-cliff` (skipped with a warning if the
+3. bumps `Cargo.toml` and refreshes `Cargo.lock`;
+4. regenerates `CHANGELOG.md` with `git-cliff` (skipped with a warning if the
    tool is not installed);
-4. commits `chore(release): v0.2.0`, tags `v0.2.0`, pushes both.
+5. commits `chore(release): v0.2.0`, tags `v0.2.0`, pushes both.
 
 Pushing the tag starts `.github/workflows/release.yml`.
 
@@ -93,7 +93,8 @@ Before publishing, **Actions → release-preflight** verifies the configured
 `PANBAN_RELEASE_SSH_KEY` against `packaging/release-public.key` without creating a
 release. Its native Windows job also builds the terminal, performs signed install
 and reinstall, rejects a tampered package and an overwrite of a Desktop-managed
-CLI, and exercises the installed daemon.
+CLI, and exercises the installed daemon. This is a manual precondition:
+`release.yml` neither waits for it nor verifies that it ran.
 
 For a local install/relaunch rehearsal, debug builds accept
 `PANBAN_UPDATE_MANIFEST_URL` and a compile-time `PANBAN_UPDATE_PUBLIC_KEY_HEX`.

@@ -1,3 +1,4 @@
+use super::watchlist::WatchlistWriteOutcome;
 use super::{DesktopSettings, DesktopStore, DetailState, Frame, PanBanApp, StoredWindow};
 use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, point, px, size};
 use panban_core::SearchHit;
@@ -443,6 +444,91 @@ fn undo_restores_the_original_row_and_selection() {
         Some(expected[1].clone())
     );
     assert!(app.update(&mut cx, |app, _| app.undo_label().is_none()));
+}
+
+#[test]
+fn a_failed_watchlist_add_is_visible_without_touching_search_error() {
+    let mut cx = TestAppContext::single();
+    let (_directory, app) = headless(&mut cx);
+    let hit = SearchHit {
+        symbol: Symbol::new("600519", Market::Shanghai),
+        name: "贵州茅台".into(),
+        board: None,
+    };
+    seed_watchlist(&app, &mut cx, vec![item("600519", "贵州茅台")]);
+    app.update(&mut cx, |app, _| {
+        app.search.error = Some("搜索服务暂不可用".into());
+    });
+
+    // The local list already holds this symbol, so the add fails before any
+    // daemon request. The message must still reach the floating window's own
+    // error state, not only the palette's `search.error`.
+    app.update(&mut cx, |app, cx| app.add_symbol(&hit, cx));
+
+    app.update(&mut cx, |app, _| {
+        let message = app.watchlist_error.as_deref().expect("visible error");
+        assert!(message.contains("贵州茅台"), "{message}");
+        assert_eq!(
+            app.search.error.as_deref(),
+            Some("搜索服务暂不可用"),
+            "a write failure must not overwrite the search error"
+        );
+    });
+}
+
+#[test]
+fn a_watchlist_reload_keeps_the_failure_until_the_next_write() {
+    let mut cx = TestAppContext::single();
+    let (_directory, app) = headless(&mut cx);
+    let stock = item("600519", "贵州茅台");
+    seed_watchlist(&app, &mut cx, vec![stock.clone()]);
+    app.update(&mut cx, |app, _| {
+        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed(
+            "数据已在其他客户端变化，请重新加载后重试".into(),
+        ));
+    });
+
+    // The snapshot after a conflict is a successful reload, not a successful
+    // write. It must not erase the message that explains the change.
+    seed_watchlist(&app, &mut cx, vec![stock.clone()]);
+    assert_eq!(
+        app.update(&mut cx, |app, _| app.watchlist_error.clone()),
+        Some("数据已在其他客户端变化，请重新加载后重试".into())
+    );
+
+    // Starting the next write is what makes the old failure stale.
+    app.update(&mut cx, |app, cx| app.remove_symbol(&stock.symbol, cx));
+    assert!(app.update(&mut cx, |app, _| app.watchlist_error.is_none()));
+}
+
+#[test]
+fn watchlist_error_transitions_cover_start_success_and_dismiss() {
+    let mut cx = TestAppContext::single();
+    let (_directory, app) = headless(&mut cx);
+    app.update(&mut cx, |app, _| {
+        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed("写入失败".into()));
+    });
+    assert_eq!(
+        app.update(&mut cx, |app, _| app.watchlist_error.clone()),
+        Some("写入失败".into())
+    );
+
+    app.update(&mut cx, |app, _| {
+        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Started);
+    });
+    assert!(app.update(&mut cx, |app, _| app.watchlist_error.is_none()));
+
+    app.update(&mut cx, |app, _| {
+        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed("写入失败".into()));
+        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Succeeded);
+    });
+    assert!(app.update(&mut cx, |app, _| app.watchlist_error.is_none()));
+
+    app.update(&mut cx, |app, cx| {
+        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed("写入失败".into()));
+        app.dismiss_watchlist_error(cx);
+    });
+    assert!(app.update(&mut cx, |app, _| app.watchlist_error.is_none()));
 }
 
 #[test]

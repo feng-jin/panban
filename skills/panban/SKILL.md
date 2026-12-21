@@ -10,12 +10,20 @@ Use `panban` directly. The first command starts the user-local daemon when neede
 ## Discover
 
 ```bash
+panban skill
 panban capabilities --json
 panban version --json
 panban daemon status --json
 ```
 
-`capabilities` lists the shared daemon operations. `watchlist.restore` is the Desktop undo primitive and restores both the item and its original position; scripts normally use `add`, `remove`, and `move`. `daemon status` and `daemon stop` never start a stopped daemon.
+`panban skill` prints this guide, embedded in the CLI so it works from an
+installed release without the repository. `capabilities` lists the shared
+daemon operations (conceptual names, not CLI command names); the commands below
+are the callable surface.
+
+`watchlist.restore` is the Desktop undo primitive and restores both the item and
+its original position; scripts normally use `add`, `remove`, and `move`.
+`daemon status` and `daemon stop` never start a stopped daemon.
 
 ## Read data
 
@@ -32,9 +40,19 @@ panban health --json
 
 Symbols are strings. Bare six-digit A-share codes and Eastmoney secids such as `1.600519` are accepted. Preserve the market returned by search when calling other commands.
 
-Every JSON response has `output_version`. Quote responses also carry `source`, `as_of`, `fetched_at`, `cached`, `stale`, and `mock`. Treat `stale: true` as stale input for any time-sensitive conclusion. A normal invocation never falls back to mock data; `mock: true` requires explicit mock configuration.
+Every JSON data response is `{"output_version": 3, "data": ...}` and every
+JSON error on stderr is `{"output_version": 3, "error": {"code": ..., "message": ...}}`.
+The top-level `data` is always the command result:
 
-Intraday and K-line responses wrap their series in `data` and carry `source`, `fetched_at`, `cached`, `stale`, and optional `warning`. A cached response with `stale: true` means the live provider request failed; report the warning and do not describe the series as freshly retrieved.
+- `list`, `add`, `remove`, `move`: `data` is a watchlist snapshot (`data.revision`, `data.items`).
+- `quote`: `data` is a quote batch (`data.source`, `data.quotes`, `data.as_of`, `data.fetched_at`, `data.cached`, `data.stale`, `data.mock`).
+- `search`: `data` is the array of matches.
+- `intraday` / `kline`: `data` is a chart batch; the series is `data.data` (`data.data.points` / `data.data.bars`), with `data.source`, `data.fetched_at`, `data.cached`, `data.stale`, and optional `data.warning`.
+- `settings get`, `health`, `daemon status`, `version`, `capabilities`: their object or array under `data`.
+
+Treat `stale: true` as stale input for any time-sensitive conclusion. A normal invocation never falls back to mock data; `mock: true` requires explicit mock configuration.
+
+A cached chart response with `stale: true` means the live provider request failed; report the warning and do not describe the series as freshly retrieved.
 
 Use `--source eastmoney` or `--source sina` for a one-shot override. This does not change the persisted shared source. Sina only supports unadjusted K-line data; an unsupported adjustment is an error, not silently substituted data.
 
@@ -50,7 +68,7 @@ panban settings set-refresh 5 --json
 
 Adding an existing symbol and removing an absent symbol are idempotent. Write commands execute directly without interactive confirmation. `move` uses the current watchlist revision and can fail with `conflict`; reload with `panban list --json` before retrying.
 
-Do not assume a write failed when the daemon connection closes. An error code of `outcome_unknown` means the write may have committed. Query the latest watchlist or settings before any retry.
+Do not assume a write failed when the daemon connection closes after the request was sent. An error code of `outcome_unknown` means the write may have committed; query the latest watchlist or settings before any retry. For a write, `unavailable` means it was not executed (the request never reached the daemon or the daemon refused it before writing), so it is safe to retry once the connection is restored.
 
 ## Continuous output
 
@@ -58,7 +76,10 @@ Do not assume a write failed when the daemon connection closes. An error code of
 panban quote 600519 --watch --jsonl
 ```
 
-Each line is a complete JSON snapshot. A restarted daemon produces a fresh full snapshot; replace local state rather than replaying events.
+Each line is a complete JSON envelope (`{"output_version": 3, "data": <quote batch>}`).
+A restarted daemon produces a fresh full snapshot; replace local state rather
+than replaying events. `--watch` cannot be combined with `--fresh`,
+`--max-age-ms`, or `--source`; those flags apply only to one-shot queries.
 
 ## Isolation and troubleshooting
 

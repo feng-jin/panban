@@ -72,7 +72,9 @@ jobs:
   # different failures, and serialising them doubles the wall clock.
   windows:
     runs-on: windows-2022
-    timeout-minutes: 30
+    # Cold caches and the GPUI dependency graph have hit the old 30-minute
+    # ceiling twice; the normal run is far shorter, so give Windows headroom.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned

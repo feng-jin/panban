@@ -104,7 +104,12 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
-    fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        app: Entity<PanBanApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        initial_tab: SettingsTab,
+    ) -> Self {
         let (opacity_value, detail_opacity_value) = {
             let state = app.read(cx);
             (state.settings.opacity, state.detail_opacity)
@@ -201,7 +206,7 @@ impl SettingsWindow {
         });
         Self {
             app,
-            tab: SettingsTab::General,
+            tab: initial_tab,
             opacity,
             detail_opacity,
             scroll: ScrollHandle::new(),
@@ -1062,7 +1067,32 @@ impl Render for SettingsWindow {
 }
 
 pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
+    show_tab(app, SettingsTab::General, cx);
+}
+
+/// Used by the floating window's "行情设置" action: the data source lives on
+/// the Advanced page.
+pub fn show_advanced(app: Entity<PanBanApp>, cx: &mut App) {
+    show_tab(app, SettingsTab::Advanced, cx);
+}
+
+/// Used by the tray's "检查更新…" action: update progress renders on About.
+pub fn show_about(app: Entity<PanBanApp>, cx: &mut App) {
+    show_tab(app, SettingsTab::About, cx);
+}
+
+fn show_tab(app: Entity<PanBanApp>, tab: SettingsTab, cx: &mut App) {
     if let Some(handle) = app.read(cx).settings_window() {
+        if let Some(typed) = handle.downcast::<SettingsWindow>()
+            && typed
+                .update(cx, |this, window, cx| {
+                    this.select_tab(tab, window, cx);
+                    crate::window_shell::present(window, cx);
+                })
+                .is_ok()
+        {
+            return;
+        }
         if handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
             .is_ok()
@@ -1075,7 +1105,7 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     let available_height = cx
         .primary_display()
         .map(|display| f32::from(display.visible_bounds().size.height) - 56.0);
-    let height = fitted_height(SettingsTab::General.preferred_height(), available_height);
+    let height = fitted_height(tab.preferred_height(), available_height);
     let bounds = Bounds::centered(None, size(px(WIDTH), px(height)), cx);
     let floating = app.read(cx).settings.always_on_top;
     let options = WindowOptions {
@@ -1087,7 +1117,7 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     cx.activate(true);
     let app_for_window = app.clone();
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| SettingsWindow::new(app_for_window, window, cx))
+        cx.new(|cx| SettingsWindow::new(app_for_window, window, cx, tab))
     });
     cx.spawn(async move |cx| match opened.await {
         Ok((handle, _view)) => {

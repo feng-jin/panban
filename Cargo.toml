@@ -97,9 +97,9 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
-# CI runs clippy and the test suite over the whole workspace; optimising 1,380
-# dependency crates for that buys nothing and costs minutes. Our crates keep the
-# dev profile's opt-level 1 so tests exercise realistic code.
+# CI runs clippy and the test suite over the whole workspace; optimising about
+# 890 external packages in Cargo.lock for that buys nothing and costs minutes.
+# Our crates keep the dev profile's opt-level 1 so tests exercise realistic code.
 [profile.ci]
 inherits = "dev"
 

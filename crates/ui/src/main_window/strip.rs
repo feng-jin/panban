@@ -183,7 +183,7 @@ impl MainWindow {
                                 .compact()
                                 .label("行情设置")
                                 .on_click(move |_, _, cx| {
-                                    crate::settings_window::show(settings_app.clone(), cx)
+                                    crate::settings_window::show_advanced(settings_app.clone(), cx)
                                 }),
                         ),
                 ),
@@ -224,6 +224,49 @@ impl MainWindow {
                         .on_click(move |_, _, cx| {
                             app.update(cx, |app, cx| app.undo_remove(cx));
                         }),
+                ),
+        )
+    }
+
+    /// The failure of the last watchlist write, shown in the floating window
+    /// itself so it cannot hide behind a closed search palette.
+    ///
+    /// The default compact window is only about 150pt wide and 100pt tall. A
+    /// long provider or daemon message must not take the list away, so it is
+    /// clamped to two lines; the close button, the next write, or a successful
+    /// write clears it.
+    pub(super) fn watchlist_error_banner(
+        &self,
+        layout: MainLayout,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let message = self.app.read(cx).watchlist_error.clone()?;
+        Some(
+            div()
+                .id("main-watchlist-error")
+                .role(Role::Alert)
+                .mx(px((layout.body_side * 0.67).max(2.0)))
+                .px(px(layout.body_side + 2.0))
+                .py(px(2.0))
+                .rounded(px(layout.row_radius + 1.0))
+                .bg(cx.theme().warning)
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div().flex_1().min_w(px(0.0)).overflow_hidden().child(
+                        theme::caption(cx.theme().warning_foreground, message)
+                            .text_size(rems(layout.badge_rem))
+                            .line_clamp(2),
+                    ),
+                )
+                .child(
+                    theme::close_button("main-watchlist-error-close")
+                        .accessibility_label("关闭自选操作错误")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.app
+                                .update(cx, |app, cx| app.dismiss_watchlist_error(cx));
+                        })),
                 ),
         )
     }

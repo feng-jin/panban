@@ -70,10 +70,12 @@
   per pointer event. The daemon is the only writer of shared SQLite; clients
   never fall back to direct storage when IPC is unavailable.
 - Every platform capability must be demonstrated on real hardware before it is
-  called supported. Both targets have been validated on real hardware (Windows
-  on 2026-12-04). Windows updates stage the existing per-user Inno Setup
-  installer; any install or relaunch change must pass the update rows in
-  `docs/windows-validation.md` before release.
+  called supported. macOS has been validated on real hardware. On Windows only
+  the 8 rows with a dated Result in `docs/windows-validation.md` are recorded
+  (2026-12-19/20); every other row is unverified, so do not describe Windows
+  support more strongly than that table allows. Windows updates stage the
+  existing per-user Inno Setup installer; any install or relaunch change must
+  pass the update rows in `docs/windows-validation.md` before release.
 
 ## Commands
 

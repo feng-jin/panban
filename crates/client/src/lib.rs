@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -107,33 +107,30 @@ impl Client {
         auto_start: bool,
     ) -> Result<ResponseData, ClientError> {
         let request_id = self.next_request_id();
-        let write = matches!(
-            operation,
-            Operation::WatchlistAdd { .. }
-                | Operation::WatchlistRemove { .. }
-                | Operation::WatchlistRestore { .. }
-                | Operation::WatchlistReorder { .. }
-                | Operation::SettingsSetSource { .. }
-                | Operation::SettingsSetRefresh { .. }
-        );
-        let future = self.request_once(&request_id, operation, auto_start);
-        let result = match tokio::time::timeout(self.timeout, future).await {
-            Err(_) => Err(ClientError::new(ErrorCode::Timeout, "daemon 请求超时")),
-            Ok(Err(error)) => Err(error),
-            Ok(Ok(response)) => response.result.map_err(ClientError::from),
-        };
-        result.map_err(|mut error| {
-            if write
-                && matches!(
-                    error.code,
-                    ErrorCode::Unavailable | ErrorCode::Closed | ErrorCode::Timeout
-                )
-            {
-                error.code = ErrorCode::OutcomeUnknown;
-                error.message = format!("写入结果未知：{}；请查询最新状态后重试", error.message);
+        let write = operation.is_write();
+        // A transport failure before the request reaches the daemon is a
+        // definite failure. Only once the request has been handed to the
+        // socket may a write have committed without us seeing the response.
+        let sent = Arc::new(AtomicBool::new(false));
+        let future = self.request_once(&request_id, operation, auto_start, sent.clone());
+        let response = match tokio::time::timeout(self.timeout, future).await {
+            Err(_) => {
+                let error = ClientError::new(ErrorCode::Timeout, "daemon 请求超时");
+                return Err(outcome_unknown_if_sent(write, &sent, error));
             }
-            error
-        })
+            Ok(Err(error)) => return Err(outcome_unknown_if_sent(write, &sent, error)),
+            Ok(Ok(response)) => response,
+        };
+        if response.request_id != request_id {
+            let error = ClientError::new(
+                ErrorCode::InvalidRequest,
+                "daemon 返回了不匹配的 request_id",
+            );
+            return Err(outcome_unknown_if_sent(write, &sent, error));
+        }
+        // An explicit error from the daemon is a definite answer, even for a
+        // write: do not turn it into OutcomeUnknown.
+        response.result.map_err(ClientError::from)
     }
 
     async fn request_once(
@@ -141,6 +138,7 @@ impl Client {
         request_id: &str,
         operation: Operation,
         auto_start: bool,
+        sent: Arc<AtomicBool>,
     ) -> Result<Response, ClientError> {
         let mut connection = match Connection::connect(&self.endpoint).await {
             Ok(connection) => connection,
@@ -152,6 +150,7 @@ impl Client {
             }
             Err(error) => return Err(ClientError::unavailable(error)),
         };
+        sent.store(true, Ordering::Release);
         connection
             .send(&Request::new(request_id, operation))
             .await
@@ -161,12 +160,6 @@ impl Client {
             .await
             .map_err(ClientError::unavailable)?
             .ok_or_else(|| ClientError::new(ErrorCode::Closed, "daemon 在返回结果前关闭了连接"))?;
-        if response.request_id != request_id {
-            return Err(ClientError::new(
-                ErrorCode::InvalidRequest,
-                "daemon 返回了不匹配的 request_id",
-            ));
-        }
         Ok(response)
     }
 
@@ -244,9 +237,14 @@ impl Client {
     }
 
     pub async fn stop(&self) -> Result<(), ClientError> {
-        match self.request_with_policy(Operation::Shutdown, false).await? {
-            ResponseData::Shutdown => self.mark_stopped(),
-            _ => Err(unexpected_response()),
+        match self.request_with_policy(Operation::Shutdown, false).await {
+            Ok(ResponseData::Shutdown) => self.mark_stopped(),
+            Ok(_) => Err(unexpected_response()),
+            // `daemon stop` is idempotent from the user's point of view: a
+            // daemon that is already gone still leaves a stop marker so the
+            // next read does not silently start it again.
+            Err(error) if error.code == ErrorCode::Unavailable => self.mark_stopped(),
+            Err(error) => Err(error),
         }
     }
 
@@ -605,6 +603,14 @@ fn unexpected_response() -> ClientError {
     ClientError::new(ErrorCode::InvalidRequest, "daemon 返回了不匹配的响应")
 }
 
+fn outcome_unknown_if_sent(write: bool, sent: &AtomicBool, mut error: ClientError) -> ClientError {
+    if write && sent.load(Ordering::Acquire) {
+        error.code = ErrorCode::OutcomeUnknown;
+        error.message = format!("写入结果未知：{}；请查询最新状态后重试", error.message);
+    }
+    error
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -750,5 +756,88 @@ mod tests {
         let profile = Profile::new(directory.path()).unwrap();
         let client = Client::new(profile).with_timeout(Duration::from_millis(100));
         assert!(client.status().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn stopping_an_already_stopped_daemon_still_blocks_auto_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let client = Client::new(profile.clone());
+        client.stop().await.unwrap();
+        assert!(profile.stop_marker_path().exists());
+        let error = client.watchlist().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn a_write_stopped_before_it_is_sent_is_not_outcome_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        std::fs::write(profile.stop_marker_path(), b"stopped\n").unwrap();
+        let client = Client::new(profile);
+        let error = client
+            .add_watchlist(WatchItem::new(
+                Symbol::new("600519", panban_watchlist::Market::Shanghai),
+                "贵州茅台",
+                1,
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(!error.message.contains("写入结果未知"));
+    }
+
+    #[tokio::test]
+    async fn an_explicit_daemon_write_error_is_not_outcome_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let daemon = tokio::spawn(panban_daemon::run(profile.clone(), mock_factory()));
+        let client = Client::new(profile).without_autostart();
+        for _ in 0..50 {
+            if client.watchlist().await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let item = WatchItem::new(
+            Symbol::new("600519", panban_watchlist::Market::Shanghai),
+            "贵州茅台",
+            1,
+        );
+        let added = client.add_watchlist(item.clone()).await.unwrap();
+        assert!(added.revision > 0);
+        // The reorder is rejected by the daemon with a definite Conflict error;
+        // the client must not rewrite it as an unknown write outcome.
+        let error = client
+            .reorder_watchlist(vec![item.symbol.clone()], 0)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        client.stop().await.unwrap();
+        daemon.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn only_a_sent_write_can_have_an_unknown_outcome() {
+        let unsent = AtomicBool::new(false);
+        let error = outcome_unknown_if_sent(
+            true,
+            &unsent,
+            ClientError::new(ErrorCode::Unavailable, "not started"),
+        );
+        assert_eq!(error.code, ErrorCode::Unavailable);
+
+        let sent = AtomicBool::new(true);
+        let error = outcome_unknown_if_sent(
+            true,
+            &sent,
+            ClientError::new(ErrorCode::Timeout, "no reply"),
+        );
+        assert_eq!(error.code, ErrorCode::OutcomeUnknown);
+        assert!(error.message.starts_with("写入结果未知"));
+
+        let read_error =
+            outcome_unknown_if_sent(false, &sent, ClientError::new(ErrorCode::Timeout, "read"));
+        assert_eq!(read_error.code, ErrorCode::Timeout);
     }
 }

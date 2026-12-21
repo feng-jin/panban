@@ -160,6 +160,17 @@ Envelope: `rc` (0 = OK), `rt`, `svr`, `lt`, `full`, `dlmkts`, `dsc`, then `data`
 | f169 | change amount | /100 |
 | f170 | change pct | /100 |
 
+### 2.1 Observation time (requested, not re-verified)
+
+On 2026-12-21 this network still got HTTP 000 from `push2.*`, so the timestamp
+fields could not be re-observed here. The client now also asks for `f86` and
+`f124`; public field maps describe `f86` as the update time (`YYYYMMDDHHMM`)
+and `f124` as the last trade time (epoch seconds/milliseconds or an ISO-like
+string). `crates/eastmoney` accepts those shapes when present and **falls back
+to local receipt time** when they are missing or unparseable, which is the old
+behavior. If a later probe confirms the fields, record the raw values here;
+until then treat the Eastmoney observation time as best-effort.
+
 ## 3. Batch quote — **NOT VERIFIED (blocked)**
 
 Attempted `https://push2.eastmoney.com/api/qt/ulist.np/get` and

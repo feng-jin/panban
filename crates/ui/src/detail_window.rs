@@ -87,6 +87,9 @@ impl DetailWindow {
             let handle = window.window_handle();
             app.update(cx, |app, _| app.attach_detail_window(native, handle));
         }
+        // `open_detail` no longer fetches while no detail window exists, so a
+        // freshly created window is what turns the selection into a load.
+        app.update(cx, |app, cx| app.ensure_detail_loaded(cx));
         // Window-scoped keyboard behavior: Escape closes, 0 resets, and +/-
         // zoom without depending on a particular chart element having focus.
         let detail_id = window.window_handle().window_id();

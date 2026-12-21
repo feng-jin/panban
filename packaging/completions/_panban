@@ -42,14 +42,14 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (quote)
 _arguments "${_arguments_options[@]}" : \
-'--max-age-ms=[接受不超过指定时间的缓存，单位为毫秒]:MILLISECONDS:_default' \
+'(--watch)--max-age-ms=[接受不超过指定时间的缓存，单位为毫秒]:MILLISECONDS:_default' \
 '--interval-ms=[持续订阅的期望刷新间隔，单位为毫秒；daemon 会合并多个客户端的请求]:MILLISECONDS:_default' \
-'--source=[本次请求使用指定数据源，不修改持久化设置]:SOURCE:(eastmoney sina)' \
+'(--watch)--source=[本次请求使用指定数据源，不修改持久化设置]:SOURCE:(eastmoney sina)' \
 '--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
 '--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
 '--watch[持续订阅行情，直到按 Ctrl+C 退出]' \
 '--jsonl[逐行输出完整 JSON 快照，运行错误也使用 JSON；供脚本和 Agent 使用]' \
-'--fresh[忽略缓存，强制请求最新行情]' \
+'(--watch)--fresh[忽略缓存，强制请求最新行情]' \
 '--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
 '-h[Print help]' \
 '--help[Print help]' \
@@ -225,6 +225,15 @@ _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
 (version)
+_arguments "${_arguments_options[@]}" : \
+'--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
+'--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
+'--json[结果以 JSON 写入 stdout，运行错误以 JSON 写入 stderr]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(skill)
 _arguments "${_arguments_options[@]}" : \
 '--profile=[使用独立数据目录，也可用 PANBAN_PROFILE；用于隔离 daemon、数据库和 IPC]:DIR:_files' \
 '--timeout=[daemon 请求超时时间，单位为秒]:SECONDS:_default' \
@@ -452,6 +461,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(skill)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
 (migrate)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
@@ -528,6 +541,7 @@ _panban_commands() {
 'health:查看行情连接、最近成功时间和连续失败次数' \
 'capabilities:列出 daemon 支持的操作，供脚本和 Agent 发现能力' \
 'version:显示应用、IPC 协议和 JSON 输出协议版本' \
+'skill:打印供 Agent 读取的 Markdown 使用说明（始终为 Markdown）' \
 'migrate:检查或执行当前 profile 的数据库迁移' \
 'completions:生成 Shell 自动补全脚本并写入 stdout' \
 'manpage:生成 man page 并写入 stdout' \
@@ -650,6 +664,7 @@ _panban__subcmd__help_commands() {
 'health:查看行情连接、最近成功时间和连续失败次数' \
 'capabilities:列出 daemon 支持的操作，供脚本和 Agent 发现能力' \
 'version:显示应用、IPC 协议和 JSON 输出协议版本' \
+'skill:打印供 Agent 读取的 Markdown 使用说明（始终为 Markdown）' \
 'migrate:检查或执行当前 profile 的数据库迁移' \
 'completions:生成 Shell 自动补全脚本并写入 stdout' \
 'manpage:生成 man page 并写入 stdout' \
@@ -788,6 +803,11 @@ _panban__subcmd__help__subcmd__settings__subcmd__set-source_commands() {
     local commands; commands=()
     _describe -t commands 'panban help settings set-source commands' commands "$@"
 }
+(( $+functions[_panban__subcmd__help__subcmd__skill_commands] )) ||
+_panban__subcmd__help__subcmd__skill_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban help skill commands' commands "$@"
+}
 (( $+functions[_panban__subcmd__help__subcmd__version_commands] )) ||
 _panban__subcmd__help__subcmd__version_commands() {
     local commands; commands=()
@@ -892,6 +912,11 @@ _panban__subcmd__settings__subcmd__set-refresh_commands() {
 _panban__subcmd__settings__subcmd__set-source_commands() {
     local commands; commands=()
     _describe -t commands 'panban settings set-source commands' commands "$@"
+}
+(( $+functions[_panban__subcmd__skill_commands] )) ||
+_panban__subcmd__skill_commands() {
+    local commands; commands=()
+    _describe -t commands 'panban skill commands' commands "$@"
 }
 (( $+functions[_panban__subcmd__version_commands] )) ||
 _panban__subcmd__version_commands() {

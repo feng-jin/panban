@@ -36,6 +36,64 @@ pub fn poll_interval(chosen: Duration, hidden: bool, failures: u32) -> Duration 
     (interval * factor).min(Duration::from_secs(MAX_BACKOFF_SECS))
 }
 
+/// How often the chart loop re-checks while a trading window is open.
+const CHART_TICK_INTERVAL: Duration = Duration::from_secs(3);
+/// Wake this long after a session edge so the closing snapshot exists before
+/// the chart asks for it.
+const CHART_SETTLE_MS: i64 = 3_000;
+/// After `settle`, this long counts as the single boundary refresh window (the
+/// 11:30 lunch close and the 15:00 daily close). It only covers a late timer.
+const CHART_BOUNDARY_GRACE_MS: i64 = 10_000;
+
+/// What the chart loop does at one wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChartTick {
+    /// Refresh the detail series now (in-session tick or session-edge tick).
+    pub(crate) refresh: bool,
+    /// True for the single wake-up just after a session edge (11:30 lunch
+    /// close or 15:00 daily close). That tick refreshes even when the normal
+    /// cadence or failure backoff is not due yet: it is the closing snapshot.
+    pub(crate) boundary: bool,
+    /// How long the loop sleeps before the next wake-up.
+    pub(crate) wait: Duration,
+}
+
+/// Decides the chart loop's next tick from the clock alone.
+///
+/// Inside a trading window the chart is checked every [`CHART_TICK_INTERVAL`].
+/// Outside, the loop sleeps to the next session edge plus [`CHART_SETTLE_MS`];
+/// that wake-up is a single boundary refresh (the lunch break and the close do
+/// not belong to `in_trading_window`), and the loop then sleeps to the next
+/// edge rather than polling all night. A tick that lands in the settle delay
+/// waits for the provider to publish the edge snapshot instead of fetching too
+/// early; a short grace after that keeps a late timer's boundary tick.
+pub(crate) fn chart_tick(now: i64) -> ChartTick {
+    if clock::in_trading_window(now) {
+        return ChartTick {
+            refresh: true,
+            boundary: false,
+            wait: CHART_TICK_INTERVAL,
+        };
+    }
+    let lookback = CHART_SETTLE_MS + CHART_BOUNDARY_GRACE_MS;
+    let prior_edge = clock::next_window_edge(now.saturating_sub(lookback));
+    let settled_at = prior_edge.saturating_add(CHART_SETTLE_MS);
+    if prior_edge <= now && now < settled_at {
+        return ChartTick {
+            refresh: false,
+            boundary: false,
+            wait: Duration::from_millis(settled_at.saturating_sub(now) as u64),
+        };
+    }
+    let boundary = prior_edge <= now && now < settled_at.saturating_add(CHART_BOUNDARY_GRACE_MS);
+    let wake = clock::next_window_edge(now).saturating_add(CHART_SETTLE_MS);
+    ChartTick {
+        refresh: boundary,
+        boundary,
+        wait: Duration::from_millis(wake.saturating_sub(now).max(0) as u64),
+    }
+}
+
 impl PanBanApp {
     pub fn feed_status(&self) -> FeedStatus {
         let interval = poll_interval(
@@ -278,16 +336,22 @@ impl PanBanApp {
     pub(crate) fn start_chart_loop(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
+                // Decide once: the wait must belong to the tick that was just
+                // taken, or a tick landing on the edge could sleep past the
+                // boundary refresh it still owes.
+                let tick = chart_tick(clock::now_ms());
                 let alive = this
                     .update(cx, |app, cx| {
-                        app.refresh_intraday_if_open(cx);
-                        app.refresh_kline_if_open(false, cx);
+                        if tick.refresh {
+                            app.refresh_intraday_if_open(tick.boundary, cx);
+                            app.refresh_kline_if_open(tick.boundary, cx);
+                        }
                     })
                     .is_ok();
                 if !alive {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_secs(3)).await;
+                cx.background_executor().timer(tick.wait).await;
             }
         })
         .detach();
@@ -357,8 +421,15 @@ fn same_symbol_set(left: &[Symbol], right: &[Symbol]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::poll_interval;
+    use super::{chart_tick, poll_interval};
     use std::time::Duration;
+
+    /// Wednesday 2026-12-02 00:00 Asia/Shanghai.
+    const WEDNESDAY: i64 = 1_796_140_800_000;
+
+    fn at(hour: i64, minute: i64, second: i64) -> i64 {
+        WEDNESDAY + ((hour * 60 + minute) * 60 + second) * 1_000
+    }
 
     fn secs(interval: Duration) -> u64 {
         interval.as_secs()
@@ -391,5 +462,76 @@ mod tests {
         assert_eq!(secs(poll_interval(Duration::from_secs(60), false, 9)), 300);
         // Backing off does not outlast the cap.
         assert_eq!(secs(poll_interval(Duration::from_secs(30), false, 9)), 300);
+    }
+
+    #[test]
+    fn chart_ticks_only_inside_the_trading_window() {
+        let trading = chart_tick(at(10, 0, 0));
+        assert!(trading.refresh);
+        assert!(!trading.boundary);
+        assert_eq!(trading.wait, Duration::from_secs(3));
+
+        // Lunch: no refresh, sleep straight to 13:00:03.
+        let lunch = chart_tick(at(12, 0, 0));
+        assert!(!lunch.refresh);
+        assert_eq!(lunch.wait, Duration::from_secs(3_603));
+
+        // Pre-open: sleep to 09:15:03 and do not poll in between.
+        let preopen = chart_tick(at(9, 0, 0));
+        assert!(!preopen.refresh);
+        assert_eq!(preopen.wait, Duration::from_secs(903));
+
+        // After the close: sleep to the next day's 09:15:03.
+        let after_hours = chart_tick(at(16, 0, 0));
+        assert!(!after_hours.refresh);
+        assert_eq!(
+            after_hours.wait,
+            Duration::from_secs(17 * 3600 + 15 * 60 + 3)
+        );
+
+        // Friday after close sleeps over the weekend to Monday 09:15:03.
+        let friday = at(16, 0, 0) + 2 * 86_400_000;
+        let weekend = chart_tick(friday);
+        assert!(!weekend.refresh);
+        assert_eq!(
+            weekend.wait,
+            Duration::from_secs(2 * 86_400 + 17 * 3600 + 15 * 60 + 3)
+        );
+    }
+
+    #[test]
+    fn a_session_edge_gets_one_boundary_refresh() {
+        // 11:30 lunch close: wait for the provider to settle, refresh once,
+        // then sleep to 13:00:03.
+        let lunch_pending = chart_tick(at(11, 30, 0));
+        assert!(!lunch_pending.refresh);
+        assert_eq!(lunch_pending.wait, Duration::from_secs(3));
+        assert!(!chart_tick(at(11, 30, 2)).refresh);
+        let lunch_edge = chart_tick(at(11, 30, 3));
+        assert!(lunch_edge.refresh);
+        assert!(lunch_edge.boundary);
+        assert_eq!(lunch_edge.wait, Duration::from_secs(5_400));
+        // A late timer inside the grace still counts.
+        assert!(chart_tick(at(11, 30, 12)).refresh);
+        assert!(!chart_tick(at(11, 30, 14)).refresh);
+
+        // 15:00 close: same settle delay, then sleep to the next morning's open.
+        let close_pending = chart_tick(at(15, 0, 0));
+        assert!(!close_pending.refresh);
+        assert_eq!(close_pending.wait, Duration::from_secs(3));
+        let close = chart_tick(at(15, 0, 3));
+        assert!(close.refresh);
+        assert!(close.boundary);
+        assert_eq!(close.wait, Duration::from_secs(18 * 3600 + 15 * 60));
+        assert!(chart_tick(at(15, 0, 12)).refresh);
+        assert!(!chart_tick(at(15, 0, 14)).refresh);
+
+        // 09:15 and 13:00 are already inside a trading window.
+        let open = chart_tick(at(9, 15, 0));
+        assert!(open.refresh);
+        assert!(!open.boundary);
+        let afternoon = chart_tick(at(13, 0, 0));
+        assert!(afternoon.refresh);
+        assert!(!afternoon.boundary);
     }
 }

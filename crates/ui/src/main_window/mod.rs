@@ -165,6 +165,10 @@ impl MainWindow {
                     let app = self.app.clone();
                     cx.defer(move |cx| crate::settings_window::show(app, cx));
                 }
+                UiRequest::OpenSettingsAbout => {
+                    let app = self.app.clone();
+                    cx.defer(move |cx| crate::settings_window::show_about(app, cx));
+                }
                 UiRequest::OpenSearch => {
                     let app = self.app.clone();
                     cx.defer(move |cx| crate::search_window::show(app, cx));
@@ -299,7 +303,13 @@ impl Render for MainWindow {
         if let Some(detail) = self.status_detail(layout, cx) {
             body = body.child(detail);
         }
-        if let Some(undo) = self.undo_banner(layout, cx) {
+        // A write failure and the six-second undo affordance share one
+        // transient slot: stacking both in the two-row compact window would
+        // leave no list at all. The error wins until it is dismissed or the
+        // next write starts.
+        if let Some(error) = self.watchlist_error_banner(layout, cx) {
+            body = body.child(error);
+        } else if let Some(undo) = self.undo_banner(layout, cx) {
             body = body.child(undo);
         }
 

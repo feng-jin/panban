@@ -146,7 +146,8 @@ pub struct Quote {
     /// Yuan.
     pub amount: f64,
     pub turnover: Option<f64>,
-    /// When the provider observed this quote (Unix ms).
+    /// When the provider observed this quote (Unix ms), or the local receipt
+    /// time when the provider exposes no observation clock.
     pub updated_at: i64,
 }
 

@@ -73,15 +73,15 @@ fn json(output: &Output) -> serde_json::Value {
 fn cli_auto_starts_and_stops_the_real_daemon() {
     let profile = DaemonProfile::new();
     let listed = json(&profile.run(&["list", "--json"]));
-    assert_eq!(listed["output_version"], 2);
+    assert_eq!(listed["output_version"], 3);
     assert!(listed["data"]["items"].as_array().unwrap().is_empty());
 
     let added = json(&profile.run(&["add", "000001", "--name", "平安银行", "--json"]));
     assert_eq!(added["data"]["items"].as_array().unwrap().len(), 1);
 
     let quotes = json(&profile.run(&["quote", "600519", "300750", "--json"]));
-    assert_eq!(quotes["mock"], true);
-    assert_eq!(quotes["quotes"].as_array().unwrap().len(), 2);
+    assert_eq!(quotes["data"]["mock"], true);
+    assert_eq!(quotes["data"]["quotes"].as_array().unwrap().len(), 2);
 
     let moved = json(&profile.run(&["move", "000001", "0", "--json"]));
     assert_eq!(moved["data"]["items"][0]["symbol"]["code"], "000001");
@@ -125,6 +125,17 @@ fn jsonl_errors_remain_structured() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["output_version"], 2);
+    assert_eq!(error["output_version"], 3);
     assert_eq!(error["error"]["code"], "unavailable");
+}
+
+#[test]
+fn skill_prints_the_embedded_agent_guide_without_a_daemon() {
+    let profile = DaemonProfile::new();
+    let output = profile.run(&["skill"]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("# PanBan CLI"));
+    assert!(text.contains("## Read data"));
+    assert!(!profile.path().join("daemon.lock").exists());
 }

@@ -3,16 +3,24 @@
 > Reader: whoever changes `platform`, the tray, the hotkey or the installer.
 > Read it before: claiming a platform capability, or shipping a release that
 > touches platform code.
-> Last verified: 2026-12-20.
+> Last updated: 2026-12-21. Evidence recorded: 8 of 32 rows.
 
 AGENTS.md says a platform capability is *supported* only after it runs on real
 hardware. This file turns that rule into something a tester can execute.
 
-The functional rows below were run on Windows hardware on 2026-12-04 and passed.
+Only 8 of the 32 rows below have a dated Result with a Windows build and
+environment (rows 19, 21, 22, 24, 26, 27, 28, 29; 2026-12-19/20). The other 24
+rows are blank and unverified — including the highest-risk rows: whole-window
+opacity (5), click-through (6), recovery from click-through (7), tray menu (8)
+and the global hotkey (11).
+
+An unverified row must not be called supported, and statements of Windows
+support in README must not be stronger than this table. A blank row is not a
+pass and not evidence. Re-run the row on real hardware and record the Windows
+build, date and result before claiming it.
+
 The table stays because "it worked once" is not a regression test: run it again
 for any change that touches `platform`, the tray, the hotkey or the installer.
-The Result column is for that run — it is not a per-row transcript of the first
-one.
 
 ## Build
 
@@ -90,5 +98,5 @@ Add the Windows build number and the date to the row you re-tested, and commit
 the table with the change that prompted the run:
 
 ```
-| 5 | Whole-window opacity | ... | ... | ... | pass, Win 11 23H2 22631.4460, 2026-01-15 |
+| 5 | Whole-window opacity | ... | ... | ... | pass, Win 11 <build>, YYYY-MM-DD |
 ```

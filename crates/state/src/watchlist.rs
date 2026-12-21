@@ -21,7 +21,35 @@ pub(crate) struct RemovedWatchItem {
     quote: Option<Quote>,
 }
 
+/// One watchlist write as the floating window's error state sees it.
+///
+/// Starting another write or a success clears the previous failure; a failure
+/// replaces it. Snapshot reloads deliberately do not go through here, so a
+/// fresh list after a conflict cannot wipe the message that explains it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WatchlistWriteOutcome {
+    Started,
+    Succeeded,
+    Failed(String),
+}
+
 impl PanBanApp {
+    /// Applies one add/remove/reorder/undo outcome to the error the floating
+    /// window shows. Search failures keep their own `search.error` path.
+    pub(crate) fn apply_watchlist_write_outcome(&mut self, outcome: WatchlistWriteOutcome) {
+        self.watchlist_error = match outcome {
+            WatchlistWriteOutcome::Started | WatchlistWriteOutcome::Succeeded => None,
+            WatchlistWriteOutcome::Failed(message) => Some(message),
+        };
+    }
+
+    /// Dismisses the floating window's watchlist error banner.
+    pub fn dismiss_watchlist_error(&mut self, cx: &mut Context<Self>) {
+        if self.watchlist_error.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn apply_watchlist_snapshot(
         &mut self,
         snapshot: WatchlistSnapshot,
@@ -63,7 +91,10 @@ impl PanBanApp {
             let _ = this.update(cx, |app, cx| match result {
                 Ok(snapshot) => app.apply_watchlist_snapshot(snapshot, cx),
                 Err(error) => {
-                    app.search.error = Some(error.message);
+                    app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed(format!(
+                        "自选列表刷新失败：{}",
+                        error.message
+                    )));
                     cx.notify();
                 }
             });
@@ -105,6 +136,7 @@ impl PanBanApp {
     }
 
     pub fn add_symbol(&mut self, hit: &SearchHit, cx: &mut Context<Self>) {
+        self.apply_watchlist_write_outcome(WatchlistWriteOutcome::Started);
         let item = WatchItem::new(hit.symbol.clone(), hit.name.clone(), now_ms() / 1000);
         match self.watchlist.add(item.clone()) {
             Ok(()) => {
@@ -113,7 +145,10 @@ impl PanBanApp {
                 // keep picking from the same search.
                 // You add a stock because you want to look at it, so it becomes
                 // the selected row (and the list scrolls it into view).
-                self.detail.symbol = Some(hit.symbol.clone());
+                // Use the same path as clicking a row: it resets the series
+                // and request gates for the new symbol and loads only if a
+                // detail window is currently open.
+                self.open_detail(hit.symbol.clone(), cx);
                 debug!(symbol = %hit.symbol, "added to watchlist");
                 let client = self.client.clone();
                 cx.spawn(
@@ -121,13 +156,17 @@ impl PanBanApp {
                         Ok(snapshot) => {
                             let _ = this.update(cx, |app, cx| {
                                 app.apply_watchlist_snapshot(snapshot, cx);
+                                app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Succeeded);
                                 app.restart_quote_subscription(cx);
                             });
                         }
                         Err(error) => {
                             let _ = this.update(cx, |app, cx| {
-                                app.search.error = Some(error.message);
+                                app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed(
+                                    error.message,
+                                ));
                                 app.reload_watchlist(cx);
+                                cx.notify();
                             });
                         }
                     },
@@ -137,7 +176,10 @@ impl PanBanApp {
                 self.request_quotes_now(cx);
             }
             Err(error) => {
-                self.search.error = Some(error.to_string());
+                self.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed(format!(
+                    "无法添加 {}：{error}",
+                    hit.name
+                )));
             }
         }
         cx.notify();
@@ -183,6 +225,7 @@ impl PanBanApp {
         if !self.watchlist.reorder(from, to) {
             return false;
         }
+        self.apply_watchlist_write_outcome(WatchlistWriteOutcome::Started);
         debug!(%symbol, from, to, "reordered watchlist");
         let client = self.client.clone();
         let symbols = self
@@ -195,12 +238,18 @@ impl PanBanApp {
         cx.spawn(async move |this, cx| {
             match client.reorder_watchlist(symbols, base_revision).await {
                 Ok(snapshot) => {
-                    let _ = this.update(cx, |app, cx| app.apply_watchlist_snapshot(snapshot, cx));
+                    let _ = this.update(cx, |app, cx| {
+                        app.apply_watchlist_snapshot(snapshot, cx);
+                        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Succeeded);
+                    });
                 }
                 Err(error) => {
                     let _ = this.update(cx, |app, cx| {
-                        app.search.error = Some(error.message);
+                        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed(
+                            error.message,
+                        ));
                         app.reload_watchlist(cx);
+                        cx.notify();
                     });
                 }
             }
@@ -234,10 +283,15 @@ impl PanBanApp {
         else {
             return;
         };
+        self.apply_watchlist_write_outcome(WatchlistWriteOutcome::Started);
         let item = match self.watchlist.remove(symbol) {
             Ok(item) => item,
             Err(error) => {
                 warn!(%error, "failed to remove from watchlist");
+                self.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed(format!(
+                    "无法移除 {symbol}：{error}"
+                )));
+                cx.notify();
                 return;
             }
         };
@@ -256,6 +310,7 @@ impl PanBanApp {
                 Ok(snapshot) => {
                     let _ = this.update(cx, |app, cx| {
                         app.apply_watchlist_snapshot(snapshot, cx);
+                        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Succeeded);
                         app.restart_quote_subscription(cx);
                     });
                 }
@@ -264,8 +319,11 @@ impl PanBanApp {
                         if app.undo_generation == undo_generation {
                             app.last_removed = None;
                         }
-                        app.search.error = Some(error.message);
+                        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed(
+                            error.message,
+                        ));
                         app.reload_watchlist(cx);
+                        cx.notify();
                     });
                 }
             },
@@ -308,28 +366,39 @@ impl PanBanApp {
             position,
             quote,
         } = removed;
+        self.apply_watchlist_write_outcome(WatchlistWriteOutcome::Started);
         if let Err(error) = self.watchlist.restore(item.clone(), position) {
             warn!(%error, "failed to restore watchlist item");
+            self.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed(format!(
+                "无法撤销移除：{error}"
+            )));
+            cx.notify();
             return;
         }
         if let Some(quote) = quote {
             self.quotes.apply([quote]);
         }
-        self.detail.symbol = Some(item.symbol.clone());
+        // Keep the same reset/load path as adding a stock; the restored row is
+        // selected and, if the detail window is open, its series must reload.
+        self.open_detail(item.symbol.clone(), cx);
         let client = self.client.clone();
         cx.spawn(
             async move |this, cx| match client.restore_watchlist(item, position).await {
                 Ok(snapshot) => {
                     let _ = this.update(cx, |app, cx| {
                         app.apply_watchlist_snapshot(snapshot, cx);
+                        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Succeeded);
                         app.restart_quote_subscription(cx);
                         app.request_quotes_now(cx);
                     });
                 }
                 Err(error) => {
                     let _ = this.update(cx, |app, cx| {
-                        app.search.error = Some(error.message);
+                        app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed(
+                            error.message,
+                        ));
                         app.reload_watchlist(cx);
+                        cx.notify();
                     });
                 }
             },

@@ -119,6 +119,11 @@ pub struct Service {
 #[derive(Clone)]
 pub struct ServiceHandle {
     inner: Arc<Mutex<Service>>,
+    /// Wakes the session loop whenever the set of subscriptions or shared
+    /// settings may have changed. `notify_one` is deliberate: unlike
+    /// `notify_waiters`, it stores a permit when the loop is between computing
+    /// its plan and awaiting (or is awaiting a provider fetch), so a
+    /// subscription added in that window cannot be lost to an idle sleep.
     changed: Arc<Notify>,
     shutdown: watch::Sender<bool>,
 }
@@ -236,7 +241,7 @@ impl ServiceHandle {
         let snapshot = service.watchlist_snapshot();
         service.publish(EventKind::Watchlist(snapshot.clone()));
         drop(service);
-        self.changed.notify_waiters();
+        self.changed.notify_one();
         Ok(snapshot)
     }
 
@@ -250,7 +255,7 @@ impl ServiceHandle {
         let snapshot = service.watchlist_snapshot();
         service.publish(EventKind::Watchlist(snapshot.clone()));
         drop(service);
-        self.changed.notify_waiters();
+        self.changed.notify_one();
         Ok(snapshot)
     }
 
@@ -265,7 +270,7 @@ impl ServiceHandle {
         let snapshot = service.watchlist_snapshot();
         service.publish(EventKind::Watchlist(snapshot.clone()));
         drop(service);
-        self.changed.notify_waiters();
+        self.changed.notify_one();
         Ok(snapshot)
     }
 
@@ -347,7 +352,7 @@ impl ServiceHandle {
         let initial = service.daemon_snapshot();
         let events = service.events.subscribe();
         drop(service);
-        self.changed.notify_waiters();
+        self.changed.notify_one();
         Ok(QuoteSubscription {
             id,
             initial,
@@ -360,7 +365,7 @@ impl ServiceHandle {
         service.session.subscriptions.remove(id);
         tracing::debug!(subscription_id = %id, remaining = service.session.subscriptions.len(), "subscription removed");
         drop(service);
-        self.changed.notify_waiters();
+        self.changed.notify_one();
     }
 
     pub async fn search(
@@ -548,7 +553,7 @@ impl ServiceHandle {
         let settings = service.settings();
         service.publish(EventKind::Settings(settings));
         drop(service);
-        self.changed.notify_waiters();
+        self.changed.notify_one();
         Ok(settings)
     }
 
@@ -561,7 +566,7 @@ impl ServiceHandle {
         let settings = service.settings();
         service.publish(EventKind::Settings(settings));
         drop(service);
-        self.changed.notify_waiters();
+        self.changed.notify_one();
         Ok(settings)
     }
 
@@ -1076,5 +1081,100 @@ mod tests {
         assert!(!inner.session_plan_at(now).unwrap().should_fetch);
         drop(inner);
         service.unsubscribe(&first_subscription.id).await;
+    }
+
+    /// A provider whose `quotes` call waits on a gate, so a test can add a
+    /// subscription while the session loop is already awaiting the fetch.
+    struct GatedQuotes {
+        mock: MockMarketData,
+        gate: Arc<tokio::sync::Semaphore>,
+        entered: Arc<Notify>,
+    }
+
+    impl MarketData for GatedQuotes {
+        fn search<'a>(&'a self, query: &'a str) -> panban_core::MarketFuture<'a, Vec<SearchHit>> {
+            self.mock.search(query)
+        }
+
+        fn quotes<'a>(
+            &'a self,
+            symbols: &'a [Symbol],
+        ) -> panban_core::MarketFuture<'a, Vec<Quote>> {
+            let gate = self.gate.clone();
+            let entered = self.entered.clone();
+            Box::pin(async move {
+                entered.notify_one();
+                let _permit = gate.acquire().await.expect("quote gate is open");
+                self.mock.quotes(symbols).await
+            })
+        }
+
+        fn intraday<'a>(
+            &'a self,
+            symbol: &'a Symbol,
+        ) -> panban_core::MarketFuture<'a, IntradayData> {
+            self.mock.intraday(symbol)
+        }
+
+        fn kline<'a>(
+            &'a self,
+            symbol: &'a Symbol,
+            limit: usize,
+            adjustment: Adjustment,
+        ) -> panban_core::MarketFuture<'a, KlineData> {
+            self.mock.kline(symbol, limit, adjustment)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscription_added_during_a_fetch_is_not_lost() {
+        let directory = tempfile::tempdir().unwrap();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let entered = Arc::new(Notify::new());
+        let factory: ProviderFactory = {
+            let gate = gate.clone();
+            let entered = entered.clone();
+            Arc::new(move |_| {
+                Ok(Provider {
+                    market: Arc::new(GatedQuotes {
+                        mock: MockMarketData::new(),
+                        gate: gate.clone(),
+                        entered: entered.clone(),
+                    }),
+                    mock: true,
+                })
+            })
+        };
+        let service =
+            ServiceHandle::open(directory.path().join("panban.sqlite3"), factory).unwrap();
+        service.start_session();
+
+        let first = Symbol::new("600519", Market::Shanghai);
+        let second = Symbol::new("000001", Market::Shenzhen);
+        let _first_subscription = service
+            .subscribe_quotes(vec![first], None, 120_000)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .expect("the first quote fetch should start");
+
+        // The session loop is awaiting the provider, so nothing is awaiting
+        // `changed` right now. Adding a subscription here raises one wake-up
+        // while the loop is busy: `notify_waiters` would drop it and the loop
+        // would then sleep for the plan's interval (120s here, or the idle
+        // wait) before noticing the new symbol. `notify_one` keeps a permit
+        // for the next `changed.notified()`.
+        let _second_subscription = service
+            .subscribe_quotes(vec![second], None, 120_000)
+            .await
+            .unwrap();
+        gate.add_permits(64);
+
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("a subscription added mid-fetch must wake the session loop");
+
+        service.stop();
     }
 }

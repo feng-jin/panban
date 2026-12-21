@@ -6,7 +6,7 @@ use panban_watchlist::{Symbol, WatchItem};
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u16 = 2;
-pub const OUTPUT_VERSION: u16 = 2;
+pub const OUTPUT_VERSION: u16 = 3;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +83,23 @@ pub enum Operation {
         seconds: u64,
     },
     HealthGet,
+}
+
+impl Operation {
+    /// Whether the operation mutates shared daemon state. The client uses this
+    /// one definition to decide when a lost response needs an `OutcomeUnknown`
+    /// warning; never duplicate the list at the call site.
+    pub fn is_write(&self) -> bool {
+        matches!(
+            self,
+            Self::WatchlistAdd { .. }
+                | Self::WatchlistRemove { .. }
+                | Self::WatchlistRestore { .. }
+                | Self::WatchlistReorder { .. }
+                | Self::SettingsSetSource { .. }
+                | Self::SettingsSetRefresh { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

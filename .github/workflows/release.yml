@@ -25,11 +25,10 @@ on:
         type: boolean
         default: false
 
+# Read-only by default. The build jobs execute dependency build scripts and get
+# no write token; only `publish` is granted write and attestation permissions.
 permissions:
-  contents: write
-  # Needed by the build-provenance attestation.
-  id-token: write
-  attestations: write
+  contents: read
 
 concurrency:
   group: release-${{ github.event.inputs.tag || github.ref }}
@@ -60,6 +59,7 @@ jobs:
         with:
           ref: ${{ env.SOURCE_REF }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Wait for CI on this commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -74,7 +74,7 @@ jobs:
           # release files; anything else is an untested code change and is refused.
           gate="$sha"
           for hop in 1 2 3; do
-            if gh run list --workflow=ci.yml --commit "$gate" --limit 1 \
+            if gh run list --workflow=ci.yml --event push --commit "$gate" --limit 1 \
                  --json databaseId \
                  --jq 'if length > 0 then "yes" else empty end' | grep -q yes; then
               break
@@ -98,7 +98,7 @@ jobs:
           echo "gating on $gate"
           missing=0
           for attempt in $(seq 1 60); do
-            json="$(gh run list --workflow=ci.yml --commit "$gate" --limit 1 \
+            json="$(gh run list --workflow=ci.yml --event push --commit "$gate" --limit 1 \
               --json status,conclusion 2>/dev/null || echo '[]')"
             status="$(jq -r '.[0].status // "none"' <<<"$json")"
             conclusion="$(jq -r '.[0].conclusion // ""' <<<"$json")"
@@ -138,6 +138,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.SOURCE_REF }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
@@ -179,6 +180,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.SOURCE_REF }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
@@ -220,6 +222,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.SOURCE_REF }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, pinned
         with:
           toolchain: "1.100.0"
@@ -264,12 +267,18 @@ jobs:
       && needs.windows-x64.result == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 20
+    permissions:
+      contents: write
+      # Needed by the build-provenance attestation.
+      id-token: write
+      attestations: write
     steps:
       # Full history: git-cliff needs the previous tag to scope the notes.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.SOURCE_REF }}
           fetch-depth: 0
+          persist-credentials: false
       # Not "assets": that directory exists in the repository (icons, menubar
       # artwork) and a global upload glob would publish the artwork too.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
