@@ -3,6 +3,12 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.7.1] - 2026-12-21
+
+### Fixed
+
+- **storage**: Retry busy database initialization
+
 ## [0.7.0] - 2026-12-20
 
 ### Added
