@@ -42,7 +42,7 @@ publish = false
 accesskit_macos = { path = "patches/accesskit_macos" }
 
 [workspace.dependencies]
-gpui-kit = "=1.0.0"
+gpui-kit = "=1.1.0"
 raw-window-handle = "0.6"
 thiserror = "2.0"
 tracing = "0.1"

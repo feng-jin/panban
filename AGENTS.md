@@ -2,7 +2,7 @@
 
 - Rust 1.100.0 is pinned in `rust-toolchain.toml`; GPUI publishes no MSRV, so
   the pin names the compiler the workspace is validated against.
-- Desktop GUI is GPUI + GPUI Kit (`gpui-kit = "=1.0.0"`). Do not add another
+- Desktop GUI is GPUI + GPUI Kit (`gpui-kit = "=1.1.0"`). Do not add another
   desktop toolkit, WebView, Electron, Tauri, Node or Python runtime. CLI and
   daemon code must not link GPUI.
 - `patches/accesskit_macos` is a vendored copy of accesskit_macos 0.26.3 with
