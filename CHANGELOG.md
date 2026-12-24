@@ -3,6 +3,17 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.8.0] - 2026-12-24
+
+### Added
+
+- **desktop**: Add compact quote layouts and grouped settings
+
+### Fixed
+
+- Harden agent CLI contract and state lifecycle
+- **quotes**: Keep cached prices out of live poll results
+
 ## [0.7.1] - 2026-12-21
 
 ### Fixed
