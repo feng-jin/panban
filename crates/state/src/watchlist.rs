@@ -72,11 +72,19 @@ impl PanBanApp {
             Ok(watchlist) => watchlist,
             Err(error) => {
                 warn!(%error, "received an invalid watchlist snapshot");
-                self.source_error = Some(format!("自选股快照无效：{error}"));
+                self.connection_error = Some(format!("自选股快照无效：{error}"));
+                self.sync_menu();
                 cx.notify();
                 return;
             }
         };
+        self.watchlist_loaded = true;
+        for old in self.watchlist.items() {
+            if !watchlist.contains(&old.symbol) {
+                self.quotes.remove(&old.symbol);
+                self.missing_quotes.remove(&old.symbol);
+            }
+        }
         self.watchlist = watchlist;
         self.watchlist_revision = snapshot.revision;
         self.ensure_selection(cx);
@@ -121,6 +129,9 @@ impl PanBanApp {
         match first {
             Some(symbol) => self.open_detail(symbol, cx),
             None => {
+                if self.panel_kind() == Some(crate::PanelKind::Detail) {
+                    self.dismiss_panel(cx);
+                }
                 self.detail = DetailState::default();
                 cx.notify();
             }
@@ -295,6 +306,7 @@ impl PanBanApp {
                 return;
             }
         };
+        self.missing_quotes.remove(symbol);
         let quote = self.quotes.remove(symbol);
         self.undo_generation = self.undo_generation.wrapping_add(1);
         let undo_generation = self.undo_generation;
@@ -429,19 +441,29 @@ impl PanBanApp {
         }
     }
 
+    pub fn can_open_search(&self) -> bool {
+        self.watchlist_loaded || self.connection_error.is_none()
+    }
+
     /// Opens the add-a-stock palette. The window belongs to a view, so this
     /// only clears the field and asks for it.
     pub fn open_search(&mut self, cx: &mut Context<Self>) {
-        self.search.query.clear();
-        self.search.hits.clear();
-        self.search.error = None;
+        if !self.can_open_search() {
+            self.retry_quotes(cx);
+            return;
+        }
+        if self.panel_kind() != Some(crate::PanelKind::Search) {
+            self.search = crate::SearchState {
+                generation: self.search.generation.wrapping_add(1),
+                ..Default::default()
+            };
+        }
         self.shell.request(UiRequest::OpenSearch);
         cx.notify();
     }
 
     pub fn open_search_from_command(&mut self, cx: &mut Context<Self>) {
         self.show_main_window(cx);
-        self.activate_open_window(cx);
         self.open_search(cx);
     }
 

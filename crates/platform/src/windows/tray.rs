@@ -8,12 +8,12 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, EnableMenuItem, GetCursorPos, GetMessageW, GetSystemMetrics,
-    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_BYCOMMAND, MF_CHECKED,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU,
-    WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, IDI_APPLICATION,
+    IMAGE_ICON, LR_MONOCHROME, LoadIconW, LoadImageW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SM_CXSMICON, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+    TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WNDCLASSW,
 };
 
 use crate::events::{PlatformEvent, push};
@@ -46,8 +46,8 @@ const CMD_QUIT: usize = 7;
 const CMD_SEARCH: usize = 8;
 /// Not a command: marks a separator in the builder below.
 const CMD_SEPARATOR: usize = 0;
-/// Disabled status row; never dispatched.
-const CMD_SUMMARY: usize = 99;
+const CMD_RESTORE: usize = 9;
+const CMD_SUMMARY: usize = 10;
 
 fn wide(text: &str, buffer: &mut [u16]) {
     let mut count = 0;
@@ -76,29 +76,31 @@ unsafe fn show_menu(hwnd: HWND) {
             unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null()) };
             return;
         }
-        let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
+        let disabled = command == CMD_SUMMARY || (command == CMD_SEARCH && !state.can_search);
+        let flags =
+            MF_STRING | if checked { MF_CHECKED } else { 0 } | if disabled { MF_GRAYED } else { 0 };
         wide(label, &mut buffer);
         unsafe { AppendMenuW(menu, flags, command, buffer.as_ptr()) };
     };
 
-    if !state.summary.is_empty() {
-        add(&state.summary, CMD_SUMMARY, false);
-        unsafe { EnableMenuItem(menu, CMD_SUMMARY as u32, MF_BYCOMMAND | MF_GRAYED) };
-    }
+    add(&state.summary, CMD_SUMMARY, false);
     add("", CMD_SEPARATOR, false);
     add(
         if state.visible {
-            "隐藏悬浮窗"
+            "全部收起"
         } else {
             "显示悬浮窗"
         },
         CMD_TOGGLE_WINDOW,
         false,
     );
+    if state.passthrough {
+        add("恢复交互", CMD_RESTORE, false);
+    }
     add("添加自选…", CMD_SEARCH, false);
     add("", CMD_SEPARATOR, false);
     add("始终置顶", CMD_ALWAYS_ON_TOP, state.always_on_top);
-    add("点击穿透", CMD_PASSTHROUGH, state.passthrough);
+    add("鼠标穿透", CMD_PASSTHROUGH, state.passthrough);
     add("锁定位置", CMD_LOCKED, state.locked);
     add("", CMD_SEPARATOR, false);
     add("设置…", CMD_SETTINGS, false);
@@ -129,6 +131,7 @@ unsafe fn show_menu(hwnd: HWND) {
     }
 
     match command {
+        CMD_RESTORE => push(PlatformEvent::RestoreInteraction),
         CMD_TOGGLE_WINDOW => push(PlatformEvent::ToggleMainWindow),
         CMD_ALWAYS_ON_TOP => push(PlatformEvent::ToggleAlwaysOnTop),
         CMD_PASSTHROUGH => push(PlatformEvent::TogglePassthrough),
@@ -235,7 +238,7 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
                     IMAGE_ICON,
                     glyph,
                     glyph,
-                    LR_DEFAULTCOLOR,
+                    LR_MONOCHROME,
                 )
             };
 

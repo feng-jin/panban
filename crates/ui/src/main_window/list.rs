@@ -2,37 +2,32 @@
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable;
-use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::Direction;
 use panban_state::PanBanApp;
-use panban_watchlist::{Board, Symbol};
+use panban_watchlist::Symbol;
 
 use super::MainWindow;
 use super::REORDER_ANIMATION;
 use super::preview::{DragPreview, WatchDrag};
 use crate::format;
 use crate::metrics::MainLayout;
-use crate::rows;
+use crate::rows::QuoteRow;
 use crate::theme;
 
 pub(super) struct Row {
     symbol: Symbol,
-    name: String,
-    code: String,
-    board: String,
-    price: String,
-    change: String,
-    direction: Direction,
+    quote: QuoteRow,
 }
 
 impl MainWindow {
     /// Position of a stock in the current order, for scrolling a row the
     /// keyboard reached into view.
-    fn row_index(&self, symbol: &Symbol, cx: &App) -> Option<usize> {
+    pub(super) fn row_index(&self, symbol: &Symbol, cx: &App) -> Option<usize> {
         self.app
             .read(cx)
             .watchlist
@@ -79,9 +74,7 @@ impl MainWindow {
             return true;
         }
         if matches!(key, "enter" | "space") {
-            self.app
-                .update(cx, |app, cx| app.open_detail(symbol.clone(), cx));
-            crate::detail_window::show(self.app.clone(), cx);
+            crate::detail_window::toggle(self.app.clone(), symbol.clone(), cx);
             return true;
         }
         false
@@ -95,31 +88,31 @@ impl MainWindow {
                 let symbol = item.symbol.clone();
                 let quote = app.quotes.get(&symbol);
                 let direction = quote.map(|q| q.direction()).unwrap_or(Direction::Flat);
+                let warning = app.quote_warning(&symbol);
+                let name = quote
+                    .map(|q| q.name.clone())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| item.name.clone());
+                let price = quote
+                    .map(|q| format::price(q.last))
+                    .unwrap_or_else(|| "--".into());
+                let change = warning
+                    .map(String::from)
+                    .or_else(|| {
+                        quote
+                            .filter(|q| q.has_price() && q.prev_close > 0.)
+                            .map(|q| format::percent(q.change_pct()))
+                    })
+                    .unwrap_or_else(|| "--".into());
                 Row {
-                    code: symbol.code.clone(),
-                    board: symbol
-                        .board()
-                        .map(Board::label)
-                        .unwrap_or("A股")
-                        .to_string(),
-                    name: quote
-                        .map(|q| q.name.clone())
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| item.name.clone()),
-                    price: quote
-                        .map(|q| format::price(q.last))
-                        .unwrap_or_else(|| "--".into()),
-                    change: quote
-                        .map(|q| {
-                            if q.has_price() {
-                                format::percent(q.change_pct())
-                            } else {
-                                "--".to_string()
-                            }
-                        })
-                        .unwrap_or_else(|| "--".into()),
-                    direction,
                     symbol,
+                    quote: QuoteRow {
+                        name,
+                        price,
+                        change,
+                        direction,
+                        delayed: warning.is_some(),
+                    },
                 }
             })
             .collect()
@@ -132,7 +125,8 @@ impl MainWindow {
         row: Row,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.app.read(cx).detail.symbol.as_ref() == Some(&row.symbol);
+        let selected = self.app.read(cx).detail_window().is_some()
+            && self.app.read(cx).detail.symbol.as_ref() == Some(&row.symbol);
         let row_count = self.app.read(cx).watchlist.len();
         let style = self.app.read(cx).settings.display_style;
         let symbol = row.symbol.clone();
@@ -142,16 +136,10 @@ impl MainWindow {
         let click_symbol = symbol.clone();
         let menu_symbol = symbol.clone();
         let menu_app = self.app.clone();
-        let menu_width = layout.menu_width;
-        let board = (!layout.compact).then_some(row.board.clone());
         let drag = WatchDrag {
-            symbol: row.symbol.clone(),
-            name: row.name.clone(),
-            price: row.price.clone(),
-            change: row.change.clone(),
-            direction: row.direction,
+            symbol: symbol.clone(),
+            quote: row.quote.clone(),
         };
-        let row_text = rows::RowText::from_layout(&layout);
         let view = cx.entity();
         let key_view = view.clone();
         let key_symbol = symbol.clone();
@@ -162,12 +150,13 @@ impl MainWindow {
                 let handle = cx.focus_handle().tab_stop(true);
                 // Tab can reach a row that is scrolled out of the two visible
                 // slots, so bringing it into view is part of focusing it.
-                let reveal = view.clone();
+                let reveal = view.downgrade();
                 let target = symbol.clone();
                 let subscription = window.on_focus_in(&handle, cx, move |_, cx| {
-                    let view = reveal.read(cx);
-                    if let Some(index) = view.row_index(&target, cx) {
-                        view.scroll.scroll_to_item(index);
+                    if let Some(view) = reveal.upgrade()
+                        && let Some(index) = view.read(cx).row_index(&target, cx)
+                    {
+                        view.read(cx).scroll.scroll_to_item(index);
                     }
                 });
                 (handle, subscription)
@@ -177,7 +166,10 @@ impl MainWindow {
         // Only keyboard focus draws the ring: a click focuses the row without
         // leaving a frame around it.
         let focus_visible = focus.is_focused(window) && window.last_input_was_keyboard();
-        let label = format!("{} {} {}", row.name, row.price, row.change);
+        let label = format!(
+            "{} {} {}",
+            row.quote.name, row.quote.price, row.quote.change
+        );
 
         let row = div()
             .id(row_id)
@@ -192,30 +184,28 @@ impl MainWindow {
                     cx.stop_propagation();
                 }
             })
-            // The list clips its rows, so the ring only shows in the 1px gap
-            // between them. Tinting the row keeps the keyboard cursor legible
-            // in a 150px window; a pointer click never draws either.
-            .when(focus_visible, |this| {
-                this.bg(cx.theme().secondary).focus_ring_style(window, cx)
+            // Keep keyboard focus inside the row, including at the scroll edges.
+            .border_1()
+            .border_color(if focus_visible {
+                cx.theme().ring
+            } else {
+                transparent_black()
             })
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_between()
-            .px(px(layout.row_pad))
+            .px(px(layout.row_pad - 1.))
             .h(px(layout.row))
             .rounded(px(layout.row_radius))
             .cursor(CursorStyle::PointingHand)
-            .when(selected, |this| this.bg(cx.theme().secondary_hover))
+            .when(selected, |this| this.bg(cx.theme().accent))
             .when(self.drag.source.as_ref() == Some(&symbol), |this| {
                 this.opacity(0.3)
             })
             .hover(|style| style.bg(cx.theme().secondary_hover))
             .on_click(cx.listener(move |this, _, _window, cx| {
-                let symbol = click_symbol.clone();
-                // Drill into the stock inside this window; no second window.
-                this.app.update(cx, |app, cx| app.open_detail(symbol, cx));
-                crate::detail_window::show(this.app.clone(), cx);
+                crate::detail_window::toggle(this.app.clone(), click_symbol.clone(), cx);
             }))
             .on_drag(drag, move |drag, _, _, cx| {
                 // Capture the order before anything moves: the drop animation
@@ -237,14 +227,8 @@ impl MainWindow {
                     cx.notify();
                 });
                 cx.new(|_| DragPreview {
-                    name: drag.name.clone(),
-                    code: drag.symbol.code.clone(),
-                    price: drag.price.clone(),
-                    change: drag.change.clone(),
-                    direction: drag.direction,
+                    drag: drag.clone(),
                     style,
-                    font_size: row_text.name,
-                    width: layout.preview_width,
                 })
             })
             .on_drag_move(
@@ -255,66 +239,10 @@ impl MainWindow {
             .on_drop(cx.listener(move |this, dragged: &WatchDrag, _, cx| {
                 this.finish_drag(dragged, index, cx);
             }))
-            .child(rows::identity(cx, row.name, row.code, board, row_text))
-            .child(rows::values(
-                cx,
-                row.price,
-                row.change,
-                row.direction,
-                style,
-                row_text,
-            ))
-            .context_menu(move |menu, _, _| {
-                let detail_app = menu_app.clone();
-                let detail_symbol = menu_symbol.clone();
-                let front_app = menu_app.clone();
-                let front_symbol = menu_symbol.clone();
-                let up_app = menu_app.clone();
-                let up_symbol = menu_symbol.clone();
-                let down_app = menu_app.clone();
-                let down_symbol = menu_symbol.clone();
-                let remove_app = menu_app.clone();
-                let remove_symbol = menu_symbol.clone();
-                menu.min_w(px(menu_width))
-                    .max_w(px(menu_width))
-                    .item(PopupMenuItem::new("查看详情").on_click(move |_, _, cx| {
-                        detail_app.update(cx, |app, cx| app.open_detail(detail_symbol.clone(), cx));
-                        crate::detail_window::show(detail_app.clone(), cx);
-                    }))
-                    .item(
-                        PopupMenuItem::new("移到最前")
-                            .disabled(index == 0)
-                            .on_click(move |_, _, cx| {
-                                front_app.update(cx, |app, cx| {
-                                    app.move_symbol_to_index(&front_symbol, 0, cx);
-                                });
-                            }),
-                    )
-                    .item(PopupMenuItem::new("上移").disabled(index == 0).on_click(
-                        move |_, _, cx| {
-                            up_app.update(cx, |app, cx| {
-                                app.nudge_symbol(&up_symbol, -1, cx);
-                            });
-                        },
-                    ))
-                    .item(
-                        PopupMenuItem::new("下移")
-                            .disabled(index + 1 >= row_count)
-                            .on_click(move |_, _, cx| {
-                                down_app.update(cx, |app, cx| {
-                                    app.nudge_symbol(&down_symbol, 1, cx);
-                                });
-                            }),
-                    )
-                    .item(PopupMenuItem::separator())
-                    .item(
-                        PopupMenuItem::new("移除自选")
-                            .danger()
-                            .on_click(move |_, _, cx| {
-                                remove_app
-                                    .update(cx, |app, cx| app.remove_symbol(&remove_symbol, cx));
-                            }),
-                    )
+            .child(row.quote.render(&symbol.code, layout, style, cx))
+            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                open_menu(menu_app.clone(), menu_symbol.clone(), index, row_count, cx);
+                cx.stop_propagation();
             });
 
         let Some(offset) = self.drag.slide.get(&symbol).copied() else {
@@ -347,29 +275,44 @@ impl MainWindow {
         self.row_focus.retain(|symbol, _| live.contains(symbol));
         if rows.is_empty() {
             let app = self.app.clone();
+            let state = app.read(cx);
+            let failed = state.connection_error.is_some();
+            let loading = !state.watchlist_loaded && !failed;
+            let label = if failed {
+                "自选加载失败 · 重试"
+            } else {
+                "＋ 添加自选"
+            };
             return div()
                 .flex_1()
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(layout.body_side + 4.0))
-                // The floating window is 90px tall in its compact profile: the
-                // Kit's `Empty` brings padding this strip cannot afford, so the
-                // message is a plain label and the button follows it directly.
-                .child(
-                    theme::caption(cx.theme().muted_foreground, "还没有自选股")
-                        .text_size(rems(layout.empty_rem)),
-                )
-                .child(
-                    Button::new("empty-add")
-                        .label("添加自选")
-                        .small()
-                        .primary()
-                        .on_click(cx.listener(move |_this, _, _, cx| {
-                            app.update(cx, |app, cx| app.open_search(cx));
-                        })),
-                )
+                .when(loading, |this| {
+                    this.child(theme::caption(cx.theme().muted_foreground, "读取自选…").text_sm())
+                })
+                .when(!loading, |this| {
+                    this.child(
+                        Button::new("empty-add")
+                            .label(label)
+                            .small()
+                            .ghost()
+                            .text_color(if failed {
+                                cx.theme().warning_foreground
+                            } else {
+                                cx.theme().primary
+                            })
+                            .on_click(move |_, _, cx| {
+                                app.update(cx, |app, cx| {
+                                    if failed {
+                                        app.retry_quotes(cx);
+                                    } else {
+                                        app.open_search(cx);
+                                    }
+                                })
+                            }),
+                    )
+                })
                 .into_any_element();
         }
 
@@ -414,4 +357,133 @@ impl MainWindow {
         }
         list.into_any_element()
     }
+}
+
+// GPUI Kit's inline context menu is clipped by a two-row host. Give the same
+// semantic menu a small window so all actions (including remove) are reachable.
+struct MenuWindow {
+    menu: Entity<PopupMenu>,
+    _dismiss: Subscription,
+}
+
+impl Render for MenuWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.menu.clone()
+    }
+}
+
+const MENU_ROW: f32 = 25.;
+
+fn menu_action(
+    label: &'static str,
+    shortcut: Option<&'static str>,
+    destructive: bool,
+) -> PopupMenuItem {
+    let hint =
+        shortcut.map(|key| Kbd::format(&Keystroke::parse(key).expect("known menu shortcut")));
+    PopupMenuItem::element(move |_, cx| {
+        div()
+            .w_full()
+            .h(px(MENU_ROW))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(11.5))
+            .when(destructive, |this| this.text_color(cx.theme().danger))
+            .child(label)
+            .when_some(hint.clone(), |this, hint| {
+                this.child(div().text_size(px(10.5)).child(hint))
+            })
+    })
+    .accessibility_label(label)
+}
+
+fn open_menu(app: Entity<PanBanApp>, symbol: Symbol, index: usize, row_count: usize, cx: &mut App) {
+    let state = app.read(cx);
+    let bounds =
+        crate::window_shell::beside_main(state, size(px(160.), px(5. * MENU_ROW + 44.)), cx);
+    let options =
+        crate::window_shell::panel_options("自选操作", bounds, state.settings.always_on_top);
+    let name = state
+        .watchlist
+        .get(&symbol)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| symbol.code.clone());
+    crate::window_shell::open_panel(
+        app,
+        panban_state::PanelKind::Menu,
+        options,
+        cx,
+        move |menu_app, window, cx| {
+            let menu_symbol = symbol;
+            let menu = PopupMenu::build(window, cx, |menu, _, _| {
+                let detail_app = menu_app.clone();
+                let detail_symbol = menu_symbol.clone();
+                let front_app = menu_app.clone();
+                let front_symbol = menu_symbol.clone();
+                let up_app = menu_app.clone();
+                let up_symbol = menu_symbol.clone();
+                let down_app = menu_app.clone();
+                let down_symbol = menu_symbol.clone();
+                let remove_app = menu_app.clone();
+                let remove_symbol = menu_symbol.clone();
+                menu.min_w(px(158.))
+                    .max_w(px(158.))
+                    .accessibility_label("自选操作")
+                    .label(name)
+                    .item(menu_action("查看详情", Some("enter"), false).on_click(
+                        move |_, _, cx| {
+                            detail_app
+                                .update(cx, |app, cx| app.open_detail(detail_symbol.clone(), cx));
+                            crate::detail_window::show(detail_app.clone(), cx);
+                        },
+                    ))
+                    .item(PopupMenuItem::separator())
+                    .item(
+                        menu_action("移到最前", None, false)
+                            .disabled(index == 0)
+                            .on_click(move |_, _, cx| {
+                                front_app.update(cx, |app, cx| {
+                                    app.move_symbol_to_index(&front_symbol, 0, cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        menu_action("上移", Some("alt-up"), false)
+                            .disabled(index == 0)
+                            .on_click(move |_, _, cx| {
+                                up_app.update(cx, |app, cx| {
+                                    app.nudge_symbol(&up_symbol, -1, cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        menu_action("下移", Some("alt-down"), false)
+                            .disabled(index + 1 >= row_count)
+                            .on_click(move |_, _, cx| {
+                                down_app.update(cx, |app, cx| {
+                                    app.nudge_symbol(&down_symbol, 1, cx);
+                                });
+                            }),
+                    )
+                    .item(PopupMenuItem::separator())
+                    .item(
+                        menu_action("移除自选", None, true).on_click(move |_, _, cx| {
+                            remove_app.update(cx, |app, cx| app.remove_symbol(&remove_symbol, cx));
+                        }),
+                    )
+            });
+            window.focus(&menu.focus_handle(cx), cx);
+            let handle = window.window_handle();
+            let dismiss = cx.subscribe(&menu, move |_, _, _: &DismissEvent, cx| {
+                if menu_app.read(cx).panel_handle() == Some(handle) {
+                    menu_app.update(cx, |app, cx| app.dismiss_panel(cx));
+                }
+            });
+            MenuWindow {
+                menu,
+                _dismiss: dismiss,
+            }
+        },
+    );
 }

@@ -2,7 +2,7 @@
 //!
 //! GPUI Kit owns the query field and fixed-height virtualized results.
 //! PanBanApp owns the remote search and the watchlist; rows add the
-//! stock-specific presentation and the open-detail / add-remove actions.
+//! stock-specific presentation. Clicking anywhere or pressing Enter confirms the same action.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -18,11 +18,14 @@ use panban_state::PanBanApp;
 use panban_watchlist::{Board, Symbol};
 
 use crate::theme;
-use tracing::{error, info};
 
 const WIDTH: f32 = 320.0;
-const HEIGHT: f32 = 300.0;
-const ROW_HEIGHT: f32 = 44.0;
+const HEADER_HEIGHT: f32 = 42.;
+const ROW_HEIGHT: f32 = 38.;
+const FOOTER_HEIGHT: f32 = 30.;
+const RESULTS_PADDING: f32 = 4.;
+// The default frame holds five complete results and a one-point outer border.
+const HEIGHT: f32 = HEADER_HEIGHT + 5. * ROW_HEIGHT + 2. * RESULTS_PADDING + FOOTER_HEIGHT + 2.;
 
 #[derive(Clone, PartialEq, Eq)]
 struct SearchModel {
@@ -31,6 +34,7 @@ struct SearchModel {
     loading: bool,
     error: Option<String>,
     watchlist: Vec<Symbol>,
+    write_failed: bool,
 }
 
 impl SearchModel {
@@ -40,6 +44,7 @@ impl SearchModel {
             hits: app.search.hits.clone(),
             loading: app.search.loading,
             error: app.search.error.clone(),
+            write_failed: app.watchlist_error.is_some(),
             watchlist: app
                 .watchlist
                 .items()
@@ -69,15 +74,11 @@ pub struct SearchWindow {
     _observe: Subscription,
     _query: Subscription,
     _keys: Subscription,
-    _deactivate: Subscription,
+    added: Option<Symbol>,
 }
 
 impl SearchWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        if let Some(native) = crate::window_shell::adopt(window, "search") {
-            let handle = window.window_handle();
-            app.update(cx, |app, _| app.attach_search_window(native, handle));
-        }
         let search_id = window.window_handle().window_id();
         let query = cx.new(|cx| InputState::new(window, cx));
         query.update(cx, |input, cx| {
@@ -86,12 +87,18 @@ impl SearchWindow {
         let model = SearchModel::new(app.read(cx));
         let input_loading = model.loading;
         let scroll = UniformListScrollHandle::new();
-        let observe = cx.observe(&app, |this, app, cx| {
+        let observe = cx.observe_in(&app, window, |this, app, window, cx| {
             let model = SearchModel::new(app.read(cx));
+            if this.input_loading != model.loading {
+                this.input_loading = model.loading;
+                this.query
+                    .update(cx, |input, cx| input.set_loading(model.loading, window, cx));
+            }
             if this.model != model {
                 let reset_results =
                     this.model.query != model.query || this.model.hits != model.hits;
                 if reset_results {
+                    this.added = None;
                     this.selected = 0;
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 }
@@ -110,12 +117,6 @@ impl SearchWindow {
                 this.app.update(cx, |app, cx| app.search(query, cx));
             });
 
-        let app_for_close = app.clone();
-        window.on_window_should_close(cx, move |_window, cx| {
-            app_for_close.update(cx, |app, _| app.clear_search_window(search_id));
-            true
-        });
-
         let focus = query.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         let key_app = app.clone();
@@ -127,7 +128,6 @@ impl SearchWindow {
             let close_shortcut =
                 event.keystroke.key == "w" && event.keystroke.modifiers.secondary(cx);
             if event.keystroke.key == "escape" || close_shortcut {
-                key_app.update(cx, |app, _| app.clear_search_window(search_id));
                 crate::window_shell::close_later_and_refocus(window, key_app.clone(), cx);
                 cx.stop_propagation();
                 return;
@@ -145,26 +145,11 @@ impl SearchWindow {
                     cx.stop_propagation();
                 }
                 "enter" => {
-                    let _ = search_view.update(cx, |this, cx| {
-                        Self::confirm(&this.app, this.selected, window, cx)
-                    });
+                    let _ =
+                        search_view.update(cx, |this, cx| this.confirm(this.selected, window, cx));
                     cx.stop_propagation();
                 }
                 _ => {}
-            }
-        });
-        let deactivate_app = app.clone();
-        let deactivate = cx.observe_window_activation(window, move |_, window, cx| {
-            if window.is_window_active() {
-                return;
-            }
-            let is_current = deactivate_app
-                .read(cx)
-                .search_window()
-                .is_some_and(|handle| handle.window_id() == search_id);
-            if is_current {
-                deactivate_app.update(cx, |app, _| app.clear_search_window(search_id));
-                crate::window_shell::close_later(window, cx);
             }
         });
         Self {
@@ -177,7 +162,7 @@ impl SearchWindow {
             _observe: observe,
             _query: query_subscription,
             _keys: keys,
-            _deactivate: deactivate,
+            added: None,
         }
     }
 
@@ -192,20 +177,34 @@ impl SearchWindow {
         cx.notify();
     }
 
-    fn confirm(app: &Entity<PanBanApp>, index: usize, window: &mut Window, cx: &mut App) {
-        let open_existing = app.update(cx, |app, cx| app.confirm_search_hit(index, cx));
-        if open_existing {
-            crate::detail_window::show(app.clone(), cx);
-            app.update(cx, |app, _| {
-                app.clear_search_window(window.window_handle().window_id())
-            });
-            crate::window_shell::close_later(window, cx);
+    fn confirm(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(symbol) = self
+            .app
+            .read(cx)
+            .search
+            .hits
+            .get(index)
+            .map(|hit| hit.symbol.clone())
+        else {
+            return;
+        };
+        if self
+            .app
+            .update(cx, |app, cx| app.confirm_search_hit(index, cx))
+        {
+            crate::detail_window::show(self.app.clone(), cx);
+        } else if self.app.read(cx).watchlist.contains(&symbol) {
+            self.added = Some(symbol);
+            let focus = self.query.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            self.query
+                .update(cx, |input, cx| input.select_all(window, cx));
+            cx.notify();
         }
     }
 
     fn item(
         view: &Entity<Self>,
-        app: &Entity<PanBanApp>,
         hit: SearchHit,
         added: bool,
         selected: bool,
@@ -219,27 +218,23 @@ impl SearchWindow {
             hit.symbol.code,
             hit.board.map(Board::label).unwrap_or("A股")
         );
-        let open_app = app.clone();
-        let open_symbol = hit.symbol.clone();
-        let toggle_app = app.clone();
-        let toggle_hit = hit.clone();
-        let confirm_app = app.clone();
+        let confirm_view = view.clone();
+        let action = if added { "查看" } else { "添加" };
         let hover_view = view.clone();
 
         div()
             .id(SharedString::from(format!("search-row-{identity}")))
             .role(Role::ListBoxOption)
-            .aria_label(hit.name.clone())
+            .aria_label(format!("{action} {}", hit.name))
             .aria_selected(selected)
             .w_full()
             .h(px(ROW_HEIGHT))
-            .px_2()
-            .py_1p5()
+            .px(px(10.))
             .rounded(palette.radius)
             .flex()
             .items_center()
             .gap_2p5()
-            .cursor_default()
+            .cursor(CursorStyle::PointingHand)
             .bg(if selected {
                 palette.selection
             } else {
@@ -256,66 +251,29 @@ impl SearchWindow {
                 }
             })
             .on_click(move |_, window, cx| {
-                Self::confirm(&confirm_app, index, window, cx);
+                confirm_view.update(cx, |this, cx| this.confirm(index, window, cx));
             })
             .child(
                 div()
-                    .id(SharedString::from(format!("search-open-{identity}")))
                     .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
+                    .min_w(px(0.))
                     .flex()
                     .items_center()
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        open_app.update(cx, |app, cx| app.open_detail(open_symbol.clone(), cx));
-                        crate::detail_window::show(open_app.clone(), cx);
-                    })
+                    .gap_2()
+                    .overflow_hidden()
+                    .child(theme::text(name).text_size(px(12.)).truncate())
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                theme::text(name.clone())
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(theme::caption(palette.muted, subtitle.clone()).text_xs()),
+                        theme::digits(subtitle, palette.muted)
+                            .text_size(px(10.5))
+                            .flex_shrink_0(),
                     ),
             )
             .child(
-                Button::new(SharedString::from(format!("search-toggle-{identity}")))
-                    .ghost()
-                    .xsmall()
-                    .compact()
-                    .size(px(22.0))
-                    .icon(if added {
-                        IconName::Minus
-                    } else {
-                        IconName::Plus
-                    })
-                    .text_color(if added { palette.muted } else { palette.accent })
-                    // No tooltip: the Kit draws one as a popup window,
-                    // and dismissing it while the palette closes aborts
-                    // AppKit. The accessible name states the action.
-                    .accessibility_label(if added {
-                        "移除自选"
-                    } else {
-                        "添加自选"
-                    })
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        toggle_app.update(cx, |app, cx| {
-                            if added {
-                                app.remove_symbol(&toggle_hit.symbol, cx);
-                            } else {
-                                app.add_symbol(&toggle_hit, cx);
-                            }
-                        });
-                    }),
+                theme::caption(
+                    if added { palette.muted } else { palette.accent },
+                    if added { "✓ 查看" } else { "＋ 添加" },
+                )
+                .text_size(px(10.5)),
             )
     }
 
@@ -357,9 +315,7 @@ impl SearchWindow {
             let message = match error {
                 Some(error) => Some(error),
                 None if loading => Some("搜索中…".to_string()),
-                None if query.trim().is_empty() => {
-                    Some("输入代码、名称或拼音，回车添加".to_string())
-                }
+                None if query.trim().is_empty() => Some("试试输入「银行」或「600519」".to_string()),
                 None => Some("没有找到匹配的股票".to_string()),
             };
             let mut empty = Empty::new().header(
@@ -393,7 +349,6 @@ impl SearchWindow {
         }
 
         let view = cx.entity();
-        let list_app = self.app.clone();
         container
             .child(
                 uniform_list("search-result-list", items.len(), move |range, _, cx| {
@@ -402,7 +357,6 @@ impl SearchWindow {
                             let (hit, added) = items[index].clone();
                             Self::item(
                                 &view,
-                                &list_app,
                                 hit,
                                 added,
                                 index == view.read(cx).selected,
@@ -413,106 +367,96 @@ impl SearchWindow {
                         .collect::<Vec<_>>()
                 })
                 .size_full()
-                .p_1()
+                .p(px(RESULTS_PADDING))
                 .track_scroll(&self.scroll),
             )
             .child(Scrollbar::vertical(&self.scroll))
     }
 
-    fn header(&self, _cx: &mut Context<Self>) -> impl IntoElement {
-        let app = self.app.clone();
-        div()
-            .h(px(crate::window_shell::HEADER_HEIGHT))
-            .pl_4()
-            .pr_2p5()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .id("search-titlebar")
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .window_control_area(WindowControlArea::Drag)
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                    .child(
-                        theme::text("添加自选")
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    ),
-            )
-            .child(
-                theme::close_button("search-close").on_click(move |_, window, cx| {
-                    app.update(cx, |app, _| {
-                        app.clear_search_window(window.window_handle().window_id())
-                    });
-                    crate::window_shell::close_later_and_refocus(window, app.clone(), cx);
-                }),
-            )
-    }
-
     fn footer(&self, cx: &App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        h_flex()
+        let state = self.app.read(cx);
+        let message = if self.model.write_failed {
+            Some((
+                "自选操作失败，请在悬浮窗查看".to_owned(),
+                cx.theme().warning_foreground,
+            ))
+        } else {
+            self.added
+                .as_ref()
+                .and_then(|s| state.watchlist.get(s))
+                .map(|item| (format!("已添加 {}", item.name), cx.theme().primary))
+        };
+        let mut bar = h_flex()
             .flex_shrink_0()
             .items_center()
             .gap_2()
-            .px_5()
-            .py_2p5()
+            .px_3()
+            .h(px(FOOTER_HEIGHT))
+            .border_t_1()
+            .border_color(cx.theme().border)
             .text_xs()
-            .text_color(muted)
-            .child(Kbd::label("↑↓"))
-            .child(theme::caption(muted, "选择").text_xs())
-            .child(Kbd::label("Enter"))
-            .child(theme::caption(muted, "添加/查看").text_xs())
+            .text_color(muted);
+        if let Some((msg, color)) = message {
+            bar = bar.child(theme::caption(color, msg).text_size(px(10.5)).truncate());
+        } else {
+            bar = bar
+                .child(Kbd::label("↑↓"))
+                .child(theme::caption(muted, "选择").text_size(px(10.5)))
+                .child(Kbd::label("↵"))
+                .child(theme::caption(muted, "添加或查看").text_size(px(10.5)));
+        }
+        bar.child(div().flex_1())
             .child(Kbd::label("Esc"))
-            .child(theme::caption(muted, "关闭").text_xs())
+            .child(theme::caption(muted, "关闭").text_size(px(10.5)))
     }
 }
 
 impl Render for SearchWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.input_loading != self.model.loading {
-            self.input_loading = self.model.loading;
-            let loading = self.input_loading;
-            self.query
-                .update(cx, |input, cx| input.set_loading(loading, window, cx));
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .flex()
             .flex_col()
             .rounded(cx.theme().radius_lg)
             .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
             .overflow_hidden()
-            .child(self.header(cx))
             .child(
-                div()
+                h_flex()
                     .flex_shrink_0()
-                    .px_3()
+                    .items_center()
+                    .h(px(HEADER_HEIGHT))
+                    .px(px(12.))
+                    .gap_2()
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
-                        Input::new(&self.query)
-                            .small()
-                            .aria_label("代码、名称或拼音")
-                            .appearance(false)
-                            .p_0()
-                            .prefix(
-                                Icon::new(IconName::Search).text_color(cx.theme().muted_foreground),
-                            ),
-                    ),
+                        div().flex_1().min_w(px(0.)).child(
+                            Input::new(&self.query)
+                                .aria_label("代码、名称或拼音")
+                                .appearance(false)
+                                .text_size(px(13.))
+                                .p_0()
+                                .prefix(
+                                    Icon::new(IconName::Search)
+                                        .text_color(cx.theme().muted_foreground),
+                                ),
+                        ),
+                    )
+                    .child(theme::close_button("search-close").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            crate::window_shell::close_later_and_refocus(
+                                window,
+                                this.app.clone(),
+                                cx,
+                            );
+                        },
+                    ))),
             )
             .child(self.results(cx))
             .child(self.footer(cx))
-            .with_animation(
-                "search-panel-enter",
-                Animation::new(crate::window_shell::PANEL_ENTER).with_easing(ease_out_quint()),
-                |panel, delta| panel.opacity(delta),
-            )
     }
 }
 
@@ -567,53 +511,30 @@ pub(crate) fn adjacent_bounds(
 
 /// Opens the palette, or brings it forward when it is already open.
 pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
-    if let Some(handle) = app.read(cx).search_window() {
-        if handle
+    if let Some(handle) = app.read(cx).search_window()
+        && handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
             .is_ok()
-        {
-            return;
-        }
-        app.update(cx, |app, _| app.release_closed_window(handle.window_id()));
+    {
+        return;
     }
-
-    let window_size = size(px(WIDTH), px(HEIGHT));
-    let main_bounds = app.read(cx).stored_main_window.map(|window| {
-        Bounds::new(
-            point(px(window.x as f32), px(window.y as f32)),
-            size(px(window.width as f32), px(window.height as f32)),
-        )
-    });
-    let displays: Vec<Bounds<Pixels>> = cx
-        .displays()
-        .iter()
-        .map(|display| display.visible_bounds())
-        .collect();
-    let bounds = main_bounds
-        .filter(|_| !displays.is_empty())
-        .map(|main| adjacent_bounds(main, window_size, &displays))
-        .unwrap_or_else(|| Bounds::centered(None, window_size, cx));
-    info!("opening the search window");
-    let floating = app.read(cx).settings.always_on_top;
-    let options = crate::window_shell::panel_options("盘伴 添加自选", bounds, floating);
-
-    cx.activate(true);
-    let app_for_window = app.clone();
-    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| SearchWindow::new(app_for_window, window, cx))
-    });
-    cx.spawn(async move |cx| match opened.await {
-        Ok((handle, _view)) => {
-            let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
-        }
-        Err(error) => error!(%error, "failed to open the search window"),
-    })
-    .detach();
+    let state = app.read(cx);
+    let bounds = crate::window_shell::beside_main(state, size(px(WIDTH), px(HEIGHT)), cx);
+    let options =
+        crate::window_shell::panel_options("盘伴 添加自选", bounds, state.settings.always_on_top);
+    crate::window_shell::open_panel(
+        app,
+        panban_state::PanelKind::Search,
+        options,
+        cx,
+        SearchWindow::new,
+    );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::adjacent_bounds;
+    use super::{HEIGHT, WIDTH, adjacent_bounds};
+    use crate::metrics::MainLayout;
     use gpui_kit::{Bounds, point, px, size};
 
     fn display() -> Bounds<gpui_kit::Pixels> {
@@ -621,14 +542,18 @@ mod tests {
     }
 
     fn main_at(x: f32, y: f32) -> Bounds<gpui_kit::Pixels> {
-        Bounds::new(point(px(x), px(y)), size(px(150.0), px(98.0)))
+        let layout = MainLayout::COMPACT;
+        Bounds::new(
+            point(px(x), px(y)),
+            size(px(layout.width), px(layout.window_height() as f32)),
+        )
     }
 
     #[test]
     fn a_right_hand_main_window_opens_the_palette_on_its_left() {
         let bounds = adjacent_bounds(
             main_at(1742.0, 58.0),
-            size(px(320.0), px(360.0)),
+            size(px(WIDTH), px(HEIGHT)),
             &[display()],
         );
         assert_eq!(f32::from(bounds.origin.x), 1410.0);
@@ -639,7 +564,7 @@ mod tests {
     fn a_left_hand_main_window_opens_the_palette_on_its_right() {
         let bounds = adjacent_bounds(
             main_at(28.0, 58.0),
-            size(px(320.0), px(360.0)),
+            size(px(WIDTH), px(HEIGHT)),
             &[display()],
         );
         assert_eq!(f32::from(bounds.origin.x), 190.0);
@@ -649,10 +574,10 @@ mod tests {
     fn the_palette_stays_inside_the_visible_display() {
         let bounds = adjacent_bounds(
             main_at(1742.0, 1000.0),
-            size(px(320.0), px(360.0)),
+            size(px(WIDTH), px(HEIGHT)),
             &[display()],
         );
-        assert_eq!(f32::from(bounds.origin.y), 708.0);
+        assert_eq!(f32::from(bounds.origin.y), 796.0);
         assert!(f32::from(bounds.origin.x) >= 12.0);
         assert!(f32::from(bounds.origin.x + bounds.size.width) <= 1908.0);
     }

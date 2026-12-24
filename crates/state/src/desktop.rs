@@ -38,11 +38,11 @@ impl Default for DesktopSettings {
             opacity: 1.0,
             detail_opacity: 1.0,
             passthrough: false,
-            compact: true,
+            compact: false,
             locked: false,
             display_style: crate::DisplayStyle::Discreet,
             compact_width: 150.0,
-            standard_width: 248.0,
+            standard_width: 192.0,
             launch_at_login: false,
         }
     }

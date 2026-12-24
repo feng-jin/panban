@@ -38,7 +38,7 @@ fn main() {
         .expect("tokio runtime");
     let _runtime = runtime.enter();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(panban_ui::DesktopAssets)
         .run(|cx| {
             gpui_kit::init(cx);
             panban_ui::init(cx);

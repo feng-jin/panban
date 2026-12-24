@@ -9,7 +9,7 @@
 //!
 //! Values are written as `0xRRGGBBAA`, the format GPUI's `rgba()` takes.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
@@ -18,22 +18,20 @@ use gpui_kit::*;
 use panban_core::Direction;
 use panban_state::DisplayStyle;
 
-/// Panel surface. Alpha is deliberate: the window itself is transparent so the
-/// desktop shows through the glass. This is the theme's `background` role.
-const PANEL: u32 = 0x15171CFA;
+/// Solid panels keep quotes legible. Only the user's opacity setting lets the desktop through.
+const PANEL: u32 = 0x1C1E22FF;
 /// Floating menus sit above the glass surface.
-const MENU: u32 = 0x1E2129FA;
+const MENU: u32 = 0x27292EFF;
 /// Amber wash behind warnings (click-through, hotkey failure) and status chips.
 const WARN_TINT: u32 = 0xE8B15C1F;
-const SURFACE: u32 = 0xFFFFFF0A;
+const SURFACE: u32 = 0x27292EFF;
 const SURFACE_HOVER: u32 = 0xFFFFFF14;
-const HAIRLINE: u32 = 0xFFFFFF14;
-const TEXT: u32 = 0xEDEFF3FF;
-const TEXT_MUTED: u32 = 0x8C93A0FF;
-const ACCENT: u32 = 0x6F87F5FF;
-/// Accent at 18%: the background of a selected row, quiet enough to sit under
-/// text and strong enough to differ from a plain hover.
-const ACCENT_TINT: u32 = 0x6F87F52E;
+const HAIRLINE: u32 = 0xFFFFFF17;
+const TEXT: u32 = 0xE2E4E8FF;
+const TEXT_MUTED: u32 = 0xA0A6AFFF;
+const ACCENT: u32 = 0x8EB9FFFF;
+/// Selected row and toolbar background.
+const ACCENT_TINT: u32 = 0x6BA5FF1E;
 /// A-share convention: rising is red.
 const UP: u32 = 0xF0564AFF;
 /// A-share convention: falling is green.
@@ -48,50 +46,59 @@ const CROSSHAIR: u32 = 0xFFFFFF40;
 const AVG_LINE: u32 = 0xE8C558FF;
 /// Daily-K MA5, MA10, MA20 and MA60, matching the common desktop chart palette.
 const MA_COLORS: [u32; 4] = [0x6E9EFFFF, AVG_LINE, 0xD685E8FF, 0x7DA95CFF];
-const RADIUS_PANEL: f32 = 14.0;
+const RADIUS_PANEL: f32 = 13.0;
 const RADIUS_CONTROL: f32 = 8.0;
 
-/// GPUI Kit picks the right monospace family per platform (Menlo on macOS,
-/// Consolas on Windows). Cache it so the price columns do not hard-code Menlo
-/// and silently fall back on Windows.
-static MONO_FAMILY: OnceLock<SharedString> = OnceLock::new();
+/// Use the UI font's tabular figures for quotes, times and codes.
+static FIGURES: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
 
-/// Installs PanBan's palette into the Kit's theme. Every window is rendered
-/// after this runs, so the roles are resolved once per process.
+/// Install semantic colors at launch and on a system appearance change.
 pub fn install(cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
+    let mode = ThemeMode::from(cx.window_appearance());
+    Theme::change(mode, None, cx);
+    let color = |dark, light| Hsla::from(rgba(if mode.is_dark() { dark } else { light }));
     Theme::update(cx, |theme| {
         theme.radius = px(RADIUS_CONTROL);
         theme.radius_lg = px(RADIUS_PANEL);
+        theme.window_radius = px(crate::metrics::MainLayout::STANDARD.radius);
         theme.font_size = px(12.0);
 
-        let accent = Hsla::from(rgba(ACCENT));
+        let accent = color(ACCENT, 0x2163BBFF);
+        let control = color(0x4B8BF4FF, 0x397EE0FF);
+        let track = color(0x36393FFF, 0xE6E8ECFF);
         theme.colors.primary = accent;
         theme.colors.primary_hover = accent.lighten(0.06);
         theme.colors.primary_active = accent.darken(0.06);
-        theme.colors.primary_foreground = Hsla::from(rgba(0xFFFFFFFF));
-        theme.colors.button_primary = accent;
-        theme.colors.button_primary_hover = accent.lighten(0.06);
-        theme.colors.button_primary_active = accent.darken(0.06);
+        theme.colors.primary_foreground = color(PANEL, 0xFFFFFFFF);
+        theme.colors.button_primary = control;
+        theme.colors.button_primary_hover = control.lighten(0.06);
+        theme.colors.button_primary_active = control.darken(0.06);
         theme.colors.button_primary_foreground = Hsla::from(rgba(0xFFFFFFFF));
-        theme.colors.accent = Hsla::from(rgba(ACCENT_TINT));
-        theme.colors.accent_foreground = Hsla::from(rgba(TEXT));
-        theme.colors.background = Hsla::from(rgba(PANEL));
-        theme.colors.foreground = Hsla::from(rgba(TEXT));
-        theme.colors.popover = Hsla::from(rgba(MENU));
-        theme.colors.popover_foreground = Hsla::from(rgba(TEXT));
-        theme.colors.muted = Hsla::from(rgba(SURFACE));
-        theme.colors.muted_foreground = Hsla::from(rgba(TEXT_MUTED));
-        theme.colors.secondary = Hsla::from(rgba(SURFACE));
-        theme.colors.secondary_foreground = Hsla::from(rgba(TEXT));
-        theme.colors.secondary_hover = Hsla::from(rgba(SURFACE_HOVER));
-        theme.colors.border = Hsla::from(rgba(HAIRLINE));
-        theme.colors.input = Hsla::from(rgba(HAIRLINE));
-        theme.colors.danger = Hsla::from(rgba(UP));
-        theme.colors.danger_foreground = Hsla::from(rgba(TEXT));
-        theme.colors.chart_bullish = Hsla::from(rgba(UP));
-        theme.colors.chart_bearish = Hsla::from(rgba(DOWN));
-        theme.colors.chart_grid = Hsla::from(rgba(GRID));
+        theme.colors.accent = color(ACCENT_TINT, 0x336DC714);
+        theme.colors.accent_foreground = color(TEXT, 0x23262BFF);
+        theme.colors.background = color(PANEL, 0xF6F7F9FF);
+        theme.colors.foreground = color(TEXT, 0x23262BFF);
+        theme.colors.popover = color(MENU, 0xFFFFFFFF);
+        theme.colors.popover_foreground = color(TEXT, 0x23262BFF);
+        theme.colors.muted = color(SURFACE, 0xFFFFFFFF);
+        theme.colors.muted_foreground = color(TEXT_MUTED, 0x626771FF);
+        theme.colors.secondary = track;
+        theme.colors.tab_bar_segmented = track;
+        theme.colors.tab_active_foreground = theme.colors.foreground;
+        theme.colors.switch = track;
+        theme.colors.switch_thumb = Hsla::from(rgba(0xFFFFFFFF));
+        theme.colors.slider_bar = control;
+        theme.colors.slider_thumb = control;
+        theme.colors.secondary_foreground = color(TEXT, 0x23262BFF);
+        theme.colors.secondary_hover = color(SURFACE_HOVER, 0x1C305017);
+        theme.colors.border = color(HAIRLINE, 0x131C3019);
+        theme.colors.input = color(HAIRLINE, 0x131C3019);
+        theme.colors.danger = color(UP, 0xC53636FF);
+        theme.colors.danger_foreground = color(TEXT, 0x23262BFF);
+        theme.colors.chart_bullish = color(UP, 0xC53636FF);
+        theme.colors.chart_bearish = color(DOWN, 0x087A50FF);
+        theme.colors.chart_grid = color(GRID, 0x1B2F4915);
         theme.colors.ring = accent;
         theme.colors.selection = accent.alpha(0.28);
 
@@ -99,44 +106,72 @@ pub fn install(cx: &mut App) {
         // chip or a hint is drawn. Mapping them lets a Kit component (Tag,
         // Alert, Notification) inherit PanBan's palette instead of the Kit's
         // own dark theme.
-        let warning = Hsla::from(rgba(WARN_TINT));
+        let warning = color(WARN_TINT, 0xAA6C1615);
         theme.colors.warning = warning;
         theme.colors.warning_hover = warning.lighten(0.05);
         theme.colors.warning_active = warning.darken(0.05);
-        theme.colors.warning_foreground = Hsla::from(rgba(WARN));
+        theme.colors.warning_foreground = color(WARN, 0x985B0AFF);
 
-        let success = Hsla::from(rgba(SUCCESS_TINT));
+        let success = color(SUCCESS_TINT, 0x057E5117);
         theme.colors.success = success;
         theme.colors.success_hover = success.lighten(0.05);
         theme.colors.success_active = success.darken(0.05);
-        theme.colors.success_foreground = Hsla::from(rgba(DOWN));
+        theme.colors.success_foreground = color(DOWN, 0x087A50FF);
 
         // The caret in the palette's query field.
         theme.colors.caret = accent;
     });
-    let _ = MONO_FAMILY.set(Theme::global(cx).mono_font_family.clone());
+}
+
+pub fn watch_background(cx: &App) -> Hsla {
+    Hsla::from(rgba(if cx.theme().is_dark() {
+        0x1B1D21FF
+    } else {
+        0xFCFCFDFF
+    }))
+}
+
+pub fn selected_segment(cx: &App) -> Hsla {
+    Hsla::from(rgba(if cx.theme().is_dark() {
+        0x555963FF
+    } else {
+        0xFFFFFFFF
+    }))
 }
 
 /// Chart crosshair: a neutral a little stronger than the grid, which the Kit
 /// has no role for.
-pub fn crosshair() -> Hsla {
-    Hsla::from(rgba(CROSSHAIR))
+pub fn crosshair(cx: &App) -> Hsla {
+    Hsla::from(rgba(if cx.theme().is_dark() {
+        CROSSHAIR
+    } else {
+        0x172D5166
+    }))
 }
 
 /// The intraday average-price line, which the Kit has no role for.
-pub fn avg_line() -> Hsla {
-    Hsla::from(rgba(AVG_LINE))
+pub fn avg_line(cx: &App) -> Hsla {
+    Hsla::from(rgba(if cx.theme().is_dark() {
+        AVG_LINE
+    } else {
+        0xA96C16FF
+    }))
 }
 
 /// The daily-K moving-average series, in MA5/10/20/60 order.
-pub fn ma_colors() -> [Hsla; 4] {
-    MA_COLORS.map(|color| Hsla::from(rgba(color)))
+pub fn ma_colors(cx: &App) -> [Hsla; 4] {
+    let colors = if cx.theme().is_dark() {
+        MA_COLORS
+    } else {
+        [0x4377CAFF, 0xA96C16FF, 0x9756ABFF, 0x557D33FF]
+    };
+    colors.map(|color| Hsla::from(rgba(color)))
 }
 
 /// The muted pair the discreet style uses: the A-share convention drained of
 /// saturation, so the colour reads as a tint rather than a warning.
-const UP_MUTED: u32 = 0xC9736BFF;
-const DOWN_MUTED: u32 = 0x6FA98BFF;
+const UP_MUTED: u32 = 0xE2A09AFF;
+const DOWN_MUTED: u32 = 0x83C4A3FF;
 
 /// The colour a price change is painted with, under the chosen style.
 ///
@@ -148,8 +183,16 @@ pub fn change_color(cx: &App, style: DisplayStyle, direction: Direction) -> Hsla
     match move_tone(style, direction) {
         MoveTone::Up => theme.chart_bullish,
         MoveTone::Down => theme.chart_bearish,
-        MoveTone::DiscreetUp => Hsla::from(rgba(UP_MUTED)),
-        MoveTone::DiscreetDown => Hsla::from(rgba(DOWN_MUTED)),
+        MoveTone::DiscreetUp => Hsla::from(rgba(if theme.is_dark() {
+            UP_MUTED
+        } else {
+            0xA94F49FF
+        })),
+        MoveTone::DiscreetDown => Hsla::from(rgba(if theme.is_dark() {
+            DOWN_MUTED
+        } else {
+            0x277352FF
+        })),
         MoveTone::Muted => theme.muted_foreground,
     }
 }
@@ -189,9 +232,7 @@ fn move_tone(style: DisplayStyle, direction: Direction) -> MoveTone {
 /// Text in PanBan's primary tone.
 ///
 /// A `Label`, not a bare string child: plain text stays out of the
-/// accessibility tree, a label carries its text as a `Label` node. The size is
-/// the caller's `.text_xs()` / `.text_sm()` / `.text_base()` / … so it comes
-/// from the framework's rem scale, and a change to the base font scales it.
+/// accessibility tree, a label carries its text as a `Label` node.
 #[track_caller]
 pub fn text(content: impl Into<SharedString>) -> Label {
     Label::new(content).id(caller_id()).line_height(phi())
@@ -207,19 +248,10 @@ pub fn caption(color: Hsla, content: impl Into<SharedString>) -> Label {
         .text_color(color)
 }
 
-/// Monospaced digits so prices line up between rows and do not jitter while
-/// quotes refresh. The colour is the caller's, read from the theme by role.
+/// Equal digit advances keep changing prices aligned without widening punctuation.
 #[track_caller]
-pub fn mono(content: impl Into<SharedString>, color: Hsla) -> Label {
-    let family = MONO_FAMILY
-        .get()
-        .cloned()
-        .unwrap_or_else(|| SharedString::from("monospace"));
-    Label::new(content)
-        .id(caller_id())
-        .font_family(family)
-        .line_height(phi())
-        .text_color(color)
+pub fn digits(content: impl Into<SharedString>, color: Hsla) -> Label {
+    caption(color, content).font_features(FIGURES.clone())
 }
 
 /// A label's identity in the accessibility tree.
@@ -266,7 +298,7 @@ pub fn setting_row(
         .flex()
         .items_center()
         .gap_3()
-        .py_2()
+        .min_h(px(48.))
         .child(
             div()
                 .flex_1()
@@ -275,10 +307,14 @@ pub fn setting_row(
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .child(text(title).text_sm().font_weight(FontWeight::NORMAL))
+                .child(
+                    text(title)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::NORMAL),
+                )
                 .child(
                     caption(cx.theme().muted_foreground, subtitle)
-                        .text_xs()
+                        .text_size(px(10.5))
                         .truncate(),
                 ),
         )

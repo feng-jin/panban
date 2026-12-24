@@ -71,26 +71,29 @@ impl PanBanApp {
     }
 
     pub fn sync_menu(&self) {
-        let status = self.feed_status();
-        let status_label =
-            if status == panban_core::FeedStatus::Closed && !self.watchlist.is_empty() {
-                self.session.label()
-            } else {
-                status.label()
-            };
         set_menu_state(MenuState {
-            visible: !self.shell.is_hidden(),
+            visible: self.shell.any_visible(),
+            can_search: self.can_open_search(),
+            summary: if self.watchlist.is_empty() {
+                self.feed_summary()
+            } else {
+                format!("{} 只 · {}", self.watchlist.len(), self.feed_summary())
+            },
             always_on_top: self.settings.always_on_top,
             passthrough: self.settings.passthrough,
             locked: self.settings.locked,
-            summary: format!("{} 只 · {}", self.watchlist.len(), status_label),
-            hotkey: self.hotkey_label.clone(),
+            hotkey: if self._hotkey.is_some() {
+                self.hotkey_label.clone()
+            } else {
+                String::new()
+            },
         });
     }
 
     /// Applies changed native window attributes. Called after relevant settings change.
     pub fn apply_settings(&mut self) {
         self.shell.apply_main(&self.settings);
+        self.apply_panel_settings();
     }
 
     /// The watchlist palette. Nothing native to apply: the views repaint.
@@ -123,6 +126,7 @@ impl PanBanApp {
             return;
         }
         self.detail_opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
+        self.apply_panel_settings();
         cx.notify();
     }
 
@@ -170,6 +174,11 @@ impl PanBanApp {
     }
 
     pub fn set_passthrough(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled && self._hotkey.is_none() && self._tray.is_none() {
+            self.hotkey_error = Some("快捷键和托盘均不可用，已禁用穿透".into());
+            cx.notify();
+            return;
+        }
         self.settings.passthrough = enabled;
         self.apply_settings();
         self.persist_settings();
@@ -187,12 +196,12 @@ impl PanBanApp {
     }
 
     pub fn set_refresh_secs(&mut self, secs: u64, cx: &mut Context<Self>) {
-        if self.settings.refresh_secs == secs {
+        let seconds = secs.clamp(1, 60);
+        if self.settings.refresh_secs == seconds {
             return;
         }
-        self.settings.refresh_secs = secs.clamp(1, 60);
+        // Display the daemon-confirmed interval, including on a failed write.
         let client = self.client.clone();
-        let seconds = self.settings.refresh_secs;
         cx.spawn(async move |this, cx| {
             let result = client.set_refresh_secs(seconds).await;
             let _ = this.update(cx, |app, cx| match result {
@@ -201,13 +210,13 @@ impl PanBanApp {
                     app.restart_quote_subscription(cx);
                 }
                 Err(error) => {
+                    warn!("failed to change refresh interval");
                     app.source_error = Some(error.message);
+                    cx.notify();
                 }
             });
         })
         .detach();
-        self.sync_menu();
-        cx.notify();
     }
 
     pub fn set_launch_at_login(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -232,13 +241,12 @@ impl PanBanApp {
         if self.settings.launch_at_login != defaults.launch_at_login {
             self.set_launch_at_login(defaults.launch_at_login, cx);
         }
-        self.set_refresh_secs(defaults.refresh_secs, cx);
+        self.set_locked(defaults.locked, cx);
     }
 
     pub fn reset_appearance_settings(&mut self, cx: &mut Context<Self>) {
         let defaults = AppSettings::default();
         self.set_compact(defaults.compact, cx);
-        self.set_locked(defaults.locked, cx);
         self.set_opacity(defaults.opacity, cx);
         self.set_detail_opacity(1.0, cx);
         self.set_display_style(defaults.display_style, cx);

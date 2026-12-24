@@ -18,7 +18,7 @@ const TAG_SETTINGS: isize = 5;
 const TAG_UPDATE: isize = 6;
 const TAG_QUIT: isize = 7;
 const TAG_SEARCH: isize = 8;
-/// Disabled first row that mirrors the floating window's status line.
+const TAG_RESTORE: isize = 9;
 const TAG_SUMMARY: isize = 10;
 
 const STATE_OFF: NSControlStateValue = 0;
@@ -49,6 +49,7 @@ define_class!(
         #[unsafe(method(menuItemSelected:))]
         fn menu_item_selected(&self, sender: &NSMenuItem) {
             match sender.tag() {
+                TAG_RESTORE => push(PlatformEvent::RestoreInteraction),
                 TAG_SHOW_HIDE => push(PlatformEvent::ToggleMainWindow),
                 TAG_ALWAYS_ON_TOP => push(PlatformEvent::ToggleAlwaysOnTop),
                 TAG_PASSTHROUGH => push(PlatformEvent::TogglePassthrough),
@@ -104,14 +105,18 @@ fn sync_menu(menu: &NSMenu) {
     let state = menu_state();
 
     if let Some(item) = menu.itemWithTag(TAG_SUMMARY) {
-        let has_summary = !state.summary.is_empty();
         item.setTitle(&NSString::from_str(&state.summary));
-        item.setHidden(!has_summary);
         item.setEnabled(false);
+    }
+    if let Some(item) = menu.itemWithTag(TAG_SEARCH) {
+        item.setEnabled(state.can_search);
+    }
+    if let Some(item) = menu.itemWithTag(TAG_RESTORE) {
+        item.setHidden(!state.passthrough);
     }
     if let Some(item) = menu.itemWithTag(TAG_SHOW_HIDE) {
         item.setTitle(&NSString::from_str(if state.visible {
-            "隐藏悬浮窗"
+            "全部收起"
         } else {
             "显示悬浮窗"
         }));
@@ -171,15 +176,14 @@ pub fn install() -> Result<TrayRegistration, TrayError> {
     let menu = NSMenu::new(mtm);
     menu.setAutoenablesItems(false);
 
-    menu.addItem(&menu_item(mtm, &target, "", TAG_SUMMARY));
+    menu.addItem(&menu_item(mtm, &target, "盘伴", TAG_SUMMARY));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    menu.addItem(&menu_item(mtm, &target, "隐藏悬浮窗", TAG_SHOW_HIDE));
-    // Adding a stock is the other thing you do from here, so it sits next to
-    // show/hide rather than below the toggles.
+    menu.addItem(&menu_item(mtm, &target, "全部收起", TAG_SHOW_HIDE));
+    menu.addItem(&menu_item(mtm, &target, "恢复交互", TAG_RESTORE));
     menu.addItem(&menu_item(mtm, &target, "添加自选…", TAG_SEARCH));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     menu.addItem(&menu_item(mtm, &target, "始终置顶", TAG_ALWAYS_ON_TOP));
-    menu.addItem(&menu_item(mtm, &target, "点击穿透", TAG_PASSTHROUGH));
+    menu.addItem(&menu_item(mtm, &target, "鼠标穿透", TAG_PASSTHROUGH));
     menu.addItem(&menu_item(mtm, &target, "锁定位置", TAG_LOCKED));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     menu.addItem(&menu_item(mtm, &target, "设置…", TAG_SETTINGS));

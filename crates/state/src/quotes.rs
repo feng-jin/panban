@@ -95,7 +95,71 @@ pub(crate) fn chart_tick(now: i64) -> ChartTick {
 }
 
 impl PanBanApp {
+    fn lost_connection(&mut self, message: String, cx: &mut Context<Self>) {
+        if self.connection_error.as_ref() != Some(&message) {
+            warn!("desktop quote subscription unavailable");
+        }
+        self.connection_error = Some(message);
+        self.sync_menu();
+        cx.notify();
+    }
+
+    /// Only the missing symbol is muted on a partial refresh.
+    pub fn quote_warning(&self, symbol: &Symbol) -> Option<&'static str> {
+        match self.feed_status() {
+            FeedStatus::Offline => Some("旧价"),
+            FeedStatus::Stale | FeedStatus::Delayed if !self.quotes.is_empty() => Some("延迟"),
+            _ if self.missing_quotes.contains(symbol) => Some("延迟"),
+            _ => None,
+        }
+    }
+
+    pub fn delayed_count(&self) -> usize {
+        self.watchlist
+            .items()
+            .iter()
+            .filter(|item| self.quote_warning(&item.symbol).is_some())
+            .count()
+    }
+
+    /// Short status for the tray menu and feed settings. No stock names or prices.
+    pub fn feed_summary(&self) -> String {
+        let status = self.feed_status();
+        if !self.watchlist_loaded {
+            return if self.connection_error.is_some() {
+                "自选加载失败"
+            } else {
+                "读取自选…"
+            }
+            .into();
+        }
+        if status == FeedStatus::Offline {
+            return status.label().into();
+        }
+        if self.watchlist.is_empty() {
+            return "暂无自选".into();
+        }
+        let delayed = self.delayed_count();
+        if delayed > 0 {
+            return format!("{delayed} 只延迟");
+        }
+        if self.quotes.is_empty() {
+            return "连接中…".into();
+        }
+        if self.is_mock() {
+            return "模拟行情".into();
+        }
+        if status == FeedStatus::Closed {
+            self.session.label().into()
+        } else {
+            status.label().into()
+        }
+    }
+
     pub fn feed_status(&self) -> FeedStatus {
+        if self.connection_error.is_some() {
+            return FeedStatus::Offline;
+        }
         let interval = poll_interval(
             self.refresh_interval(),
             self.shell.is_hidden(),
@@ -115,8 +179,7 @@ impl PanBanApp {
         Duration::from_secs(self.settings.refresh_secs.clamp(1, 60))
     }
 
-    /// Everything the tray menu shows, pushed to the platform layer whenever it
-    /// changes. Native menus read it when they open.
+    /// Request an immediate refresh after the watchlist or source changes.
     pub(crate) fn request_quotes_now(&mut self, cx: &mut Context<Self>) {
         let symbols = self.symbols();
         if symbols.is_empty() {
@@ -168,8 +231,7 @@ impl PanBanApp {
                         .ok(),
                     Err(error) => {
                         let _ = this.update(cx, |app, cx| {
-                            app.source_error = Some(error.message);
-                            cx.notify();
+                            app.lost_connection(error.message, cx);
                         });
                         cx.background_executor().timer(Duration::from_secs(1)).await;
                         continue;
@@ -191,8 +253,7 @@ impl PanBanApp {
                     Ok(subscription) => subscription,
                     Err(error) => {
                         let _ = this.update(cx, |app, cx| {
-                            app.source_error = Some(error.message);
-                            cx.notify();
+                            app.lost_connection(error.message, cx);
                         });
                         cx.background_executor().timer(Duration::from_secs(1)).await;
                         continue;
@@ -235,6 +296,7 @@ impl PanBanApp {
                                         }
                                         panban_protocol::EventKind::Health(health) => {
                                             app.health = health;
+                                            app.sync_menu();
                                             cx.notify();
                                             false
                                         }
@@ -264,8 +326,7 @@ impl PanBanApp {
                         }
                         Err(error) => {
                             let _ = this.update(cx, |app, cx| {
-                                app.source_error = Some(error.message);
-                                cx.notify();
+                                app.lost_connection(error.message, cx);
                             });
                             break;
                         }
@@ -290,8 +351,7 @@ impl PanBanApp {
             self.watchlist_revision = 0;
             self.settings_revision = 0;
         }
-        self.quotes = QuoteBook::default();
-        self.quotes_fetched_at = None;
+        self.connection_error = None;
         self.daemon_instance_id = Some(snapshot.instance_id);
         self.daemon_sequence = snapshot.sequence;
         self.source_capabilities = snapshot.capabilities;
@@ -321,6 +381,7 @@ impl PanBanApp {
             self.quotes = QuoteBook::default();
             self.quotes_fetched_at = None;
             self.quote_stale = false;
+            self.missing_quotes.clear();
             self.detail = DetailState::default();
             self.health = FeedHealth {
                 market_open: clock::is_market_open(now_ms()),
@@ -357,7 +418,11 @@ impl PanBanApp {
         .detach();
     }
 
-    fn apply_quote_batch(&mut self, batch: panban_protocol::QuoteBatch, cx: &mut Context<Self>) {
+    pub(crate) fn apply_quote_batch(
+        &mut self,
+        batch: panban_protocol::QuoteBatch,
+        cx: &mut Context<Self>,
+    ) {
         if batch.source != self.data_source
             || self
                 .quotes_fetched_at
@@ -366,6 +431,24 @@ impl PanBanApp {
             debug!("ignored an older or foreign-source quote batch");
             return;
         }
+        if batch.fetched_at > 0 {
+            let fresh: std::collections::HashSet<_> = batch
+                .quotes
+                .iter()
+                .filter(|q| !q.delayed_at(batch.fetched_at))
+                .map(|q| &q.symbol)
+                .collect();
+            self.missing_quotes
+                .retain(|symbol| self.watchlist.contains(symbol));
+            for item in self.watchlist.items() {
+                let symbol = &item.symbol;
+                if !fresh.contains(symbol) {
+                    self.missing_quotes.insert(symbol.clone());
+                } else if !batch.cached {
+                    self.missing_quotes.remove(symbol);
+                }
+            }
+        }
         for quote in &batch.quotes {
             self.watchlist.update_name(&quote.symbol, &quote.name);
         }
@@ -373,7 +456,6 @@ impl PanBanApp {
         self.data_source = batch.source;
         self.mock_mode = batch.mock;
         self.quote_stale = batch.stale;
-        self.source_error = None;
         if batch.fetched_at > 0 {
             self.quotes_fetched_at = Some(batch.fetched_at);
             self.session = clock::session_state(batch.fetched_at);
@@ -406,6 +488,7 @@ impl PanBanApp {
                     cx.notify();
                 }
                 Err(error) => {
+                    warn!("failed to switch quote source");
                     app.source_error = Some(error.message);
                     cx.notify();
                 }

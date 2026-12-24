@@ -263,21 +263,14 @@ fn global_hotkey_toggles_visibility_and_restores_passthrough() {
     let mut cx = TestAppContext::single();
     let (_directory, app) = headless(&mut cx);
     app.update(&mut cx, |app, cx| {
-        app.handle_platform_event(
-            panban_platform::events::PlatformEvent::RestoreInteraction,
-            cx,
-        );
+        app.handle_platform_event(panban_platform::events::PlatformEvent::ToggleMainWindow, cx);
         assert!(app.is_hidden());
-        app.handle_platform_event(
-            panban_platform::events::PlatformEvent::RestoreInteraction,
-            cx,
-        );
+        app.handle_platform_event(panban_platform::events::PlatformEvent::ToggleMainWindow, cx);
         assert!(!app.is_hidden());
         app.settings.passthrough = true;
-        app.handle_platform_event(
-            panban_platform::events::PlatformEvent::RestoreInteraction,
-            cx,
-        );
+        app.handle_platform_event(panban_platform::events::PlatformEvent::ToggleMainWindow, cx);
+        assert!(app.is_hidden());
+        app.handle_platform_event(panban_platform::events::PlatformEvent::ToggleMainWindow, cx);
         assert!(!app.is_hidden());
         assert!(!app.settings.passthrough);
     });
@@ -300,7 +293,7 @@ fn appearance_reset_restores_default_density_palette_and_opacity() {
     let mut cx = TestAppContext::single();
     let (_directory, app) = headless(&mut cx);
     app.update(&mut cx, |app, cx| {
-        app.settings.compact = false;
+        app.settings.compact = true;
         app.settings.locked = true;
         app.settings.opacity = 0.7;
         app.settings.display_style = super::DisplayStyle::Standard;
@@ -308,8 +301,8 @@ fn appearance_reset_restores_default_density_palette_and_opacity() {
         app.reset_appearance_settings(cx);
     });
     app.update(&mut cx, |app, _| {
-        assert!(app.settings.compact);
-        assert!(!app.settings.locked);
+        assert!(!app.settings.compact);
+        assert!(app.settings.locked);
         assert_eq!(app.settings.opacity, 1.0);
         assert_eq!(app.detail_opacity, 1.0);
         assert_eq!(app.settings.display_style, super::DisplayStyle::Discreet);
@@ -317,19 +310,47 @@ fn appearance_reset_restores_default_density_palette_and_opacity() {
 }
 
 #[test]
-fn general_reset_restores_window_behavior_and_refresh_cadence() {
+fn general_reset_only_restores_window_behavior() {
     let mut cx = TestAppContext::single();
     let (_directory, app) = headless(&mut cx);
     app.update(&mut cx, |app, cx| {
         app.settings.always_on_top = false;
         app.settings.passthrough = true;
         app.settings.refresh_secs = 30;
+        app.settings.locked = true;
         app.reset_general_settings(cx);
     });
     app.update(&mut cx, |app, _| {
         assert!(app.settings.always_on_top);
         assert!(!app.settings.passthrough);
-        assert_eq!(app.settings.refresh_secs, 3);
+        assert_eq!(app.settings.refresh_secs, 30);
+        assert!(!app.settings.locked);
+    });
+}
+
+#[test]
+fn hiding_invalidates_pending_panels_and_never_revives_them_on_restore() {
+    use super::PanelKind;
+    use panban_platform::events::PlatformEvent;
+    let mut cx = TestAppContext::single();
+    let (_directory, app) = headless(&mut cx);
+    app.update(&mut cx, |app, cx| {
+        let search = app.begin_panel(PanelKind::Search, cx);
+        let detail = app.begin_panel(PanelKind::Detail, cx);
+        assert!(!app.panel_is_current(search));
+        app.open_search(cx);
+        app.handle_platform_event(PlatformEvent::ToggleMainWindow, cx);
+        assert!(app.is_hidden());
+        assert!(app.take_ui_request().is_none());
+        assert!(!app.panel_is_current(detail));
+        let settings = app.begin_panel(PanelKind::Settings, cx);
+        assert!(app.is_hidden());
+        app.handle_platform_event(PlatformEvent::ToggleMainWindow, cx);
+        assert!(app.is_hidden());
+        app.handle_platform_event(PlatformEvent::ToggleMainWindow, cx);
+        assert!(!app.is_hidden());
+        assert!(!app.panel_is_current(settings));
+        assert_eq!(app.panel_kind(), None);
     });
 }
 
@@ -538,4 +559,158 @@ fn unavailable_desktop_storage_is_visible_to_the_settings_view() {
     let profile = panban_ipc::Profile::new(directory.path()).expect("profile");
     let app = cx.new(|cx| PanBanApp::assemble(panban_client::Client::new(profile), None, cx));
     assert!(app.update(&mut cx, |app, _| app.storage_error.is_some()));
+}
+
+#[test]
+fn both_layouts_keep_their_own_width_and_old_profiles_stay_narrow() {
+    let mut cx = TestAppContext::single();
+    let (_directory, app) = headless_with(&mut cx, |store| {
+        assert!(!store.settings().compact);
+        assert_eq!(store.settings().standard_width, 192.0);
+        store
+            .save_settings(&DesktopSettings {
+                compact: true,
+                compact_width: 147.0,
+                standard_width: 248.0,
+                ..Default::default()
+            })
+            .unwrap();
+    });
+    app.update(&mut cx, |app, cx| {
+        assert_eq!(app.remembered_width(), 147.);
+        app.set_compact(false, cx);
+        assert_eq!(app.remembered_width(), 248.);
+        assert_eq!(
+            app.take_ui_request(),
+            Some(super::UiRequest::RecreateMainWindow)
+        );
+        app.set_compact(true, cx);
+        assert_eq!(app.remembered_width(), 147.);
+    });
+}
+
+#[test]
+fn partial_refresh_keeps_only_the_missing_symbol_dimmed_until_a_real_update() {
+    use panban_core::{Quote, clock::now_ms};
+    let mut cx = TestAppContext::single();
+    let (_dir, app) = headless(&mut cx);
+    let first = item("600519", "贵州茅台");
+    let second = item("300750", "宁德时代");
+    seed_watchlist(&app, &mut cx, vec![first.clone(), second.clone()]);
+    let now = now_ms();
+    let quote = |item: &WatchItem, last| Quote {
+        symbol: item.symbol.clone(),
+        name: item.name.clone(),
+        last,
+        prev_close: 40.,
+        open: 39.,
+        high: 42.,
+        low: 37.,
+        volume: 100.,
+        amount: 1000.,
+        turnover: None,
+        updated_at: now,
+    };
+    let batch = |quotes, cached| panban_protocol::QuoteBatch {
+        quotes,
+        source: Default::default(),
+        cached,
+        as_of: Some(now),
+        fetched_at: now,
+        mock: true,
+        stale: false,
+    };
+    app.update(&mut cx, |app, cx| {
+        assert!(app.watchlist_loaded);
+        app.apply_quote_batch(
+            batch(vec![quote(&first, 41.), quote(&second, 39.)], false),
+            cx,
+        );
+        app.apply_quote_batch(batch(vec![quote(&first, 42.)], false), cx);
+        assert_eq!(app.quote_warning(&first.symbol), None);
+        assert_eq!(app.quote_warning(&second.symbol), Some("延迟"));
+        assert_eq!(app.feed_summary(), "1 只延迟");
+        assert_eq!(app.quotes.get(&second.symbol).unwrap().last, 39.);
+        app.apply_quote_batch(
+            batch(vec![quote(&first, 42.), quote(&second, 39.)], true),
+            cx,
+        );
+        assert_eq!(app.quote_warning(&second.symbol), Some("延迟"));
+        app.apply_quote_batch(
+            batch(vec![quote(&first, 42.), quote(&second, 40.)], false),
+            cx,
+        );
+        assert_eq!(app.quote_warning(&second.symbol), None);
+        app.connection_error = Some("离线".into());
+        assert_eq!(app.quote_warning(&first.symbol), Some("旧价"));
+        assert_eq!(app.quotes.get(&second.symbol).unwrap().last, 40.);
+    });
+}
+
+#[test]
+fn restoration_from_tray_always_turns_off_click_through() {
+    use panban_platform::events::PlatformEvent;
+    let mut cx = TestAppContext::single();
+    let (_directory, app) = headless(&mut cx);
+    app.update(&mut cx, |app, cx| {
+        app.set_passthrough(true, cx);
+        assert!(
+            !app.settings.passthrough,
+            "no tray or hotkey in a headless app"
+        );
+        app.settings.passthrough = true;
+        app.handle_platform_event(PlatformEvent::RestoreInteraction, cx);
+        assert!(!app.is_hidden());
+        assert!(!app.settings.passthrough);
+    });
+}
+
+#[test]
+fn a_failed_first_snapshot_shows_retry_and_cannot_open_an_empty_palette() {
+    let mut cx = TestAppContext::single();
+    let (_directory, app) = headless(&mut cx);
+    app.update(&mut cx, |app, cx| {
+        assert_eq!(app.feed_summary(), "读取自选…");
+        app.connection_error = Some("离线".into());
+        assert_eq!(app.feed_summary(), "自选加载失败");
+        assert!(!app.can_open_search());
+        app.open_search_from_command(cx);
+        assert!(app.take_ui_request().is_none());
+        app.connection_error = None;
+        app.apply_watchlist_snapshot(snapshot(1, vec![]), cx);
+        assert_eq!(app.feed_summary(), "暂无自选");
+        assert!(app.can_open_search());
+    });
+}
+
+#[test]
+fn global_hide_cancels_drag_and_every_kind_of_pending_panel() {
+    use super::PanelKind;
+    use panban_platform::events::PlatformEvent;
+    let mut cx = TestAppContext::single();
+    let (_directory, app) = headless(&mut cx);
+    app.update(&mut cx, |app, cx| {
+        for kind in [
+            PanelKind::Detail,
+            PanelKind::Search,
+            PanelKind::Menu,
+            PanelKind::Status,
+            PanelKind::Settings,
+        ] {
+            let ticket = app.begin_panel(kind, cx);
+            let previous_cancel = app.drag_cancel;
+            app.drag_active = true;
+            app.settings.passthrough = true;
+            app.handle_platform_event(PlatformEvent::ToggleMainWindow, cx);
+            assert!(app.is_hidden());
+            assert!(!app.drag_active);
+            assert_ne!(app.drag_cancel, previous_cancel);
+            assert!(!app.panel_is_current(ticket));
+            app.handle_platform_event(PlatformEvent::ToggleMainWindow, cx);
+            assert!(!app.is_hidden());
+            assert!(!app.settings.passthrough);
+            assert_eq!(app.panel_kind(), None);
+            assert!(app.take_ui_request().is_none());
+        }
+    });
 }

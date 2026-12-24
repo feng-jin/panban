@@ -8,7 +8,6 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IconName;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::v_flex;
@@ -20,12 +19,12 @@ use panban_watchlist::Board;
 use crate::charts;
 use crate::format;
 use crate::theme;
+use panban_state::PanelKind;
 use panban_state::{DetailTab, Frame, PanBanApp};
-use tracing::{error, info};
 
-const WIDTH: f32 = 336.0;
-const HEIGHT: f32 = 282.0;
-const MIN_WIDTH: f32 = 280.0;
+const WIDTH: f32 = 352.0;
+const HEIGHT: f32 = 290.0;
+const MIN_WIDTH: f32 = 300.0;
 const MIN_HEIGHT: f32 = 220.0;
 const DEFAULT_KLINE_BARS: usize = 60;
 
@@ -41,7 +40,6 @@ pub struct DetailWindow {
     symbol_seen: Option<panban_watchlist::Symbol>,
     dragging: bool,
     drag_anchor: f32,
-    hint_visible: bool,
     _observe: Subscription,
     _observe_bounds: Subscription,
     _keys: Subscription,
@@ -83,10 +81,6 @@ fn latest_viewport(current: Viewport, total: usize, latest: usize, default_len: 
 
 impl DetailWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        if let Some(native) = crate::window_shell::adopt(window, "detail") {
-            let handle = window.window_handle();
-            app.update(cx, |app, _| app.attach_detail_window(native, handle));
-        }
         // `open_detail` no longer fetches while no detail window exists, so a
         // freshly created window is what turns the selection into a load.
         app.update(cx, |app, cx| app.ensure_detail_loaded(cx));
@@ -120,15 +114,13 @@ impl DetailWindow {
             }
         });
 
-        // The user drags this window like any other; remember where they left
-        // it so reopening it for another stock does not move it back.
+        // Persist chart size, while a live chart stays put across symbol changes.
         let bounds_app = app.clone();
         let observe_bounds = cx.observe_window_bounds(window, move |_this, window, cx| {
             let frame = Frame::from_bounds(window.bounds());
             bounds_app.update(cx, |app, cx| app.record_detail_frame(frame, cx));
         });
         let observe = cx.observe(&app, |this, app, cx| {
-            app.update(cx, |app, _| app.apply_detail_window_settings());
             let symbol = app.read(cx).detail.symbol.clone();
             if symbol != this.symbol_seen {
                 this.symbol_seen = symbol;
@@ -140,7 +132,7 @@ impl DetailWindow {
             cx.notify();
         });
         let symbol_seen = app.read(cx).detail.symbol.clone();
-        let view = Self {
+        Self {
             app,
             hover: None,
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -149,28 +141,15 @@ impl DetailWindow {
             symbol_seen,
             dragging: false,
             drag_anchor: 0.0,
-            hint_visible: true,
             _observe: observe,
             _observe_bounds: observe_bounds,
             _keys: keys,
-        };
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(6))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.hint_visible = false;
-                cx.notify();
-            });
-        })
-        .detach();
-        view
+        }
     }
 
     fn finish_chart_action(&mut self, cx: &mut Context<Self>) {
         self.hover = None;
         self.dragging = false;
-        self.hint_visible = false;
         cx.notify();
     }
 
@@ -234,109 +213,105 @@ impl DetailWindow {
 
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
-        let symbol = app.detail.symbol.clone();
-        let (name, code, board, price_text, change_text, direction) = match &symbol {
-            Some(symbol) => {
-                let name = app
-                    .watchlist
-                    .get(symbol)
-                    .map(|item| item.name.clone())
-                    .or_else(|| app.quotes.get(symbol).map(|quote| quote.name.clone()))
-                    .unwrap_or_else(|| symbol.code.clone());
-                let quote = app.quotes.get(symbol);
-                let intraday = app.detail.intraday.ready();
-                let (price, change, direction) = if let Some(quote) = quote {
-                    (
-                        format::price(quote.last),
-                        format::percent(quote.change_pct()),
-                        quote.direction(),
-                    )
-                } else if let Some(data) = intraday {
-                    let last = data.last().map(|point| point.price).unwrap_or(0.0);
-                    let change = data.change_pct().unwrap_or(0.0);
-                    (
-                        format::price(last),
-                        format::percent(change),
-                        panban_core::direction_for(change),
-                    )
-                } else {
-                    ("--".into(), "--".into(), panban_core::Direction::Flat)
-                };
-                (
-                    name,
-                    symbol.code.clone(),
-                    symbol.board().map(Board::label).unwrap_or("A股"),
-                    price,
-                    change,
-                    direction,
+        let symbol = app.detail.symbol.as_ref();
+        let quote = symbol.and_then(|s| app.quotes.get(s));
+        let name = symbol
+            .and_then(|s| app.watchlist.get(s))
+            .map(|item| item.name.clone())
+            .or_else(|| quote.map(|q| q.name.clone()))
+            .unwrap_or_default();
+        let code = symbol
+            .map(|s| {
+                format!(
+                    "{} · {}",
+                    s.code,
+                    s.board().map(Board::label).unwrap_or("A股")
                 )
-            }
-            None => (
-                "未选择股票".into(),
-                String::new(),
-                "",
-                "--".into(),
-                "--".into(),
-                panban_core::Direction::Flat,
-            ),
+            })
+            .unwrap_or_default();
+        let stale = symbol.and_then(|s| app.quote_warning(s));
+        let (price, change, direction) = if let Some(q) = quote {
+            (
+                format::price(q.last),
+                if q.has_price() && q.prev_close > 0. {
+                    format::percent(q.change_pct())
+                } else {
+                    "--".to_owned()
+                },
+                q.direction(),
+            )
+        } else if let Some(data) = app.detail.intraday.ready() {
+            let change = data
+                .change_pct()
+                .filter(|_| data.last().is_some_and(|p| p.price > 0.));
+            (
+                data.last()
+                    .map(|p| format::price(p.price))
+                    .unwrap_or_else(|| "--".into()),
+                change.map(format::percent).unwrap_or_else(|| "--".into()),
+                panban_core::direction_for(change.unwrap_or_default()),
+            )
+        } else {
+            ("--".into(), "--".into(), panban_core::Direction::Flat)
         };
         let style = app.settings.display_style;
-        let color = theme::change_color(cx, style, direction);
-        let price_color = theme::price_color(cx, style, direction);
-
+        let (price_color, change_color) = if stale.is_some() {
+            (cx.theme().muted_foreground, cx.theme().warning_foreground)
+        } else {
+            (
+                theme::price_color(cx, style, direction),
+                theme::change_color(cx, style, direction),
+            )
+        };
         div()
-            .h(px(50.0))
-            .pl_5()
-            .pr_2p5()
+            .h(px(46.))
+            .flex_shrink_0()
+            .pl_4()
+            .pr_2()
             .flex()
             .items_center()
-            .gap_3()
+            .gap_2()
             .child(
                 div()
                     .id("detail-titlebar")
                     .flex_1()
-                    // Without this the identity refuses to shrink and pushes the
-                    // close button off the window.
-                    .min_w(px(0.0))
+                    .min_w(px(0.))
                     .overflow_hidden()
                     .h_full()
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .gap_0p5()
                     .window_control_area(WindowControlArea::Drag)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, window, _| window.start_window_move()),
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+                    .child(
+                        theme::text(name)
+                            .text_size(px(13.))
+                            .line_height(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                theme::text(name)
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(theme::mono(code, cx.theme().muted_foreground).text_sm())
-                            .child(theme::caption(cx.theme().muted_foreground, board).text_xs()),
+                        theme::digits(code, cx.theme().muted_foreground)
+                            .text_size(px(10.5))
+                            .line_height(px(14.)),
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap_0p5()
-                    .child(theme::mono(price_text, price_color).text_2xl())
-                    .child(theme::mono(change_text, color).text_sm()),
+                theme::digits(price, price_color)
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .flex_shrink_0(),
+            )
+            .child(
+                theme::digits(stale.map(String::from).unwrap_or(change), change_color)
+                    .text_size(px(11.))
+                    .flex_shrink_0(),
             )
             .child(theme::close_button("detail-close").on_click(cx.listener(
                 |this, _, window, cx| {
-                    let frame = Frame::from_bounds(window.bounds());
-                    this.app
-                        .update(cx, |app, _| app.persist_detail_frame(frame));
+                    this.app.update(cx, |app, _| {
+                        app.persist_detail_frame(Frame::from_bounds(window.bounds()))
+                    });
                     crate::window_shell::close_later_and_refocus(window, this.app.clone(), cx);
                 },
             )))
@@ -356,34 +331,44 @@ impl DetailWindow {
 
     fn tabs(&self, tab: DetailTab, cx: &mut Context<Self>) -> AnyElement {
         let controls_visible = self.chart_controls_visible(cx);
-        let (volume_text, adjustment) = {
-            let app = self.app.read(cx);
-            // Day-to-date volume, matching the list; a single bar's volume was
-            // meaningless in the header.
-            let volume = app
-                .detail
-                .symbol
-                .as_ref()
-                .and_then(|symbol| app.quotes.get(symbol))
-                .map(|quote| quote.volume)
-                .unwrap_or(0.0);
-            let adjustment = (app.detail.tab == DetailTab::Kline)
-                .then(|| app.detail.kline.ready().map(|data| data.adjustment.label()))
-                .flatten()
-                .map(str::to_string);
-            (format::volume(volume), adjustment)
+        let app = self.app.read(cx);
+        let stale_quote = app
+            .detail
+            .symbol
+            .as_ref()
+            .filter(|s| app.quote_warning(s).is_some())
+            .and_then(|s| app.quotes.get(s));
+        let info = if let Some(quote) = stale_quote {
+            format!(
+                "上次 {}",
+                panban_core::clock::format_clock(quote.updated_at)
+            )
+        } else if tab == DetailTab::Kline {
+            app.detail
+                .kline
+                .ready()
+                .map(|data| data.adjustment.label().to_owned())
+                .unwrap_or_default()
+        } else {
+            app.last_update_label.clone()
         };
-
+        let source = if app.is_mock() {
+            "模拟"
+        } else {
+            app.data_source.label()
+        };
+        let summary = format!("{source} · {info}");
         div()
-            .h(px(30.0))
-            .px_5()
+            .h(px(24.))
+            .mb(px(4.))
+            .flex_shrink_0()
+            .px(px(12.))
             .flex()
             .items_center()
             .justify_between()
             .child(
                 TabBar::new("detail-tabs")
-                    .pill()
-                    .small()
+                    .segmented()
                     .selected_index(match tab {
                         DetailTab::Intraday => 0,
                         DetailTab::Kline => 1,
@@ -393,11 +378,12 @@ impl DetailWindow {
                             0 => DetailTab::Intraday,
                             _ => DetailTab::Kline,
                         };
+                        this.finish_chart_action(cx);
                         this.app
                             .update(cx, |app, cx| app.select_detail_tab(tab, cx));
                     }))
                     .child(Tab::new().label("分时"))
-                    .child(Tab::new().label("日K")),
+                    .child(Tab::new().label("日 K")),
             )
             .child(
                 div()
@@ -406,18 +392,9 @@ impl DetailWindow {
                     .gap_2p5()
                     .when(!controls_visible, |this| {
                         this.child(
-                            theme::caption(
-                                cx.theme().muted_foreground,
-                                format!("成交量 {volume_text}"),
-                            )
-                            .text_xs(),
+                            theme::digits(summary, cx.theme().muted_foreground).text_size(px(10.5)),
                         )
                     })
-                    .child(
-                        theme::caption(cx.theme().muted_foreground, adjustment.unwrap_or_default())
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
-                    )
                     .when(controls_visible, |this| {
                         this.child(
                             Button::new("detail-latest-chart")
@@ -459,73 +436,6 @@ impl DetailWindow {
                 }
             })
             .min(bar_count.saturating_sub(1))
-    }
-
-    fn chart_legend(&self, cx: &mut Context<Self>) -> AnyElement {
-        let app = self.app.read(cx);
-        let value =
-            |value: Option<f64>| value.map(format::price).unwrap_or_else(|| "--".to_string());
-        let items: Vec<Label> = match app.detail.tab {
-            DetailTab::Intraday => {
-                let data = app.detail.intraday.ready();
-                let last = data.and_then(|data| data.last());
-                vec![
-                    theme::mono(
-                        format!("价格 {}", value(last.map(|point| point.price))),
-                        cx.theme().foreground,
-                    )
-                    .text_xs(),
-                    theme::mono(
-                        format!("均价 {}", value(last.map(|point| point.avg_price))),
-                        theme::avg_line(),
-                    )
-                    .text_xs(),
-                    theme::mono(
-                        format!(
-                            "昨收 {}",
-                            value(data.map(|data| data.pre_close).filter(|price| *price > 0.0))
-                        ),
-                        cx.theme().muted_foreground,
-                    )
-                    .text_xs(),
-                ]
-            }
-            DetailTab::Kline => {
-                let selected = self
-                    .kline_selection(app.detail.kline.ready().map_or(0, |data| data.bars.len()));
-                let averages = app
-                    .detail
-                    .kline
-                    .ready()
-                    .map(|data| moving_averages(&data.bars));
-                MA_PERIODS
-                    .iter()
-                    .zip(theme::ma_colors())
-                    .enumerate()
-                    .map(|(series, (period, color))| {
-                        let average = averages
-                            .as_ref()
-                            .and_then(|values| values[series].get(selected))
-                            .copied()
-                            .flatten();
-                        theme::mono(format!("MA{period} {}", value(average)), color)
-                            .text_xs()
-                            .id(("ma-legend", series))
-                    })
-                    .collect()
-            }
-        };
-
-        div()
-            .h(px(18.0))
-            .mx(px(10.0))
-            .px_1()
-            .flex()
-            .items_center()
-            .gap_1()
-            .overflow_hidden()
-            .children(items.into_iter().map(|item| item.flex_shrink_0()))
-            .into_any_element()
     }
 
     fn loading(&self, cx: &App, message: &str) -> AnyElement {
@@ -600,7 +510,7 @@ impl DetailWindow {
                     .into_iter()
                     .enumerate()
                     .map(|(tick, (label, color))| {
-                        theme::mono(label, color)
+                        theme::digits(label, color)
                             .text_xs()
                             .id(("axis-price", tick))
                             .whitespace_nowrap()
@@ -619,7 +529,7 @@ impl DetailWindow {
             .items_center()
             .justify_between()
             .children(labels.into_iter().enumerate().map(|(tick, label)| {
-                theme::mono(label, cx.theme().muted_foreground)
+                theme::digits(label, cx.theme().muted_foreground)
                     .text_xs()
                     .id(("axis-time", tick))
             }))
@@ -788,7 +698,6 @@ impl DetailWindow {
                                 this.reset_chart(cx);
                                 return;
                             }
-                            this.hint_visible = false;
                             this.dragging = true;
                             this.drag_anchor = f32::from(event.position.x);
                             cx.notify();
@@ -815,7 +724,6 @@ impl DetailWindow {
                         }
                     }))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                        this.hint_visible = false;
                         this.zoom(event, cx);
                         cx.stop_propagation();
                         cx.notify();
@@ -824,31 +732,6 @@ impl DetailWindow {
                     .child(axis)
                     .child(time_axis),
             )
-            .when(self.hint_visible, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left(px(8.0))
-                        .right(px(charts::AXIS_WIDTH + 8.0))
-                        .bottom(px(charts::TIME_AXIS_HEIGHT + 6.0))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .rounded_full()
-                                .px_2()
-                                .py_1()
-                                .bg(cx.theme().popover)
-                                .child(
-                                    theme::caption(
-                                        cx.theme().muted_foreground,
-                                        "拖动平移 · 滚轮缩放 · 双击复位",
-                                    )
-                                    .text_xs(),
-                                ),
-                        ),
-                )
-            })
             .into_any_element()
     }
 
@@ -944,137 +827,113 @@ impl DetailWindow {
         }
     }
 
-    fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn footer(&self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
         let tab = app.detail.tab;
         let bounds = self.chart_bounds.get();
         let hover = self.hover;
-        let (prev_close, _day_open, _day_high, _day_low) = app
+        let prev_close = app
             .detail
-            .symbol
-            .as_ref()
-            .and_then(|symbol| app.quotes.get(symbol))
-            .map(|quote| (quote.prev_close, quote.open, quote.high, quote.low))
-            .unwrap_or((0.0, 0.0, 0.0, 0.0));
-
+            .intraday
+            .ready()
+            .map(|d| d.pre_close)
+            .filter(|price| *price > 0.)
+            .or_else(|| {
+                app.detail
+                    .symbol
+                    .as_ref()
+                    .and_then(|s| app.quotes.get(s))
+                    .map(|q| q.prev_close)
+            })
+            .unwrap_or_default();
         let muted = cx.theme().muted_foreground;
-        let row = |label: &str, value: String, color: Hsla| {
+        let foreground = cx.theme().foreground;
+        let mut field = 0usize;
+        let mut value = |text: String, color: Hsla| {
+            field += 1;
+            theme::digits(text, color)
+                .id(("chart-readout", field))
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .whitespace_nowrap()
+        };
+        let mut second_line_date = None;
+        let bar = || {
             div()
-                .id(label.to_string())
                 .flex()
                 .items_center()
+                .justify_between()
                 .gap_1()
-                .child(theme::caption(muted, label.to_string()).text_xs())
-                .child(theme::mono(value, color).text_xs())
+                .overflow_hidden()
         };
-        let price = |value: f64| {
-            if value > 0.0 {
-                format::price(value)
-            } else {
-                "--".to_string()
-            }
-        };
-        let style = app.settings.display_style;
-        let pct_color =
-            |change: f64| theme::change_color(cx, style, panban_core::direction_for(change));
-
-        let (first, second) = match tab {
+        let mut info = bar();
+        let mut extra = bar();
+        match tab {
             DetailTab::Intraday => {
-                let data = app.detail.intraday.ready();
-                let index = data.and_then(|data| {
-                    hover.and_then(|hover| {
-                        let slots = (
-                            self.intraday_view.start,
-                            self.intraday_view.end.saturating_sub(1),
-                        );
-                        let slot = charts::intraday_slot_at(bounds, slots, hover.x)?;
-                        data.points
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|(_, point)| {
-                                charts::intraday_slot(point.timestamp).abs_diff(slot)
-                            })
-                            .map(|(index, _)| index)
-                    })
-                });
-                let point = data.and_then(|data| {
-                    index
-                        .and_then(|index| data.points.get(index))
-                        .or_else(|| data.last())
-                });
-                let (time, last, avg, volume, amount) = match point {
-                    Some(point) => (
-                        format::intraday_time(point.timestamp),
-                        point.price,
-                        point.avg_price,
-                        point.volume,
-                        point.amount,
-                    ),
-                    None => ("--:--".to_string(), 0.0, 0.0, 0.0, 0.0),
-                };
-                let change = if prev_close > 0.0 {
-                    (last - prev_close) / prev_close * 100.0
-                } else {
-                    0.0
-                };
-                (
-                    vec![
-                        row("时间", time, cx.theme().muted_foreground),
-                        row("价", price(last), pct_color(change)),
-                        row("均", price(avg), theme::avg_line()),
-                        row("涨跌", format::percent(change), pct_color(change)),
-                    ],
-                    vec![
-                        row("昨", price(prev_close), cx.theme().muted_foreground),
-                        row("量", format::volume(volume), cx.theme().muted_foreground),
-                        row("额", format::amount(amount), cx.theme().muted_foreground),
-                    ],
-                )
+                if let Some(data) = app.detail.intraday.ready() {
+                    let slot = hover.and_then(|p| {
+                        charts::intraday_slot_at(
+                            bounds,
+                            (
+                                self.intraday_view.start,
+                                self.intraday_view.end.saturating_sub(1),
+                            ),
+                            p.x,
+                        )
+                    });
+                    let selected = slot
+                        .and_then(|s| {
+                            data.points
+                                .iter()
+                                .min_by_key(|p| charts::intraday_slot(p.timestamp).abs_diff(s))
+                        })
+                        .or_else(|| data.last());
+                    if let Some(p) = selected {
+                        info = info
+                            .child(value(format::intraday_time(p.timestamp), muted))
+                            .child(value(format!("价 {}", format::price(p.price)), foreground))
+                            .child(value(
+                                format!("均 {}", format::price(p.avg_price)),
+                                theme::avg_line(cx),
+                            ))
+                            .child(value(format!("量 {}", format::volume(p.volume)), muted));
+                        extra = extra
+                            .child(value(format!("昨收 {}", format::price(prev_close)), muted))
+                            .child(value(format!("成交额 {}", format::amount(p.amount)), muted));
+                    }
+                }
             }
             DetailTab::Kline => {
-                let data = app.detail.kline.ready();
-                let index = data.map(|data| self.kline_selection(data.bars.len()));
-                let bar = data
-                    .zip(index)
-                    .and_then(|(data, index)| data.bars.get(index));
-                let (date, open, high, low, close, volume, _amount) = match bar {
-                    Some(bar) => (
-                        format::full_date(bar.timestamp),
-                        bar.open,
-                        bar.high,
-                        bar.low,
-                        bar.close,
-                        bar.volume,
-                        bar.amount,
-                    ),
-                    None => ("--".to_string(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-                };
-                // Versus the previous close, matching the header and the
-                // watchlist; `(close - open) / open` is a different number.
-                let change = match (data, index, bar) {
-                    (Some(data), Some(index), Some(bar)) => index
-                        .checked_sub(1)
-                        .and_then(|previous| data.bars.get(previous))
-                        .filter(|previous| previous.close > 0.0)
-                        .map(|previous| (bar.close - previous.close) / previous.close * 100.0)
-                        .unwrap_or(0.0),
-                    _ => 0.0,
-                };
-                (
-                    vec![
-                        row("日期", date, cx.theme().muted_foreground),
-                        row("开", price(open), pct_color(change)),
-                        row("高", price(high), pct_color(change)),
-                    ],
-                    vec![
-                        row("低", price(low), pct_color(change)),
-                        row("收", price(close), pct_color(change)),
-                        row("涨跌", format::percent(change), pct_color(change)),
-                        row("量", format::volume(volume), cx.theme().muted_foreground),
-                    ],
-                )
+                if let Some(data) = app.detail.kline.ready()
+                    && let Some(p) = data.bars.get(self.kline_selection(data.bars.len()))
+                {
+                    let date = format::full_date(p.timestamp);
+                    if width < px(WIDTH) {
+                        extra = extra.child(value(date.clone(), muted));
+                        second_line_date = Some(date);
+                    } else {
+                        info = info.child(value(date, muted));
+                    }
+                    for (key, number) in [
+                        ("开", p.open),
+                        ("高", p.high),
+                        ("低", p.low),
+                        ("收", p.close),
+                    ] {
+                        info = info.child(value(
+                            format!("{key} {}", format::price(number)),
+                            foreground,
+                        ));
+                    }
+                    extra = extra.child(value(format!("量 {}", format::volume(p.volume)), muted));
+                    if second_line_date.is_none() {
+                        for (period, color) in MA_PERIODS.iter().zip(theme::ma_colors(cx)) {
+                            extra = extra.child(value(format!("MA{period}"), color));
+                        }
+                    }
+                }
             }
-        };
+        }
 
         let warning = match tab {
             DetailTab::Intraday => app.detail.intraday_warning.clone(),
@@ -1082,116 +941,99 @@ impl DetailWindow {
         };
 
         div()
-            .px_5()
-            .py_2()
+            .px_3()
+            .h(px(40.))
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(cx.theme().border)
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().flex().items_center().gap_2p5().children(first))
-            .child(div().flex().items_center().gap_2p5().children(second))
-            .when_some(warning, |this, warning| {
-                this.child(theme::caption(cx.theme().warning_foreground, warning).text_xs())
+            .justify_center()
+            .gap(px(2.))
+            .child(info)
+            .child(if let Some(warning) = warning {
+                let warning = match second_line_date {
+                    Some(date) => format!("{date}  {warning}"),
+                    None => warning,
+                };
+                div().child(
+                    theme::caption(cx.theme().warning_foreground, warning)
+                        .text_size(px(11.))
+                        .truncate(),
+                )
+            } else {
+                extra
             })
             .into_any_element()
     }
 }
 
 impl Render for DetailWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.app.read(cx).detail.tab;
         let header = self.header(cx);
         let tabs = self.tabs(tab, cx);
-        let legend = self.chart_legend(cx);
         let chart = self.chart(cx);
-        let footer = self.footer(cx);
+        let footer = self.footer(window.viewport_size().width, cx);
 
         div()
             .size_full()
             .flex()
             .flex_col()
+            .border_1()
+            .border_color(cx.theme().border)
             .rounded(cx.theme().radius_lg)
             .bg(cx.theme().background)
             .overflow_hidden()
             .child(header)
             .child(tabs)
-            .child(legend)
             .child(chart)
             .child(footer)
-            .with_animation(
-                "detail-panel-enter",
-                Animation::new(crate::window_shell::PANEL_ENTER).with_easing(ease_out_quint()),
-                |panel, delta| panel.opacity(delta),
-            )
     }
 }
 
-/// Focuses the detail window (switching its stock) or creates it.
-pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
-    if app.read(cx).detail.symbol.is_none() {
+/// A second click closes the chart. A different row reuses the same window
+/// and chart period, resetting only the symbol-specific viewport and data.
+pub(crate) fn toggle(app: Entity<PanBanApp>, symbol: panban_watchlist::Symbol, cx: &mut App) {
+    let state = app.read(cx);
+    if state.panel_kind() == Some(PanelKind::Detail)
+        && state.detail.symbol.as_ref() == Some(&symbol)
+    {
+        app.update(cx, |app, cx| app.dismiss_panel(cx));
         return;
     }
-    if let Some(handle) = app.read(cx).detail_window() {
-        if handle
+    app.update(cx, |app, cx| app.open_detail(symbol, cx));
+    show(app, cx);
+}
+
+pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
+    let state = app.read(cx);
+    if state.detail.symbol.is_none() {
+        return;
+    }
+    if let Some(handle) = state.detail_window()
+        && handle
             .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
             .is_ok()
-        {
-            return;
-        }
-        app.update(cx, |app, _| app.release_closed_window(handle.window_id()));
+    {
+        return;
     }
-
-    let window_size = size(px(WIDTH), px(HEIGHT));
-    // A frame saved on a display that is gone would reopen this window
-    // off-screen, focused and unrecoverable.
-    let displays: Vec<Bounds<Pixels>> = cx
-        .displays()
-        .iter()
-        .map(|display| display.visible_bounds())
-        .collect();
-    let stored = app.read(cx).stored_detail_window.filter(|window| {
-        panban_state::frame_is_reachable(window, &displays, MIN_WIDTH as u32, MIN_HEIGHT as u32)
-    });
-    let main_bounds = app.read(cx).stored_main_window.map(|window| {
-        Bounds::new(
-            point(px(window.x as f32), px(window.y as f32)),
-            size(px(window.width as f32), px(window.height as f32)),
-        )
-    });
-    let bounds = match stored {
-        Some(window) => Bounds::new(
-            point(px(window.x as f32), px(window.y as f32)),
-            size(
-                px(window.width.max(MIN_WIDTH as u32) as f32),
-                px(window.height.max(MIN_HEIGHT as u32) as f32),
-            ),
-        ),
-        None => main_bounds
-            .filter(|_| !displays.is_empty())
-            .map(|main| crate::window_shell::adjacent_bounds(main, window_size, &displays))
-            .unwrap_or_else(|| Bounds::centered(None, window_size, cx)),
-    };
-    info!("opening the detail window");
-    let floating = app.read(cx).settings.always_on_top;
+    let state = app.read(cx);
+    let saved_size = state
+        .stored_detail_window
+        .map(|s| size(px(s.width as f32), px(s.height as f32)))
+        .filter(|s| s.width >= px(MIN_WIDTH) && s.height >= px(MIN_HEIGHT));
+    let bounds = crate::window_shell::beside_main(
+        state,
+        saved_size.unwrap_or(size(px(WIDTH), px(HEIGHT))),
+        cx,
+    );
     let options = WindowOptions {
         is_resizable: true,
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-        ..crate::window_shell::panel_options("盘伴 个股", bounds, floating)
+        ..crate::window_shell::panel_options("盘伴 个股", bounds, state.settings.always_on_top)
     };
-
-    // Same as Settings: activate first so a click that arrives while another app
-    // is frontmost still opens this window in front of it.
-    cx.activate(true);
-    let app_for_window = app.clone();
-    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| DetailWindow::new(app_for_window, window, cx))
-    });
-    cx.spawn(async move |cx| match opened.await {
-        Ok((handle, _view)) => {
-            let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
-        }
-        Err(error) => error!(%error, "failed to open the detail window"),
-    })
-    .detach();
+    crate::window_shell::open_panel(app, PanelKind::Detail, options, cx, DetailWindow::new);
 }
 
 #[cfg(test)]

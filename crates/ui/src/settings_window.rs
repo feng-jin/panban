@@ -1,71 +1,53 @@
-//! Tabbed settings: general behavior, appearance, advanced integrations and About.
+//! Tabbed settings: general behavior, appearance, quotes and About.
 
-use std::{rc::Rc, time::Instant};
+use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable};
+use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::{DataSource, Direction};
 use panban_platform::cli_install::CliRegistrationState;
-use tracing::{error, info};
 
-use crate::{rows, theme};
+use crate::{metrics::MainLayout, rows::QuoteRow, theme};
 use panban_state::{DisplayStyle, PanBanApp, REFRESH_CHOICES};
 
 const WIDTH: f32 = 400.0;
 const MIN_WIDTH: f32 = 360.0;
 const MIN_HEIGHT: f32 = 240.0;
-const RESIZE_SECONDS: f32 = 0.16;
+const HEIGHT: f32 = 320.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     General,
     Appearance,
-    Advanced,
+    Feed,
     About,
 }
 
 impl SettingsTab {
-    const ALL: [Self; 4] = [Self::General, Self::Appearance, Self::Advanced, Self::About];
+    const ALL: [Self; 4] = [Self::General, Self::Appearance, Self::Feed, Self::About];
 
     fn label(self) -> &'static str {
         match self {
             Self::General => "通用",
             Self::Appearance => "外观",
-            Self::Advanced => "高级",
+            Self::Feed => "行情",
             Self::About => "关于",
-        }
-    }
-
-    fn description(self) -> &'static str {
-        match self {
-            Self::General => "修改立即生效，并自动保存到本机",
-            Self::Appearance => "显示密度、报价样式与透明度",
-            Self::Advanced => "行情数据源与命令行工具",
-            Self::About => "版本、更新与隐私",
         }
     }
 
     fn icon(self) -> IconName {
         match self {
             Self::General => IconName::Settings2,
-            Self::Appearance => IconName::Palette,
-            Self::Advanced => IconName::SquareTerminal,
+            Self::Appearance => IconName::PanelTop,
+            Self::Feed => IconName::ChartLine,
             Self::About => IconName::Info,
-        }
-    }
-
-    fn preferred_height(self) -> f32 {
-        match self {
-            Self::General => 340.0,
-            Self::Appearance => 440.0,
-            Self::Advanced => 256.0,
-            Self::About => 296.0,
         }
     }
 
@@ -73,7 +55,7 @@ impl SettingsTab {
         match self {
             Self::General => 0,
             Self::Appearance => 1,
-            Self::Advanced => 2,
+            Self::Feed => 2,
             Self::About => 3,
         }
     }
@@ -83,12 +65,11 @@ fn fitted_height(preferred: f32, available: Option<f32>) -> f32 {
     preferred.min(available.unwrap_or(preferred).max(MIN_HEIGHT))
 }
 
-#[derive(Clone, Copy)]
-struct ResizeAnimation {
-    generation: u64,
-    started: Instant,
-    from: f32,
-    to: f32,
+/// The platform formats shortcuts as either glyphs or plus-separated names.
+fn key_caps(hotkey: &str) -> impl Iterator<Item = &str> {
+    hotkey
+        .split('+')
+        .flat_map(|part| part.split_inclusive(['⌥', '⇧', '⌃', '⌘']))
 }
 
 pub struct SettingsWindow {
@@ -97,8 +78,7 @@ pub struct SettingsWindow {
     opacity: Entity<SliderState>,
     detail_opacity: Entity<SliderState>,
     scroll: ScrollHandle,
-    resize_generation: u64,
-    floating: bool,
+    cli_expanded: bool,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -179,279 +159,218 @@ impl SettingsWindow {
                 let tab = match event.keystroke.key.as_str() {
                     "1" => Some(SettingsTab::General),
                     "2" => Some(SettingsTab::Appearance),
-                    "3" => Some(SettingsTab::Advanced),
+                    "3" => Some(SettingsTab::Feed),
                     "4" => Some(SettingsTab::About),
                     _ => None,
                 };
                 if let Some(tab) = tab {
-                    let _ = settings_view.update(cx, |this, cx| this.select_tab(tab, window, cx));
+                    let _ = settings_view.update(cx, |this, cx| this.select_tab(tab, cx));
                     cx.stop_propagation();
                 }
             }
         });
 
-        info!("opening the settings window");
-        let floating = app.read(cx).settings.always_on_top;
-        if let Some(native) = crate::window_shell::adopt(window, "settings") {
-            let handle = window.window_handle();
-            app.update(cx, |app, _| app.attach_settings_window(native, handle));
-        }
-        let observe = cx.observe(&app, move |this, app, cx| {
-            let floating = app.read(cx).settings.always_on_top;
-            if floating != this.floating {
-                this.floating = floating;
-                app.update(cx, |app, _| app.apply_settings_window_level());
-            }
-            cx.notify();
-        });
+        let observe = cx.observe(&app, |_, _, cx| cx.notify());
         Self {
             app,
             tab: initial_tab,
             opacity,
             detail_opacity,
             scroll: ScrollHandle::new(),
-            resize_generation: 0,
-            floating,
+            cli_expanded: false,
             _observe: observe,
             _subscriptions: vec![subscription, detail_subscription, keys],
         }
     }
 
-    fn select_tab(&mut self, tab: SettingsTab, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if self.tab == tab {
             return;
         }
         self.tab = tab;
-        self.scroll.scroll_to_top_of_item(0);
-        self.resize_generation = self.resize_generation.wrapping_add(1);
-        let available = window
-            .display(cx)
-            .map(|display| f32::from(display.visible_bounds().size.height) - 56.0);
-        let to = fitted_height(tab.preferred_height(), available);
-        let from = f32::from(window.bounds().size.height);
-        if (from - to).abs() >= 0.5 {
-            Self::animate_resize(
-                cx.weak_entity(),
-                ResizeAnimation {
-                    generation: self.resize_generation,
-                    started: Instant::now(),
-                    from,
-                    to,
-                },
-                window,
-                cx,
-            );
-        }
+        // Reset the viewport including the top inset, even on short displays.
+        self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
 
-    fn animate_resize(
-        view: WeakEntity<Self>,
-        animation: ResizeAnimation,
-        window: &mut Window,
-        _cx: &mut App,
-    ) {
-        window.on_next_frame(move |window, cx| {
-            let current = view
-                .update(cx, |this, _| this.resize_generation == animation.generation)
-                .unwrap_or(false);
-            if !current {
-                return;
-            }
-            let progress =
-                (animation.started.elapsed().as_secs_f32() / RESIZE_SECONDS).clamp(0.0, 1.0);
-            let eased = 1.0 - (1.0 - progress).powi(3);
-            let height = animation.from + (animation.to - animation.from) * eased;
-            let width = window.bounds().size.width;
-            window.resize(size(width, px(height)));
-            if progress < 1.0 {
-                window.refresh();
-                Self::animate_resize(view, animation, window, cx);
-            } else {
-                window.on_next_frame(|window, _| window.refresh());
-            }
-        });
-    }
-
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let close_app = self.app.clone();
+        let tabs = SettingsTab::ALL.map(|tab| {
+            let selected = self.tab == tab;
+            let color = if selected {
+                cx.theme().primary
+            } else {
+                cx.theme().muted_foreground
+            };
+            Button::new(("settings-tab", tab.index()))
+                .ghost()
+                .selected(selected)
+                .toggled(selected)
+                .accessibility_label(tab.label())
+                .w(px(58.))
+                .h(px(42.))
+                .p_0()
+                .rounded(cx.theme().radius)
+                .bg(if selected {
+                    cx.theme().accent
+                } else {
+                    transparent_black()
+                })
+                .text_color(color)
+                .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(Icon::new(tab.icon()).size(px(16.)).text_color(color))
+                        .child(
+                            theme::caption(color, tab.label())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(11.))
+                                .line_height(px(14.)),
+                        ),
+                )
+        });
         div()
-            .h(px(52.0))
-            .pl_4()
-            .pr_2p5()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .flex()
             .items_center()
-            .gap_2()
+            .flex_shrink_0()
+            .h(px(54.))
+            .px(px(15.))
+            .border_b_1()
+            .border_color(cx.theme().border)
             .child(
                 div()
                     .id("settings-titlebar")
-                    .w(px(40.0))
+                    .flex_1()
                     .h_full()
                     .flex()
                     .items_center()
                     .window_control_area(WindowControlArea::Drag)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, window, _| window.start_window_move()),
-                    )
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
                     .child(
                         theme::text("设置")
-                            .text_sm()
+                            .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
-            .child(self.tabs(cx))
-            .child(div().w(px(40.0)).flex().justify_end().child(
-                theme::close_button("settings-close").on_click(move |_, window, cx| {
-                    crate::window_shell::close_later_and_refocus(window, close_app.clone(), cx)
-                }),
+            .child(div().flex().gap(px(4.)).children(tabs))
+            .child(div().flex_1().flex().justify_end().child(
+                theme::close_button("settings-close").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        crate::window_shell::close_later_and_refocus(window, this.app.clone(), cx);
+                    },
+                )),
             ))
     }
 
-    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex_1()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .children(SettingsTab::ALL.map(|tab| {
-                let selected = self.tab == tab;
-                let color = if selected {
-                    cx.theme().primary
-                } else {
-                    cx.theme().muted_foreground
-                };
-                Button::new(SharedString::from(format!("settings-tab-{}", tab.index())))
-                    .ghost()
-                    .small()
-                    .w(px(56.0))
-                    .h(px(36.0))
-                    .p_0()
-                    .rounded(cx.theme().radius)
-                    .selected(selected)
-                    .accessibility_label(tab.label())
-                    .text_color(color)
-                    .bg(if selected {
-                        cx.theme().accent
-                    } else {
-                        transparent_black()
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select_tab(tab, window, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap_0p5()
-                            .child(Icon::new(tab.icon()).size_3p5())
-                            .child(theme::caption(color, tab.label()).text_xs()),
-                    )
-            }))
+    fn page() -> Div {
+        div().flex().flex_col().gap(px(12.))
     }
 
-    fn page_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let reset = match self.tab {
-            SettingsTab::General => Some(
-                Button::new("settings-reset-general")
-                    .ghost()
-                    .xsmall()
-                    .label("恢复默认")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.app
-                            .update(cx, |app, cx| app.reset_general_settings(cx));
-                    })),
-            ),
-            SettingsTab::Appearance => Some(
-                Button::new("settings-reset-appearance")
-                    .ghost()
-                    .xsmall()
-                    .label("恢复默认")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.app
-                            .update(cx, |app, cx| app.reset_appearance_settings(cx));
-                        this.opacity
-                            .update(cx, |state, cx| state.set_value(1.0, window, cx));
-                        this.detail_opacity
-                            .update(cx, |state, cx| state.set_value(1.0, window, cx));
-                    })),
-            ),
-            SettingsTab::Advanced => Some(
-                Button::new("settings-reset-source")
-                    .ghost()
-                    .xsmall()
-                    .label("默认数据源")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.app
-                            .update(cx, |app, cx| app.set_data_source(DataSource::Sina, cx));
-                    })),
-            ),
-            SettingsTab::About => None,
-        };
-        div()
-            .h(px(32.0))
-            .px_4()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div().flex_1().min_w(px(0.0)).child(
-                    theme::caption(cx.theme().muted_foreground, self.tab.description())
-                        .text_xs()
-                        .truncate(),
-                ),
-            )
-            .when_some(reset, |this, button| this.child(button))
-    }
-
-    fn card(cx: &App, children: Vec<AnyElement>) -> Div {
-        let border = cx.theme().border;
+    fn group(cx: &App, rows: impl IntoIterator<Item = AnyElement>) -> Div {
         div()
             .w_full()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(border)
+            .flex_shrink_0()
+            .px(px(12.))
+            .rounded(px(9.))
             .bg(cx.theme().muted)
-            .px_3p5()
-            .children(children.into_iter().enumerate().map(|(index, child)| {
-                div()
-                    .w_full()
-                    .when(index > 0, |this| this.border_t_1().border_color(border))
-                    .child(child)
+            .border_1()
+            .border_color(cx.theme().border)
+            .children(rows.into_iter().enumerate().map(|(i, row)| {
+                // Draw dividers inside the row to keep the control centres 36pt apart.
+                div().relative().child(row).when(i > 0, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(1.))
+                            .bg(cx.theme().border),
+                    )
+                })
             }))
     }
 
-    fn slider_row(
-        &self,
-        cx: &App,
-        label: &'static str,
-        percent: String,
-        state: &Entity<SliderState>,
-    ) -> impl IntoElement {
+    fn row(label: &'static str, control: impl IntoElement) -> AnyElement {
         div()
             .id(label)
             .flex()
-            .flex_col()
-            .gap_1p5()
-            .py_2()
+            .items_center()
+            .justify_between()
+            .h(px(36.))
+            .child(theme::text(label).text_size(px(12.)))
+            .child(control)
+            .into_any_element()
+    }
+
+    fn toggle(
+        label: &'static str,
+        checked: bool,
+        set: fn(&mut PanBanApp, bool, &mut Context<PanBanApp>),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        Self::row(
+            label,
+            Switch::new(label)
+                .small()
+                .color(cx.theme().button_primary)
+                .accessibility_label(label)
+                .checked(checked)
+                .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                    this.app.update(cx, |app, cx| set(app, *checked, cx));
+                })),
+        )
+    }
+
+    fn footer(color: Hsla, note: impl Into<SharedString>, action: Button) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(3.))
+            .min_h(px(24.))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(theme::text(label).text_sm())
-                    .child(theme::mono(percent, cx.theme().muted_foreground).text_xs()),
+                div().flex_1().min_w(px(0.)).child(
+                    theme::caption(color, note)
+                        .text_size(px(10.5))
+                        .line_height(px(15.)),
+                ),
             )
-            .child(Slider::new(state).accessibility_label(label).w_full())
+            .child(action.text_size(px(11.)))
+    }
+
+    fn reset_button(cx: &App) -> Button {
+        Button::new("reset")
+            .ghost()
+            .small()
+            .compact()
+            .label("恢复默认")
+            .text_color(cx.theme().primary)
+    }
+
+    fn slider(
+        cx: &App,
+        label: &'static str,
+        value: f32,
+        state: &Entity<SliderState>,
+    ) -> AnyElement {
+        Self::row(
+            label,
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(Slider::new(state).accessibility_label(label).w(px(137.)))
+                .child(
+                    div().w(px(34.)).flex().justify_end().child(
+                        theme::digits(format!("{:.0}%", value * 100.), cx.theme().muted_foreground)
+                            .text_size(px(11.)),
+                    ),
+                ),
+        )
     }
 
     fn chips<T: Copy + 'static>(
@@ -462,22 +381,35 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> ButtonGroup {
         let pick = Rc::new(pick);
-        let selected_bg = cx.theme().primary;
-        let selected_fg = cx.theme().primary_foreground;
+        let selected_bg = theme::selected_segment(cx);
+        let selected_fg = cx.theme().foreground;
         let normal_fg = cx.theme().muted_foreground;
         let buttons = choices
             .into_iter()
             .map(|(value, id, label, selected)| {
                 let pick = pick.clone();
                 Button::new(id)
-                    .label(label)
+                    .accessibility_label(label.clone())
+                    .p_0()
+                    .h(px(20.))
                     .selected(selected)
-                    .bg(if selected {
-                        selected_bg
-                    } else {
-                        transparent_black()
-                    })
-                    .text_color(if selected { selected_fg } else { normal_fg })
+                    .bg(transparent_black())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .px(px(8.))
+                            .h(px(20.))
+                            .rounded(px(5.))
+                            .text_size(px(11.))
+                            .text_color(if selected { selected_fg } else { normal_fg })
+                            .when(selected, |this| {
+                                this.bg(selected_bg)
+                                    .shadow_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                            })
+                            .child(label),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| pick(this, value, cx)))
             })
             .collect::<Vec<_>>();
@@ -485,8 +417,8 @@ impl SettingsWindow {
             .ghost()
             .small()
             .compact()
-            .p_0p5()
-            .rounded(cx.theme().radius)
+            .p(px(2.))
+            .rounded(px(7.))
             .bg(cx.theme().secondary)
             .children(buttons)
     }
@@ -497,117 +429,69 @@ impl SettingsWindow {
         let hotkey = app.hotkey_label.clone();
         let hotkey_error = app.hotkey_error.clone();
         let autostart_error = app.autostart_error.clone();
-        let refresh_chips = self.chips(
-            "refresh-options",
-            REFRESH_CHOICES
-                .into_iter()
-                .map(|secs| {
-                    let id: &'static str = match secs {
-                        3 => "refresh-3",
-                        5 => "refresh-5",
-                        10 => "refresh-10",
-                        _ => "refresh-30",
-                    };
-                    (
-                        secs,
-                        id,
-                        format!("{secs} 秒"),
-                        secs == settings.refresh_secs,
-                    )
-                })
-                .collect(),
-            |this, secs, cx| {
-                this.app
-                    .update(cx, |app, cx| app.set_refresh_secs(secs, cx));
-            },
-            cx,
-        );
-        let window_card = Self::card(
-            cx,
-            vec![
-                theme::setting_row(
-                    cx,
-                    "始终置顶",
-                    "浮在其他窗口之上",
-                    Switch::new("settings-top")
-                        .accessibility_label("始终置顶")
-                        .checked(settings.always_on_top)
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            this.app
-                                .update(cx, |app, cx| app.set_always_on_top(*checked, cx));
-                        })),
-                )
-                .into_any_element(),
-                theme::setting_row(
-                    cx,
-                    "点击穿透",
-                    "鼠标点击落到下层应用",
-                    Switch::new("settings-passthrough")
-                        .accessibility_label("点击穿透")
-                        .checked(settings.passthrough)
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            this.app
-                                .update(cx, |app, cx| app.set_passthrough(*checked, cx));
-                        })),
-                )
-                .into_any_element(),
-                theme::setting_row(
-                    cx,
-                    "开机自动启动",
-                    "登录后自动打开盘伴",
-                    Switch::new("settings-autostart")
-                        .accessibility_label("开机自动启动")
-                        .checked(settings.launch_at_login)
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            this.app
-                                .update(cx, |app, cx| app.set_launch_at_login(*checked, cx));
-                        })),
-                )
-                .into_any_element(),
-            ],
-        );
-        let refresh_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .py_2p5()
-            .child(
+        let hotkey = if hotkey_error.is_some() {
+            "不可用".to_owned()
+        } else {
+            hotkey
+        };
+        let (color, note) = if let Some(error) = autostart_error.or(hotkey_error) {
+            (cx.theme().warning_foreground, error)
+        } else {
+            let note = if settings.passthrough {
+                "可从托盘恢复，或收起后再显示"
+            } else {
+                "更改自动保存"
+            };
+            (cx.theme().muted_foreground, note.to_owned())
+        };
+        let behavior = [
+            Self::toggle(
+                "始终置顶",
+                settings.always_on_top,
+                PanBanApp::set_always_on_top,
+                cx,
+            ),
+            Self::toggle("锁定位置", settings.locked, PanBanApp::set_locked, cx),
+            Self::toggle(
+                "鼠标穿透",
+                settings.passthrough,
+                PanBanApp::set_passthrough,
+                cx,
+            ),
+        ];
+        let startup = [
+            Self::toggle(
+                "登录后启动",
+                settings.launch_at_login,
+                PanBanApp::set_launch_at_login,
+                cx,
+            ),
+            Self::row(
+                "全部收起或显示",
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(theme::text("刷新频率").text_sm())
-                    .child(
-                        theme::caption(cx.theme().muted_foreground, "隐藏时降到 15 秒").text_xs(),
-                    ),
-            )
-            .child(refresh_chips)
-            .into_any_element();
-        let hotkey_row = theme::setting_row(
-            cx,
-            "显示 / 隐藏悬浮窗",
-            hotkey_error
-                .clone()
-                .unwrap_or_else(|| "也可用于恢复穿透后的交互".into()),
-            Kbd::label(hotkey),
-        )
-        .into_any_element();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(window_card)
-                    .when_some(autostart_error, |this, error| {
-                        this.child(theme::caption(cx.theme().warning_foreground, error).text_xs())
-                    }),
-            )
-            .child(Self::card(cx, vec![refresh_row, hotkey_row]))
+                    .gap(px(3.))
+                    .children(key_caps(&hotkey).map(|key| {
+                        Kbd::label(key.to_owned())
+                            .outline()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .px(px(5.))
+                            .py(px(3.))
+                    })),
+            ),
+        ];
+        Self::page()
+            .child(Self::group(cx, behavior))
+            .child(Self::group(cx, startup))
+            .child(Self::footer(
+                color,
+                note,
+                Self::reset_button(cx).on_click(cx.listener(|this, _, _, cx| {
+                    this.app
+                        .update(cx, |app, cx| app.reset_general_settings(cx))
+                })),
+            ))
             .into_any_element()
     }
 
@@ -639,123 +523,194 @@ impl SettingsWindow {
             },
             cx,
         );
-        let preview_text = rows::RowText::from_layout(&crate::metrics::MainLayout::STANDARD);
+        let layout = self.chips(
+            "layout-options",
+            vec![
+                (
+                    false,
+                    "layout-line",
+                    "横排单行".to_owned(),
+                    !settings.compact,
+                ),
+                (true, "layout-thin", "窄窗双行".to_owned(), settings.compact),
+            ],
+            |this, compact, cx| this.app.update(cx, |app, cx| app.set_compact(compact, cx)),
+            cx,
+        );
+        let description = match settings.display_style {
+            DisplayStyle::Standard => "价格和涨跌幅着色",
+            DisplayStyle::Discreet => "仅涨跌幅着色",
+            DisplayStyle::Minimal => "仅用正负号表示方向",
+        };
+        // A fixed example shows all three colour choices even before a watchlist exists.
+        let sample = QuoteRow {
+            name: "贵州茅台".into(),
+            price: crate::format::price(1467.59),
+            change: crate::format::percent(-0.78),
+            direction: Direction::Down,
+            delayed: false,
+        };
         let preview = div()
-            .id("settings-style-preview")
-            .p_2p5()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
             .flex()
             .items_center()
-            .justify_between()
-            .child(rows::identity(
-                cx,
-                "贵州茅台",
+            .h(px(40.))
+            .gap(px(18.))
+            .child(theme::caption(cx.theme().muted_foreground, "配色预览").text_size(px(10.5)))
+            .child(div().flex_1().child(sample.render(
                 "600519",
-                Some("沪A"),
-                preview_text,
-            ))
-            .child(rows::values(
-                cx,
-                "1494.26",
-                "+1.03%",
-                Direction::Up,
+                MainLayout::STANDARD,
                 settings.display_style,
-                preview_text,
-            ));
-        let style_card = div()
-            .w_full()
-            .p_3()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().muted)
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(preview)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(theme::text("显示风格").text_sm())
-                    .child(style_chips),
-            )
-            .child(
-                theme::caption(
-                    cx.theme().muted_foreground,
-                    "低调：价格不染色；极简：报价只靠正负号",
-                )
-                .text_xs(),
-            );
-        let behavior_card = Self::card(
-            cx,
-            vec![
-                theme::setting_row(
-                    cx,
-                    "紧凑悬浮窗",
-                    "更小的窗口与行高，隐藏板块标签",
-                    Switch::new("settings-compact")
-                        .accessibility_label("紧凑悬浮窗")
-                        .checked(settings.compact)
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            this.app.update(cx, |app, cx| app.set_compact(*checked, cx));
-                        })),
-                )
-                .into_any_element(),
-                theme::setting_row(
-                    cx,
-                    "锁定位置",
-                    "拖动悬浮窗顶部不再移动窗口",
-                    Switch::new("settings-locked")
-                        .accessibility_label("锁定位置")
-                        .checked(settings.locked)
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            this.app.update(cx, |app, cx| app.set_locked(*checked, cx));
-                        })),
-                )
-                .into_any_element(),
-            ],
-        );
-        let opacity_card = Self::card(
-            cx,
-            vec![
-                self.slider_row(
-                    cx,
-                    "悬浮窗不透明度",
-                    format!("{:.0}%", settings.opacity * 100.0),
-                    &self.opacity,
-                )
-                .into_any_element(),
-                self.slider_row(
-                    cx,
-                    "详情窗不透明度",
-                    format!("{:.0}%", detail_opacity * 100.0),
-                    &self.detail_opacity,
-                )
-                .into_any_element(),
-            ],
-        );
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(style_card)
-            .child(behavior_card)
-            .child(opacity_card)
+                cx,
+            )));
+        Self::page()
+            .child(Self::group(
+                cx,
+                [
+                    preview.into_any_element(),
+                    Self::row("自选布局", layout),
+                    Self::row("报价配色", style_chips),
+                ],
+            ))
+            .child(Self::group(
+                cx,
+                [
+                    Self::slider(cx, "悬浮窗不透明度", settings.opacity, &self.opacity),
+                    Self::slider(cx, "详情窗不透明度", detail_opacity, &self.detail_opacity),
+                ],
+            ))
+            .child(Self::footer(
+                cx.theme().muted_foreground,
+                description,
+                Self::reset_button(cx).on_click(cx.listener(|this, _, window, cx| {
+                    this.app
+                        .update(cx, |app, cx| app.reset_appearance_settings(cx));
+                    this.opacity
+                        .update(cx, |state, cx| state.set_value(1., window, cx));
+                    this.detail_opacity
+                        .update(cx, |state, cx| state.set_value(1., window, cx));
+                })),
+            ))
             .into_any_element()
     }
 
-    fn advanced_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn feed_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let app = self.app.read(cx);
+        let settings = app.settings.clone();
+        let data_source = app.data_source;
+        let mock_mode = app.is_mock();
+        let error = app
+            .connection_error
+            .clone()
+            .or_else(|| app.source_error.clone());
+        let status = app.feed_summary();
+        let refreshed = format!("{} · {}", status, app.last_update_label);
+        let refresh_chips = self.chips(
+            "refresh-options",
+            REFRESH_CHOICES
+                .into_iter()
+                .map(|secs| {
+                    let id: &'static str = match secs {
+                        3 => "refresh-3",
+                        5 => "refresh-5",
+                        10 => "refresh-10",
+                        _ => "refresh-30",
+                    };
+                    (
+                        secs,
+                        id,
+                        format!("{secs} 秒"),
+                        secs == settings.refresh_secs,
+                    )
+                })
+                .collect(),
+            |this, secs, cx| {
+                this.app
+                    .update(cx, |app, cx| app.set_refresh_secs(secs, cx));
+            },
+            cx,
+        );
+
+        let muted = cx.theme().muted_foreground;
+        let providers = [DataSource::Sina, DataSource::Eastmoney].map(|source| {
+            let current = data_source == source;
+            Button::new(source.id())
+                .ghost()
+                .w_full()
+                .h(px(48.))
+                .p_0()
+                .selected(current)
+                .toggled(current)
+                .bg(transparent_black())
+                .accessibility_label(source.label())
+                .disabled(mock_mode)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.app
+                        .update(cx, |app, cx| app.set_data_source(source, cx))
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .child(
+                                    theme::text(source.label())
+                                        .text_size(px(12.))
+                                        .line_height(px(16.)),
+                                )
+                                .child(
+                                    theme::caption(muted, source.note())
+                                        .text_size(px(10.5))
+                                        .line_height(px(15.)),
+                                ),
+                        )
+                        .child(
+                            theme::caption(
+                                cx.theme().primary,
+                                if current { "✓ 当前" } else { "选用" },
+                            )
+                            .text_size(px(11.)),
+                        ),
+                )
+                .into_any_element()
+        });
+        Self::page()
+            .child(Self::group(cx, [Self::row("刷新频率", refresh_chips)]))
+            .child(Self::group(cx, providers))
+            .child(Self::footer(
+                muted,
+                refreshed,
+                Button::new("refresh-now")
+                    .small()
+                    .compact()
+                    .label("重新获取")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.app.update(cx, |app, cx| app.retry_quotes(cx))
+                    })),
+            ))
+            .when_some(error, |this, error| {
+                this.child(theme::caption(cx.theme().warning_foreground, error).text_size(px(10.5)))
+            })
+            .child(
+                theme::caption(
+                    muted,
+                    "收起后刷新间隔至少 15 秒。数据源和频率与命令行共用。",
+                )
+                .text_size(px(10.5))
+                .line_height(px(15.)),
+            )
+            .into_any_element()
+    }
+
+    fn cli_details(&self, cx: &mut Context<Self>) -> Div {
         let app = self.app.read(cx);
         let cli_registration = app.cli_registration.clone();
         let cli_message = app.cli_message.clone();
-        let data_source = app.data_source;
-        let source_error = app.source_error.clone();
-        let mock_mode = app.is_mock();
         let cli_action = match &cli_registration {
             Some(registration) => match registration.state {
                 CliRegistrationState::Disabled => "安装命令行工具…",
@@ -768,56 +723,18 @@ impl SettingsWindow {
             Some(registration) if registration.state == CliRegistrationState::Other => {
                 format!("当前优先使用：{}", registration.path.display())
             }
-            _ => "使用 Desktop 内置的 panban，与当前版本一起更新".to_string(),
+            _ => "随桌面版更新，共用本地自选".to_string(),
         };
-        let source_chips = self.chips(
-            "source-options",
-            DataSource::ALL
-                .into_iter()
-                .map(|source| {
-                    let id: &'static str = match source {
-                        DataSource::Eastmoney => "source-eastmoney",
-                        DataSource::Sina => "source-sina",
-                    };
-                    let selected = source == data_source && !mock_mode;
-                    (source, id, source.label().to_string(), selected)
-                })
-                .collect(),
-            |this, source, cx| {
-                this.app
-                    .update(cx, |app, cx| app.set_data_source(source, cx));
-            },
-            cx,
-        );
-        let source_card = div()
-            .w_full()
-            .p_3()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().muted)
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(theme::text("行情数据源").text_sm())
-                    .child(source_chips),
-            )
-            .child(theme::caption(cx.theme().muted_foreground, data_source.note()).text_xs())
-            .when_some(source_error, |this, error| {
-                this.child(theme::caption(cx.theme().warning_foreground, error).text_xs())
-            });
+
         let cli_row = theme::setting_row(
             cx,
             "panban CLI",
             cli_description,
             Button::new("settings-cli")
                 .label(cli_action)
-                .xsmall()
+                .small()
+                .compact()
+                .text_size(px(11.))
                 .disabled(cli_registration.is_none())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.app.update(cx, |app, cx| {
@@ -832,36 +749,12 @@ impl SettingsWindow {
                 })),
         )
         .into_any_element();
+
         div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(source_card)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(Self::card(cx, vec![cli_row]))
-                    .when_some(cli_message, |this, message| {
-                        this.child(theme::caption(cx.theme().muted_foreground, message).text_xs())
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(theme::text("本地数据").text_xs())
-                    .child(
-                        theme::caption(
-                            cx.theme().muted_foreground,
-                            "无需账号；自选股和设置只保存在本机，Desktop 与 CLI 使用同一份数据。",
-                        )
-                        .text_xs(),
-                    ),
-            )
-            .into_any_element()
+            .child(cli_row)
+            .when_some(cli_message, |this, message| {
+                this.child(theme::caption(cx.theme().muted_foreground, message).text_size(px(11.)))
+            })
     }
 
     fn about_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -876,14 +769,9 @@ impl SettingsWindow {
             _ => "检查更新",
         };
         let (update_text, update_color) = match &app.update {
-            panban_state::UpdateStatus::Idle => (
-                "下载验签后在应用内完成更新".into(),
-                cx.theme().muted_foreground,
-            ),
+            panban_state::UpdateStatus::Idle => ("检查可用版本".into(), cx.theme().foreground),
             panban_state::UpdateStatus::Checking => ("检查中…".into(), cx.theme().muted_foreground),
-            panban_state::UpdateStatus::UpToDate => {
-                ("已是最新".into(), cx.theme().muted_foreground)
-            }
+            panban_state::UpdateStatus::UpToDate => ("已是最新".into(), cx.theme().foreground),
             panban_state::UpdateStatus::Available { version, .. } => {
                 let text = if install_supported {
                     format!("{version} 可用")
@@ -907,63 +795,49 @@ impl SettingsWindow {
                 (error.clone(), cx.theme().warning_foreground)
             }
         };
-        let brand = div()
-            .w_full()
-            .p_3p5()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().muted)
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        theme::text("盘伴 PanBan")
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        theme::caption(
-                            cx.theme().muted_foreground,
-                            "给 A 股上班族的桌面悬浮盯盘工具",
-                        )
-                        .text_xs(),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        theme::mono(
-                            format!("v{} · MIT", env!("CARGO_PKG_VERSION")),
-                            cx.theme().muted_foreground,
-                        )
-                        .text_xs(),
-                    )
-                    .child(
-                        Button::new("settings-feedback")
-                            .ghost()
-                            .xsmall()
-                            .label("反馈问题")
-                            .on_click(|_, _, cx| {
-                                cx.open_url("https://github.com/feng-jin/panban/issues")
-                            }),
-                    ),
-            );
+        let muted = cx.theme().muted_foreground;
+        let link = |id, label, url: &'static str| {
+            Button::new(id)
+                .small()
+                .compact()
+                .ghost()
+                .text_size(px(11.))
+                .text_color(cx.theme().primary)
+                .label(label)
+                .on_click(move |_, _, cx| cx.open_url(url))
+        };
+        let brand = theme::setting_row(
+            cx,
+            "盘伴 PanBan",
+            "轻量桌面盯盘",
+            theme::caption(muted, format!("v{} · MIT", env!("CARGO_PKG_VERSION")))
+                .text_size(px(10.5)),
+        );
+        let help = Self::row(
+            "帮助与反馈",
+            div()
+                .flex()
+                .gap_1()
+                .child(link(
+                    "project",
+                    "项目主页 ↗",
+                    "https://github.com/feng-jin/panban",
+                ))
+                .child(link(
+                    "feedback",
+                    "反馈问题 ↗",
+                    "https://github.com/feng-jin/panban/issues",
+                )),
+        );
         let update_row = theme::setting_row(
             cx,
             "应用更新",
             update_text,
             Button::new("check-updates")
                 .label(update_action)
-                .xsmall()
+                .small()
+                .compact()
+                .text_size(px(11.))
                 .disabled(update_busy)
                 .text_color(update_color)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -981,26 +855,41 @@ impl SettingsWindow {
                 })),
         )
         .into_any_element();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(brand)
-            .child(Self::card(cx, vec![update_row]))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(theme::text("隐私与行情").text_xs())
-                    .child(
-                        theme::caption(
-                            cx.theme().muted_foreground,
-                            "自选股与设置仅保存在本机。查询行情时，会向所选数据源发送相关股票代码或搜索词。行情可能存在延迟、缺失或错误，实际交易请以券商为准。",
-                        )
-                        .text_xs(),
-                    ),
-            )
+        let advanced = Button::new("toggle-cli")
+            .ghost()
+            .small()
+            .compact()
+            .toggled(self.cli_expanded)
+            .text_color(cx.theme().primary)
+            .label(if self.cli_expanded {
+                "收起命令行工具 ⌃"
+            } else {
+                "命令行工具 ›"
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.cli_expanded = !this.cli_expanded;
+                cx.notify();
+            }));
+        let privacy = theme::caption(
+            muted,
+            concat!(
+                "自选和设置保存在本机。查询时会向所选数据源发送股票代码或搜索词。",
+                "行情可能延迟或缺失。"
+            ),
+        )
+        .text_size(px(10.5))
+        .line_height(px(15.));
+        Self::page()
+            .child(Self::group(
+                cx,
+                [brand.into_any_element(), update_row, help],
+            ))
+            .child(Self::footer(muted, "高级", advanced))
+            .when(self.cli_expanded, |this| {
+                let details = self.cli_details(cx);
+                this.child(Self::group(cx, [details.into_any_element()]))
+            })
+            .child(privacy)
             .into_any_element()
     }
 }
@@ -1011,7 +900,7 @@ impl Render for SettingsWindow {
         let content = match self.tab {
             SettingsTab::General => self.general_tab(cx),
             SettingsTab::Appearance => self.appearance_tab(cx),
-            SettingsTab::Advanced => self.advanced_tab(cx),
+            SettingsTab::Feed => self.feed_tab(cx),
             SettingsTab::About => self.about_tab(cx),
         };
         div()
@@ -1022,7 +911,8 @@ impl Render for SettingsWindow {
             .overflow_hidden()
             .bg(cx.theme().background)
             .child(self.header(cx))
-            .child(self.page_header(cx))
+            .border_1()
+            .border_color(cx.theme().border)
             .child(
                 div()
                     .id("settings-body")
@@ -1030,8 +920,9 @@ impl Render for SettingsWindow {
                     .min_h(px(0.0))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px_4()
-                    .pb_3()
+                    .px(px(15.))
+                    .pt(px(15.))
+                    .pb(px(12.))
                     .child(
                         div()
                             .w_full()
@@ -1058,11 +949,6 @@ impl Render for SettingsWindow {
                             .child(content),
                     ),
             )
-            .with_animation(
-                "settings-panel-enter",
-                Animation::new(crate::window_shell::PANEL_ENTER).with_easing(ease_out_quint()),
-                |panel, delta| panel.opacity(delta),
-            )
     }
 }
 
@@ -1070,74 +956,71 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
     show_tab(app, SettingsTab::General, cx);
 }
 
-/// Used by the floating window's "行情设置" action: the data source lives on
-/// the Advanced page.
-pub fn show_advanced(app: Entity<PanBanApp>, cx: &mut App) {
-    show_tab(app, SettingsTab::Advanced, cx);
+pub fn show_feed(app: Entity<PanBanApp>, cx: &mut App) {
+    show_tab(app, SettingsTab::Feed, cx);
 }
 
-/// Used by the tray's "检查更新…" action: update progress renders on About.
 pub fn show_about(app: Entity<PanBanApp>, cx: &mut App) {
     show_tab(app, SettingsTab::About, cx);
 }
 
 fn show_tab(app: Entity<PanBanApp>, tab: SettingsTab, cx: &mut App) {
-    if let Some(handle) = app.read(cx).settings_window() {
-        if let Some(typed) = handle.downcast::<SettingsWindow>()
-            && typed
-                .update(cx, |this, window, cx| {
-                    this.select_tab(tab, window, cx);
-                    crate::window_shell::present(window, cx);
-                })
-                .is_ok()
-        {
-            return;
-        }
-        if handle
-            .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
-            .is_ok()
-        {
-            return;
-        }
-        app.update(cx, |app, _| app.release_closed_window(handle.window_id()));
-    }
-
-    let available_height = cx
-        .primary_display()
-        .map(|display| f32::from(display.visible_bounds().size.height) - 56.0);
-    let height = fitted_height(tab.preferred_height(), available_height);
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(height)), cx);
-    let floating = app.read(cx).settings.always_on_top;
+    let available = cx
+        .active_display()
+        .or_else(|| cx.primary_display())
+        .map(|d| f32::from(d.visible_bounds().size.height) - 56.);
+    let state = app.read(cx);
+    let bounds = crate::window_shell::beside_main(
+        state,
+        size(px(WIDTH), px(fitted_height(HEIGHT, available))),
+        cx,
+    );
     let options = WindowOptions {
         is_resizable: true,
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-        ..crate::window_shell::panel_options("盘伴 设置", bounds, floating)
+        ..crate::window_shell::panel_options("盘伴 设置", bounds, state.settings.always_on_top)
     };
-
-    cx.activate(true);
-    let app_for_window = app.clone();
-    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| SettingsWindow::new(app_for_window, window, cx, tab))
-    });
-    cx.spawn(async move |cx| match opened.await {
-        Ok((handle, _view)) => {
-            let _ = handle.update(cx, |_, window, cx| crate::window_shell::present(window, cx));
-        }
-        Err(error) => error!(%error, "failed to open the settings window"),
-    })
-    .detach();
+    crate::window_shell::open_panel(
+        app,
+        panban_state::PanelKind::Settings,
+        options,
+        cx,
+        move |app, window, cx| SettingsWindow::new(app, window, cx, tab),
+    );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_HEIGHT, SettingsTab, fitted_height};
+    use super::{HEIGHT, MIN_HEIGHT, SettingsTab, fitted_height, key_caps};
+    use gpui_kit::AssetSource;
 
     #[test]
-    fn settings_tabs_have_stable_indices_and_natural_heights() {
+    fn settings_toolbar_icons_are_bundled() {
+        for tab in SettingsTab::ALL {
+            let path = tab.icon().path();
+            assert!(
+                crate::DesktopAssets.load(&path).unwrap().is_some(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn hotkey_labels_keep_each_key_intact() {
+        assert_eq!(key_caps("⌥⇧Space").collect::<Vec<_>>(), ["⌥", "⇧", "Space"]);
+        assert_eq!(
+            key_caps("Ctrl+Shift+Space").collect::<Vec<_>>(),
+            ["Ctrl", "Shift", "Space"]
+        );
+        assert_eq!(key_caps("不可用").collect::<Vec<_>>(), ["不可用"]);
+    }
+
+    #[test]
+    fn settings_tabs_have_stable_indices() {
         for (index, tab) in SettingsTab::ALL.into_iter().enumerate() {
             assert_eq!(tab.index(), index);
-            assert!(tab.preferred_height() >= MIN_HEIGHT);
         }
+        assert_eq!(fitted_height(HEIGHT, None), 320.0);
     }
 
     #[test]

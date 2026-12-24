@@ -17,7 +17,7 @@ use gpui_kit::*;
 use panban_platform::{NativeWindow, WindowController};
 use tracing::{error, warn};
 
-use crate::{AppSettings, Frame, PanBanApp, StoredWindow, UiRequest};
+use crate::{AppSettings, Frame, PanBanApp, PanelKind, StoredWindow, UiRequest};
 
 /// A native window and its GPUI identity, adopted and released as one value.
 pub(crate) struct AdoptedWindow {
@@ -76,9 +76,9 @@ impl AdoptedWindow {
 #[derive(Default)]
 pub(crate) struct Shell {
     main: Option<AdoptedWindow>,
-    detail: Option<AdoptedWindow>,
-    settings: Option<AdoptedWindow>,
-    search: Option<AdoptedWindow>,
+    panel: Option<AdoptedWindow>,
+    kind: Option<PanelKind>,
+    generation: u64,
     /// Last observed frame, in logical points.
     frame: Option<Frame>,
     /// The frame already written to Desktop storage.
@@ -95,16 +95,31 @@ impl Shell {
         self.main = Some(AdoptedWindow::new(native, handle));
     }
 
-    pub fn attach_detail(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
-        self.detail = Some(AdoptedWindow::new(native, handle));
+    pub(crate) fn any_visible(&self) -> bool {
+        !self.hidden || self.kind.is_some() || self.requests.iter().any(UiRequest::opens_panel)
     }
 
-    pub fn attach_settings(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
-        self.settings = Some(AdoptedWindow::new(native, handle));
+    fn dismiss_panel(&mut self) {
+        // Invalidate both queued requests and asynchronous GPUI creations.
+        self.requests.retain(|request| !request.opens_panel());
+        self.generation = self.generation.wrapping_add(1);
+        self.kind = None;
+        if let Some(panel) = self.panel.take() {
+            // The emergency shortcut must hide everything synchronously.
+            // For ordinary dismissal GPUI owns teardown and the focus change.
+            if self.hidden
+                && let Err(error) = panel.native.hide()
+            {
+                warn!(%error, "failed to hide panel before deferred removal");
+            }
+            self.request(UiRequest::ClosePanel(panel.handle));
+        }
     }
 
-    pub fn attach_search(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
-        self.search = Some(AdoptedWindow::new(native, handle));
+    fn begin_panel(&mut self, kind: PanelKind) -> u64 {
+        self.dismiss_panel();
+        self.kind = Some(kind);
+        self.generation
     }
 
     /// Drops the adopted window whose GPUI window is gone.
@@ -114,22 +129,11 @@ impl Shell {
             self.frame = None;
             return true;
         }
-        if self.detail.as_ref().is_some_and(|window| window.id == id) {
-            self.detail = None;
-        }
-        if self.settings.as_ref().is_some_and(|window| window.id == id) {
-            self.settings = None;
-        }
-        if self.search.as_ref().is_some_and(|window| window.id == id) {
-            self.search = None;
+        if self.panel.as_ref().is_some_and(|window| window.id == id) {
+            self.panel = None;
+            self.kind = None;
         }
         false
-    }
-
-    pub fn clear_search(&mut self, id: WindowId) {
-        if self.search.as_ref().is_some_and(|window| window.id == id) {
-            self.search = None;
-        }
     }
 
     pub fn main_id(&self) -> Option<WindowId> {
@@ -140,16 +144,15 @@ impl Shell {
         self.main.as_ref().map(|window| window.handle)
     }
 
+    fn panel_handle(&self, kind: PanelKind) -> Option<AnyWindowHandle> {
+        self.panel
+            .as_ref()
+            .filter(|_| self.kind == Some(kind))
+            .map(|window| window.handle)
+    }
+
     pub fn detail(&self) -> Option<AnyWindowHandle> {
-        self.detail.as_ref().map(|window| window.handle)
-    }
-
-    pub fn settings(&self) -> Option<AnyWindowHandle> {
-        self.settings.as_ref().map(|window| window.handle)
-    }
-
-    pub fn search(&self) -> Option<AnyWindowHandle> {
-        self.search.as_ref().map(|window| window.handle)
+        self.panel_handle(PanelKind::Detail)
     }
 
     pub fn apply_main(&mut self, settings: &AppSettings) {
@@ -160,16 +163,12 @@ impl Shell {
         }
     }
 
-    pub fn apply_detail(&mut self, opacity: f32, topmost: bool) {
-        if let Some(detail) = &mut self.detail {
-            detail.set_opacity(opacity);
-            detail.set_always_on_top(topmost);
-        }
-    }
-
-    pub fn apply_settings(&mut self, topmost: bool) {
-        if let Some(settings) = &mut self.settings {
-            settings.set_always_on_top(topmost);
+    fn apply_panel(&mut self, opacity: f32, topmost: bool) {
+        if let Some(panel) = &mut self.panel {
+            if self.kind == Some(PanelKind::Detail) {
+                panel.set_opacity(opacity);
+            }
+            panel.set_always_on_top(topmost);
         }
     }
 
@@ -229,11 +228,24 @@ impl Shell {
     }
 
     pub fn request(&mut self, request: UiRequest) {
+        if request.opens_panel() {
+            // Only the latest destination is relevant before the view drains.
+            self.requests.retain(|queued| !queued.opens_panel());
+        }
         self.requests.push_back(request);
     }
 
     pub fn take_request(&mut self) -> Option<UiRequest> {
         self.requests.pop_front()
+    }
+}
+
+impl UiRequest {
+    fn opens_panel(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenSearch | Self::OpenSettings | Self::OpenSettingsAbout
+        )
     }
 }
 
@@ -277,44 +289,68 @@ impl PanBanApp {
 
     pub fn attach_main_window(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
         self.shell.attach_main(native, handle);
+        if self.shell.is_hidden() {
+            self.shell.set_hidden(true);
+        }
         self.apply_settings();
     }
 
-    pub fn attach_detail_window(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
-        self.shell.attach_detail(native, handle);
-        self.apply_detail_window_settings();
+    pub fn begin_panel(&mut self, kind: PanelKind, cx: &mut Context<Self>) -> u64 {
+        if kind != PanelKind::Status {
+            self.window_error = None;
+        }
+        let generation = self.shell.begin_panel(kind);
+        self.sync_menu();
+        cx.notify();
+        generation
     }
 
-    pub fn attach_settings_window(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
-        self.shell.attach_settings(native, handle);
-        self.apply_settings_window_level();
+    pub fn panel_kind(&self) -> Option<PanelKind> {
+        self.shell.kind
     }
 
-    pub fn attach_search_window(&mut self, native: NativeWindow, handle: AnyWindowHandle) {
-        self.shell.attach_search(native, handle);
+    pub fn panel_handle(&self) -> Option<AnyWindowHandle> {
+        self.shell.panel.as_ref().map(|panel| panel.handle)
     }
 
-    pub fn apply_detail_window_settings(&mut self) {
+    pub fn panel_is_current(&self, generation: u64) -> bool {
+        self.shell.generation == generation && self.shell.kind.is_some()
+    }
+
+    pub fn attach_panel(
+        &mut self,
+        native: NativeWindow,
+        handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        self.shell.panel = Some(AdoptedWindow::new(native, handle));
+        self.apply_panel_settings();
+        cx.notify();
+    }
+
+    pub fn apply_panel_settings(&mut self) {
         self.shell
-            .apply_detail(self.detail_opacity, self.settings.always_on_top);
+            .apply_panel(self.detail_opacity, self.settings.always_on_top);
     }
 
-    pub fn apply_settings_window_level(&mut self) {
-        self.shell.apply_settings(self.settings.always_on_top);
+    pub fn dismiss_panel(&mut self, cx: &mut Context<Self>) {
+        self.shell.dismiss_panel();
+        self.sync_menu();
+        cx.notify();
     }
 
-    pub fn clear_search_window(&mut self, id: WindowId) {
-        self.shell.clear_search(id);
-    }
-
-    pub fn release_closed_window(&mut self, id: WindowId) {
-        self.shell.detach(id);
+    pub fn panel_failed(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.panel_is_current(generation) {
+            self.window_error = Some("窗口打开失败，请重试".to_string());
+            self.dismiss_panel(cx);
+        }
     }
 
     /// Drops native handles whose GPUI window no longer exists.
     pub(crate) fn window_closed(&mut self, window_id: WindowId) {
         self.persist_window_if_changed();
         self.shell.detach(window_id);
+        self.sync_menu();
     }
 
     /// Width the user last used in the active density profile. The view clamps
@@ -356,28 +392,27 @@ impl PanBanApp {
         self.schedule_window_save(cx);
     }
 
-    /// Hides the floating window (the menu-bar entry brings it back).
+    /// Hide first. Filesystem sync and the slower subscription must never
+    /// delay ordering the windows out.
     pub fn hide_main_window(&mut self, cx: &mut Context<Self>) {
-        self.persist_window_if_changed();
-        self.shell.set_hidden(true);
-        self.restart_quote_subscription(cx);
-        self.sync_menu();
-    }
-
-    /// Raises the settings window when it is open, otherwise the floating
-    /// window. `App::activate` alone leaves an inactive app's windows ordered
-    /// behind the previously frontmost app on macOS.
-    pub(crate) fn activate_open_window(&self, cx: &mut Context<Self>) {
-        let handle = self.shell.settings().or_else(|| self.shell.handle());
-        if let Some(handle) = handle {
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        if self.drag_active {
+            self.request_drag_cancel(cx);
         }
+        self.shell.set_hidden(true);
+        self.dismiss_panel(cx);
+        self.persist_window_if_changed();
+        self.restart_quote_subscription(cx);
     }
 
     pub(crate) fn show_main_window(&mut self, cx: &mut Context<Self>) {
+        if self.settings.passthrough {
+            self.set_passthrough(false, cx);
+        }
+        // Native show orders the window without activating the user's app.
         self.shell.set_hidden(false);
         self.restart_quote_subscription(cx);
         self.sync_menu();
+        cx.notify();
     }
 
     /// Handles of auxiliary windows, attached by their views at creation.
@@ -386,11 +421,11 @@ impl PanBanApp {
     }
 
     pub fn settings_window(&self) -> Option<AnyWindowHandle> {
-        self.shell.settings()
+        self.shell.panel_handle(PanelKind::Settings)
     }
 
     pub fn search_window(&self) -> Option<AnyWindowHandle> {
-        self.shell.search()
+        self.shell.panel_handle(PanelKind::Search)
     }
 }
 
@@ -447,6 +482,17 @@ mod tests {
         shell.request(UiRequest::OpenSettings);
         assert_eq!(shell.take_request(), Some(UiRequest::RecreateMainWindow));
         assert_eq!(shell.take_request(), Some(UiRequest::OpenSettings));
+        assert!(shell.take_request().is_none());
+    }
+
+    #[test]
+    fn rapid_requests_keep_the_last_panel_and_preserve_window_work() {
+        let mut shell = Shell::default();
+        shell.request(UiRequest::OpenSearch);
+        shell.request(UiRequest::RecreateMainWindow);
+        shell.request(UiRequest::OpenSettingsAbout);
+        assert_eq!(shell.take_request(), Some(UiRequest::RecreateMainWindow));
+        assert_eq!(shell.take_request(), Some(UiRequest::OpenSettingsAbout));
         assert!(shell.take_request().is_none());
     }
 

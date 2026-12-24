@@ -32,7 +32,6 @@ pub struct MainWindow {
     /// insertion line, auto-scroll and the FLIP slide stay in step.
     drag: DragState,
     drag_cancel_seen: u64,
-    status_expanded: bool,
     /// Row count at the last frame, so a stock that was just added can be
     /// scrolled into view without the state telling the view to.
     row_count: usize,
@@ -54,12 +53,6 @@ impl MainWindow {
             app.update(cx, |app, _| app.attach_main_window(native, handle));
         }
 
-        // A window rebuilt while the floating window was hidden stays hidden:
-        // changing the density profile is not a request to show it.
-        if app.read(cx).is_hidden() {
-            app.update(cx, |app, cx| app.hide_main_window(cx));
-        }
-
         // The floating window is hidden, never destroyed: the tray entry and the
         // global hotkey must be able to bring it back. This also keeps the
         // adopted native handle valid for the lifetime of the GPUI window.
@@ -78,21 +71,30 @@ impl MainWindow {
             let bounds = window.bounds();
             bounds_app.update(cx, |app, cx| app.record_frame(bounds, cx));
         });
+        // The panel owns deactivation. The main window loses key status
+        // before AppKit finishes making a new panel key.
+        let appearance = cx.observe_window_appearance(window, |_, _, cx| crate::theme::install(cx));
         let observe = cx.observe(&app, |this, app, cx| {
-            if app.read(cx).watchlist.is_empty() {
-                this.status_expanded = false;
-            }
             let cancel = app.read(cx).drag_cancel;
             if cancel != this.drag_cancel_seen {
                 this.drag_cancel_seen = cancel;
                 this.cancel_drag(cx);
+                if let Some(main) = app.read(cx).main_window_handle() {
+                    cx.defer(move |cx| {
+                        let _ = main.update(cx, |_, w, cx| cx.stop_active_drag(w));
+                    });
+                }
             }
-            // A stock that was just added is appended to the list, so bring it
-            // into view; otherwise adding to a long list looks like nothing
-            // happened.
-            let count = app.read(cx).watchlist.len();
-            if this.row_count > 0 && count > this.row_count {
-                this.scroll.scroll_to_item(count - 1);
+            // Add and undo select their own symbol. A restored row can be
+            // anywhere in the list, so don't scroll blindly to the last row.
+            let state = app.read(cx);
+            let count = state.watchlist.len();
+            if this.row_count > 0
+                && count > this.row_count
+                && let Some(symbol) = state.detail.symbol.as_ref()
+                && let Some(index) = this.row_index(symbol, cx)
+            {
+                this.scroll.scroll_to_item(index);
             }
             this.row_count = count;
             // The state cannot open a window, so it queues requests; a hidden
@@ -112,11 +114,10 @@ impl MainWindow {
             scroll: ScrollHandle::new(),
             drag: DragState::default(),
             drag_cancel_seen,
-            status_expanded: false,
             row_count,
             row_focus: HashMap::new(),
             _observe: observe,
-            _subscriptions: vec![bounds],
+            _subscriptions: vec![bounds, appearance],
         }
     }
 }
@@ -161,18 +162,12 @@ impl MainWindow {
         while let Some(request) = self.app.update(cx, |app, _| app.take_ui_request()) {
             match request {
                 UiRequest::RecreateMainWindow => self.recreate_main_window(cx),
-                UiRequest::OpenSettings => {
-                    let app = self.app.clone();
-                    cx.defer(move |cx| crate::settings_window::show(app, cx));
-                }
+                UiRequest::ClosePanel(handle) => crate::window_shell::remove_panel(handle, cx),
+                UiRequest::OpenSettings => crate::settings_window::show(self.app.clone(), cx),
                 UiRequest::OpenSettingsAbout => {
-                    let app = self.app.clone();
-                    cx.defer(move |cx| crate::settings_window::show_about(app, cx));
+                    crate::settings_window::show_about(self.app.clone(), cx)
                 }
-                UiRequest::OpenSearch => {
-                    let app = self.app.clone();
-                    cx.defer(move |cx| crate::search_window::show(app, cx));
-                }
+                UiRequest::OpenSearch => crate::search_window::show(self.app.clone(), cx),
             }
         }
     }
@@ -203,7 +198,7 @@ impl MainWindow {
         };
         let layout = MainLayout::for_compact(compact);
         let previous_layout = MainLayout::for_compact(self.profile_compact);
-        let width = width.clamp(layout.min_width, layout.width.max(layout.min_width));
+        let width = width.max(layout.min_width);
         let new_size = size(
             px(width),
             px(reopened_height(current, previous_layout, layout)),
@@ -250,7 +245,7 @@ fn clamp_reopened_bounds(
         return Bounds::new(point(px(proposed_x), px(proposed_y)), new_size);
     };
 
-    let margin = 28.0;
+    let margin = 0.0;
     let min_x = f32::from(display.origin.x) + margin;
     let max_x =
         f32::from(display.origin.x + display.size.width) - f32::from(new_size.width) - margin;
@@ -266,31 +261,11 @@ fn clamp_reopened_bounds(
     )
 }
 
-/// A one-line warning strip above the list: click-through is on, or the
-/// global hotkey failed to register. Both say the same thing the same way.
-fn warning_banner(layout: MainLayout, cx: &App, message: impl Into<SharedString>) -> Div {
-    div()
-        .mx(px((layout.body_side * 0.67).max(2.0)))
-        .mb(px((layout.body_side * 0.67).max(2.0)))
-        .px(px(layout.body_side + 2.0))
-        .py(px((layout.row * 0.15).max(4.0)))
-        .rounded(px(layout.row_radius + 1.0))
-        .bg(cx.theme().warning)
-        .text_size(rems(layout.warning_rem))
-        .text_color(cx.theme().warning_foreground)
-        .child(message.into())
-}
-
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.drain_ui_requests(cx);
         let layout = MainLayout::for_compact(self.app.read(cx).settings.compact);
         let rows = Self::rows(self.app.read(cx));
-        let passthrough = self.app.read(cx).settings.passthrough;
-        let hotkey_label = self.app.read(cx).hotkey_label.clone();
-        let hotkey_error = self.app.read(cx).hotkey_error.clone();
-
-        let mut body = div()
+        let body = div()
             .relative()
             .flex_1()
             .min_h(px(0.0))
@@ -298,57 +273,52 @@ impl Render for MainWindow {
             .flex_col()
             .px(px(layout.body_side))
             .pb(px(layout.body_bottom))
-            .gap(px((layout.body_side * 0.33).max(1.0)));
+            .child(self.list(window, layout, rows, cx));
 
-        if let Some(detail) = self.status_detail(layout, cx) {
-            body = body.child(detail);
-        }
-        // A write failure and the six-second undo affordance share one
-        // transient slot: stacking both in the two-row compact window would
-        // leave no list at all. The error wins until it is dismissed or the
-        // next write starts.
-        if let Some(error) = self.watchlist_error_banner(layout, cx) {
-            body = body.child(error);
-        } else if let Some(undo) = self.undo_banner(layout, cx) {
-            body = body.child(undo);
-        }
-
-        if passthrough {
-            let message = format!("鼠标穿透中 · 按 {hotkey_label} 恢复");
-            body = body.child(warning_banner(layout, cx, message));
-        }
-        if let Some(error) = hotkey_error {
-            body = body.child(warning_banner(layout, cx, error));
-        }
-
-        body = body.child(self.list(window, layout, rows, cx));
-
-        // The strip carries only status and the add action. All remaining
-        // window commands stay in the tray menu.
         let main_panel = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .rounded(px(layout.radius))
-            .bg(cx.theme().background)
+            .bg(crate::theme::watch_background(cx))
             .overflow_hidden()
             .child(self.drag_strip(layout, cx))
-            .child(body);
+            .child(body)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(layout.radius))
+                    .border_1()
+                    .border_color(cx.theme().border),
+            );
 
         div()
             .id("main-root")
             .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if this.app.read(cx).panel_kind() != Some(panban_state::PanelKind::Detail) {
+                        return;
+                    }
+                    // A quote row will switch or toggle the chart on click. A tap
+                    // on the grip or the unused space below the list just closes it.
+                    let bounds = this.scroll.bounds();
+                    let bottom = bounds.origin.y
+                        + this.scroll.offset().y
+                        + px(layout.row_step() * this.row_count as f32);
+                    if !bounds.contains(&event.position) || event.position.y >= bottom {
+                        this.app.update(cx, |app, cx| app.dismiss_panel(cx));
+                    }
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.cancel_drag(cx)),
             )
             .child(main_panel)
-            .with_animation(
-                "main-panel-enter",
-                Animation::new(crate::window_shell::PANEL_ENTER).with_easing(ease_out_quint()),
-                |panel, delta| panel.opacity(delta),
-            )
     }
 }
 
@@ -373,12 +343,11 @@ pub fn open(
             layout.min_height as u32,
         )
     });
-    // The preset width is the default ceiling; a user who narrowed the window
-    // (down to the profile minimum) keeps that width across restarts.
+    // Changing defaults must not discard a user's saved size.
     let saved_width = stored
         .as_ref()
         .map(|window| window.width as f32)
-        .filter(|width| *width >= layout.min_width && *width <= layout.width)
+        .filter(|width| *width >= layout.min_width)
         .unwrap_or(layout.width);
     // Both dimensions belong to the frame the user left behind; the profile only
     // supplies the default when nothing was saved. Forcing the two-row default
@@ -414,18 +383,12 @@ pub fn open(
         titlebar: Some(crate::window_shell::titlebar(panban_platform::WINDOW_TITLE)),
         kind: WindowKind::Normal,
         focus,
-        show: true,
+        show: !app.read(cx).is_hidden(),
         is_movable: true,
         is_resizable: true,
-        is_minimizable: true,
+        is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
-        // The live window cannot change its minimum size after creation, so
-        // always allow the compact minimum; the standard profile is a
-        // recommended size, not a hard floor.
-        window_min_size: Some(size(
-            px(MainLayout::COMPACT.min_width),
-            px(MainLayout::COMPACT.min_height),
-        )),
+        window_min_size: Some(size(px(layout.min_width), px(layout.min_height))),
         app_owns_titlebar_drag: true,
         ..Default::default()
     };
@@ -469,7 +432,7 @@ mod tests {
             right <= 1440.0,
             "the window stays on screen, right edge {right}"
         );
-        assert!(f32::from(moved.origin.y) >= 28.0);
+        assert_eq!(f32::from(moved.origin.y), 10.0);
     }
 
     #[test]
@@ -497,7 +460,7 @@ mod tests {
             reopened_height(compact, MainLayout::COMPACT, MainLayout::STANDARD),
             300.0
         );
-        let squashed = Bounds::new(point(px(0.0), px(0.0)), size(px(150.0), px(60.0)));
+        let squashed = Bounds::new(point(px(0.0), px(0.0)), size(px(150.0), px(44.0)));
         assert_eq!(
             reopened_height(squashed, MainLayout::COMPACT, MainLayout::STANDARD),
             MainLayout::STANDARD.min_height

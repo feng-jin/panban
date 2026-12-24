@@ -5,16 +5,13 @@
 //! title bar. Keeping that in one place means a fix to one window's chrome is a
 //! fix to every window.
 
-use std::time::Duration;
-
+use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_platform::NativeWindow;
-use panban_state::PanBanApp;
-use tracing::{debug, warn};
+use panban_state::{PanBanApp, PanelKind};
+use tracing::{error, warn};
 
 pub(crate) use crate::search_window::adjacent_bounds;
-
-pub const PANEL_ENTER: Duration = Duration::from_millis(120);
 
 /// Adopts the native window behind a live GPUI window and applies the chrome
 /// every PanBan window shares.
@@ -42,52 +39,147 @@ pub fn adopt(window: &mut Window, name: &str) -> Option<NativeWindow> {
     }
 }
 
-/// Removes a window after the current display cycle.
-///
-/// Tearing a window down from inside an event handler makes AppKit invalidate a
-/// touch-bar observation it has already dropped, which raises `NSRangeException`
-/// and kills the process. Deferring the removal by one tick keeps the teardown
-/// out of the cycle that is still walking the view tree. Every user-driven
-/// close goes through here.
-pub fn close_later(window: &Window, cx: &mut App) {
-    let handle = window.window_handle();
-    debug!(?handle, "closing the window on the next tick");
-    cx.defer(move |cx| {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
-    });
+/// A panel starts invisible. A superseded build must never adopt a handle,
+/// start a chart load, show a native window or take keyboard focus.
+struct Panel<V: Render> {
+    view: Option<Entity<V>>,
+    _activation: Option<Subscription>,
 }
 
-/// Closes an explicitly dismissed panel and focuses another live PanBan window.
-/// Passive dismissal on outside clicks uses `close_later` so focus stays where
-/// the user clicked.
+impl<V: Render> Render for Panel<V> {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(self.view.clone())
+    }
+}
+
+pub(crate) fn open_panel<V: Render>(
+    app: Entity<PanBanApp>,
+    kind: PanelKind,
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(Entity<PanBanApp>, &mut Window, &mut Context<V>) -> V + 'static,
+) {
+    let ticket = app.update(cx, |app, cx| app.begin_panel(kind, cx));
+    let state = app.clone();
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| {
+            let mut panel = Panel {
+                view: None,
+                _activation: None,
+            };
+            if !state.read(cx).panel_is_current(ticket) {
+                return panel;
+            }
+            let Some(native) = adopt(window, "panel") else {
+                state.update(cx, |app, cx| app.panel_failed(ticket, cx));
+                return panel;
+            };
+            let handle = window.window_handle();
+            state.update(cx, |app, cx| app.attach_panel(native, handle, cx));
+            panel.view = Some(cx.new(|cx| build(state.clone(), window, cx)));
+            if kind != PanelKind::Settings {
+                panel._activation =
+                    Some(cx.observe_window_activation(window, move |_, window, cx| {
+                        if window.is_window_active() {
+                            return;
+                        }
+                        let app = state.clone();
+                        cx.defer(move |cx| {
+                            let state = app.read(cx);
+                            if state.panel_handle() != Some(handle) {
+                                return;
+                            }
+                            // The watchlist itself handles same-row toggle and switching
+                            // symbols. A focus transfer to it must keep the chart alive.
+                            if kind == PanelKind::Detail
+                                && state.main_window_handle().is_some_and(|main| {
+                                    main.update(cx, |_, window, _| {
+                                        window.is_window_hovered() || window.is_window_active()
+                                    })
+                                    .unwrap_or(false)
+                                })
+                            {
+                                return;
+                            }
+                            app.update(cx, |app, cx| app.dismiss_panel(cx));
+                        });
+                    }));
+            }
+            panel
+        })
+    });
+    cx.spawn(async move |cx| match opened.await {
+        Ok((handle, _)) => {
+            cx.update(|cx| {
+                if app.read(cx).panel_is_current(ticket)
+                    && app.read(cx).panel_handle() == Some(handle)
+                {
+                    if let Err(error) = handle.update(cx, |_, window, cx| present(window, cx)) {
+                        warn!(%error, ?kind, "failed to present panel");
+                        app.update(cx, |app, cx| app.panel_failed(ticket, cx));
+                    }
+                } else {
+                    remove_panel(handle, cx);
+                }
+            });
+        }
+        Err(error) => {
+            error!(%error, ?kind, "failed to open panel");
+            app.update(cx, |app, cx| app.panel_failed(ticket, cx));
+        }
+    })
+    .detach();
+}
+
+/// Teardown is deferred out of AppKit's active event dispatch.
+pub(crate) fn remove_panel(handle: AnyWindowHandle, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        if let Err(error) = handle.update(cx, |_, window, _| window.remove_window()) {
+            tracing::debug!(%error, "panel already closed");
+        }
+    })
+    .detach();
+}
+
 pub fn close_later_and_refocus(window: &Window, app: Entity<PanBanApp>, cx: &mut App) {
     let handle = window.window_handle();
-    let closing_id = handle.window_id();
-    let target = {
-        let app = app.read(cx);
-        let main = (!app.is_hidden())
-            .then(|| app.main_window_handle())
-            .flatten();
-        [
-            app.settings_window(),
-            app.detail_window(),
-            app.search_window(),
-            main,
-        ]
-        .into_iter()
-        .flatten()
-        .find(|candidate| candidate.window_id() != closing_id)
-    };
-    debug!(
-        ?handle,
-        "closing the panel on the next tick and restoring focus"
-    );
-    cx.defer(move |cx| {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
-        if let Some(target) = target {
-            let _ = target.update(cx, |_, window, _| window.activate_window());
-        }
-    });
+    if app.read(cx).panel_handle() != Some(handle) {
+        return;
+    }
+    // GPUI queues native activation, which in turn queues a deactivation
+    // notification for the old panel. Focus first so that notification
+    // reaches a live window before remove_panel runs on the foreground queue.
+    let state = app.read(cx);
+    if !state.is_hidden()
+        && let Some(main) = state.main_window_handle()
+        && let Err(error) = main.update(cx, |_, window, _| window.activate_window())
+    {
+        warn!(%error, "unable to refocus watchlist");
+    }
+    cx.spawn(async move |cx| {
+        app.update(cx, |app, cx| {
+            if app.panel_handle() == Some(handle) {
+                app.dismiss_panel(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn beside_main(app: &PanBanApp, window_size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    let displays: Vec<_> = cx.displays().iter().map(|d| d.visible_bounds()).collect();
+    if let Some(frame) = app
+        .stored_main_window
+        .filter(|_| !app.is_hidden() && !displays.is_empty())
+    {
+        let main = Bounds::new(
+            point(px(frame.x as f32), px(frame.y as f32)),
+            size(px(frame.width as f32), px(frame.height as f32)),
+        );
+        adjacent_bounds(main, window_size, &displays)
+    } else {
+        Bounds::centered(None, window_size, cx)
+    }
 }
 
 /// Brings a live window to the user, also when PanBan is not the frontmost app.
@@ -97,9 +189,6 @@ pub fn present(window: &mut Window, cx: &mut App) {
     cx.activate(true);
     window.activate_window();
 }
-
-/// Height of the in-window title bar the panel views draw themselves.
-pub const HEADER_HEIGHT: f32 = 40.0;
 
 /// The options every panel window opens with: frameless blur, no resize, and
 /// the window owning its own title bar drag. Resizable panels override those
@@ -117,8 +206,8 @@ pub fn panel_options(title: &str, bounds: Bounds<Pixels>, floating: bool) -> Win
         } else {
             WindowKind::Normal
         },
-        focus: true,
-        show: true,
+        focus: false,
+        show: false,
         is_resizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
         app_owns_titlebar_drag: true,

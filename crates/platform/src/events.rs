@@ -17,8 +17,7 @@ use tracing::warn;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformEvent {
-    /// The global hotkey was pressed: turn click-through off so the user can
-    /// interact with the window again.
+    /// Restore a clickable watchlist from the tray, regardless of visibility.
     RestoreInteraction,
     /// Tray asked for the main window.
     ShowMainWindow,

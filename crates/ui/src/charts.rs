@@ -257,7 +257,7 @@ fn paint_grid(window: &mut Window, layout: &ChartLayout, theme: &Theme) {
     );
 }
 
-fn paint_crosshair(window: &mut Window, layout: &ChartLayout, hover: Point<Pixels>) {
+fn paint_crosshair(cx: &App, window: &mut Window, layout: &ChartLayout, hover: Point<Pixels>) {
     if hover.x < layout.plot.origin.x
         || hover.x > layout.plot.origin.x + layout.plot.size.width
         || hover.y < layout.plot.origin.y
@@ -269,14 +269,14 @@ fn paint_crosshair(window: &mut Window, layout: &ChartLayout, hover: Point<Pixel
         window,
         point(hover.x, layout.plot.origin.y),
         point(hover.x, layout.volume.origin.y + layout.volume.size.height),
-        theme::crosshair(),
+        theme::crosshair(cx),
         1.0,
     );
     paint_line(
         window,
         point(layout.plot.origin.x, hover.y),
         point(layout.plot.origin.x + layout.plot.size.width, hover.y),
-        theme::crosshair(),
+        theme::crosshair(cx),
         1.0,
     );
 }
@@ -366,11 +366,11 @@ pub fn intraday_chart(
                 window.paint_path(path, theme.foreground);
             }
             if let Ok(path) = avg_line.build() {
-                window.paint_path(path, theme::avg_line());
+                window.paint_path(path, theme::avg_line(cx));
             }
 
             if let Some(hover) = hover {
-                paint_crosshair(window, &layout, hover);
+                paint_crosshair(cx, window, &layout, hover);
             }
         },
     )
@@ -481,12 +481,12 @@ pub fn kline_chart(
                 }
             }
 
-            for (values, color) in paint_averages.iter().zip(theme::ma_colors()) {
+            for (values, color) in paint_averages.iter().zip(theme::ma_colors(cx)) {
                 paint_moving_average(window, &layout, values, end, color);
             }
 
             if let Some(hover) = hover {
-                paint_crosshair(window, &layout, hover);
+                paint_crosshair(cx, window, &layout, hover);
             }
         },
     )

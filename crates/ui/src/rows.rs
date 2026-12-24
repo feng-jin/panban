@@ -1,108 +1,93 @@
-//! Row primitives shared by the watchlist and its drag preview.
-//!
-//! The two surfaces show the same two blocks — a name over its code/board and
-//! a price over its change — with different type sizes. Keeping the blocks here
-//! means a tweak to one shows up in the other instead of drifting.
-
+//! One quote, shared between the watchlist and its drag preview.
+use crate::metrics::{
+    MainLayout, QUOTE_CHANGE, QUOTE_COLUMN, QUOTE_GAP, QUOTE_META, QUOTE_NAME, QUOTE_PRICE,
+};
+use crate::theme;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::Direction;
+use panban_state::DisplayStyle;
 
-use crate::metrics::MainLayout;
-use crate::theme;
-
-/// Type sizes and micro-spacing for one row rendering.
-#[derive(Clone, Copy)]
-pub struct RowText {
-    pub name: f32,
-    pub secondary: f32,
-    pub board: f32,
-    pub name_weight: FontWeight,
-    pub gap: f32,
-    pub inner_gap: f32,
-    // All four are rem multipliers, so the profile and the framework's scale
-    // speak the same unit.
+#[derive(Clone)]
+pub(crate) struct QuoteRow {
+    pub name: String,
+    pub price: String,
+    pub change: String,
+    pub direction: Direction,
+    pub delayed: bool,
 }
 
-impl RowText {
-    /// The floating watchlist's rows.
-    pub fn from_layout(layout: &MainLayout) -> Self {
-        Self {
-            name: layout.list_rem,
-            secondary: layout.secondary_rem,
-            board: layout.board_rem,
-            name_weight: FontWeight::MEDIUM,
-            gap: 0.125,
-            inner_gap: 0.25,
-        }
+impl QuoteRow {
+    pub fn render(&self, code: &str, layout: MainLayout, style: DisplayStyle, cx: &App) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let (price, change) = if self.delayed {
+            (muted, cx.theme().warning_foreground)
+        } else {
+            (
+                theme::price_color(cx, style, self.direction),
+                theme::change_color(cx, style, self.direction),
+            )
+        };
+        let name = div()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .child(
+                theme::text(self.name.clone())
+                    .text_size(px(QUOTE_NAME))
+                    .line_height(px(14.))
+                    .truncate(),
+            )
+            .when(layout.compact, |col| {
+                col.child(
+                    theme::digits(code.to_owned(), muted)
+                        .text_size(px(QUOTE_META))
+                        .line_height(px(13.)),
+                )
+            });
+        let price = theme::digits(self.price.clone(), price)
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(QUOTE_PRICE))
+            .line_height(px(14.));
+        let change = theme::digits(self.change.clone(), change)
+            .text_size(px(QUOTE_CHANGE))
+            .line_height(px(13.));
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(QUOTE_GAP))
+            .child(name)
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .when(layout.compact, |values| {
+                        values.flex_col().items_end().gap(px(1.))
+                    })
+                    .when(!layout.compact, |values| {
+                        values.items_center().gap(px(QUOTE_GAP))
+                    })
+                    // Reserve a stable column so a new digit cannot move the
+                    // name's truncation point as the quote crosses a threshold.
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .when(!layout.compact, |col| col.min_w(px(QUOTE_COLUMN)))
+                            .child(price),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .when(!layout.compact, |c| c.w(px(QUOTE_COLUMN)))
+                            .child(change),
+                    ),
+            )
     }
-
-    /// The card that follows the cursor while a row is dragged.
-    pub fn preview(font: f32) -> Self {
-        let secondary = font * 0.73;
-        Self {
-            name: font,
-            secondary,
-            board: secondary,
-            name_weight: FontWeight::NORMAL,
-            gap: 0.125,
-            inner_gap: 0.25,
-        }
-    }
-}
-
-/// Name above code + board.
-pub fn identity(
-    cx: &App,
-    name: impl Into<SharedString>,
-    code: impl Into<SharedString>,
-    board: Option<impl Into<SharedString>>,
-    text: RowText,
-) -> Div {
-    let name: SharedString = name.into();
-    let code: SharedString = code.into();
-    let board: Option<SharedString> = board.map(Into::into);
-    let mut meta = div()
-        .flex()
-        .items_center()
-        .gap(rems(text.inner_gap))
-        .child(theme::mono(code, cx.theme().muted_foreground).text_size(rems(text.secondary)));
-    if let Some(board) = board {
-        meta = meta
-            .child(theme::caption(cx.theme().muted_foreground, board).text_size(rems(text.board)));
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap(rems(text.gap))
-        .child(
-            theme::text(name)
-                .text_size(rems(text.name))
-                .font_weight(text.name_weight),
-        )
-        .child(meta)
-}
-
-/// Price above change, right aligned.
-pub fn values(
-    cx: &App,
-    price: impl Into<SharedString>,
-    change: impl Into<SharedString>,
-    direction: Direction,
-    style: panban_state::DisplayStyle,
-    text: RowText,
-) -> Div {
-    let price: SharedString = price.into();
-    let change: SharedString = change.into();
-    let color = theme::change_color(cx, style, direction);
-    div()
-        .flex()
-        .flex_col()
-        .items_end()
-        .gap(rems(text.gap))
-        .child(
-            theme::mono(price, theme::price_color(cx, style, direction)).text_size(rems(text.name)),
-        )
-        .child(theme::mono(change, color).text_size(rems(text.secondary)))
 }

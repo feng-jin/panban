@@ -45,14 +45,20 @@ pub const REFRESH_CHOICES: [u64; 4] = [3, 5, 10, 30];
 /// A hidden widget polls at most this slowly, whatever the chosen cadence.
 const HIDDEN_REFRESH_SECS: u64 = 15;
 
-/// A window-level action the state cannot perform itself.
-///
-/// The view drains these after a notification, in push order, and performs each
-/// one through `cx.defer`. Draining is a pure dequeue, so the window work lands
-/// on the next effect pass and no request can observe another one's result; the
-/// queue order is therefore not load-bearing.
+/// Exactly one of these may be opening or visible alongside the watchlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelKind {
+    Search,
+    Detail,
+    Settings,
+    Menu,
+    Status,
+}
+
+/// Window operations carried out by the view, including when the main window is hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiRequest {
+    ClosePanel(AnyWindowHandle),
     /// The floating window's density profile changed; rebuild it.
     RecreateMainWindow,
     /// The tray asked for the settings panel.
@@ -119,7 +125,7 @@ pub struct AppSettings {
     pub always_on_top: bool,
     pub opacity: f32,
     pub passthrough: bool,
-    /// Compact floating-window profile: smaller window, rows and type.
+    /// Narrow two-line rows. The wider profile uses one line per stock.
     pub compact: bool,
     /// Drag lock: the floating window ignores title-bar drags.
     pub locked: bool,
@@ -140,12 +146,12 @@ impl Default for AppSettings {
             always_on_top: true,
             opacity: 1.0,
             passthrough: false,
-            compact: true,
+            compact: false,
             locked: false,
             refresh_secs: DEFAULT_REFRESH_SECS,
             display_style: DisplayStyle::default(),
             compact_width: 150.0,
-            standard_width: 248.0,
+            standard_width: 192.0,
             launch_at_login: false,
         }
     }
@@ -169,6 +175,10 @@ pub struct PanBanApp {
     mock_mode: bool,
     /// Last failed attempt to switch sources, shown in settings.
     pub source_error: Option<String>,
+    pub window_error: Option<String>,
+    pub watchlist_loaded: bool,
+    pub connection_error: Option<String>,
+    missing_quotes: std::collections::HashSet<panban_watchlist::Symbol>,
     pub watchlist: Watchlist,
     pub quotes: QuoteBook,
     pub health: FeedHealth,
@@ -270,7 +280,10 @@ impl PanBanApp {
 
         let weak = cx.weak_entity();
         let window_closed = cx.on_window_closed(move |cx, window_id| {
-            let _ = weak.update(cx, |app, _| app.window_closed(window_id));
+            let _ = weak.update(cx, |app, cx| {
+                app.window_closed(window_id);
+                cx.notify();
+            });
         });
         let on_quit = cx.on_app_quit(|app, _| {
             app.persist_window_if_changed();
@@ -299,8 +312,8 @@ impl PanBanApp {
                     app.request_drag_cancel(cx);
                     return true;
                 }
-                if close_shortcut {
-                    app.hide_main_window(cx);
+                if !close_shortcut && app.panel_kind().is_some() {
+                    app.dismiss_panel(cx);
                     return true;
                 }
                 app.hide_main_window(cx);
@@ -317,6 +330,10 @@ impl PanBanApp {
             source_capabilities: Default::default(),
             mock_mode: false,
             source_error: None,
+            window_error: None,
+            watchlist_loaded: false,
+            connection_error: None,
+            missing_quotes: Default::default(),
             watchlist: Watchlist::default(),
             quotes: QuoteBook::default(),
             health: FeedHealth {
@@ -372,15 +389,8 @@ impl PanBanApp {
     /// another app already owns must not stop the window from opening; settings
     /// surfaces the shortcut failure from `hotkey_error`.
     fn install_platform(&mut self) {
-        self._tray = match TrayHandle::install() {
-            Ok(tray) => Some(tray),
-            Err(error) => {
-                warn!(%error, "menu-bar entry unavailable");
-                None
-            }
-        };
         self._hotkey = match HotkeyHandle::register(Hotkey::default(), || {
-            events::push(PlatformEvent::RestoreInteraction);
+            events::push(PlatformEvent::ToggleMainWindow);
         }) {
             Ok(handle) => Some(handle),
             Err(error) => {
@@ -388,14 +398,26 @@ impl PanBanApp {
                 None
             }
         };
-        self.hotkey_error = self
-            ._hotkey
-            .is_none()
-            .then(|| "快捷键注册失败，请用菜单栏恢复交互".to_string());
+        // The tray reads the shortcut hint when it installs its tooltip.
+        self.sync_menu();
+        self._tray = match TrayHandle::install() {
+            Ok(tray) => Some(tray),
+            Err(error) => {
+                warn!(%error, "menu-bar entry unavailable");
+                None
+            }
+        };
+        self.hotkey_error = self._hotkey.is_none().then(|| {
+            if self._tray.is_some() {
+                "快捷键不可用，请从托盘显示或收起".to_owned()
+            } else {
+                "快捷键和托盘均不可用，已禁用穿透".to_owned()
+            }
+        });
+        self.sync_menu();
     }
 
-    /// Records where the detail window sits, in memory, so reopening it for
-    /// another stock keeps the place. The write itself waits for the tick.
+    /// Remember the user's chart size. Reopening anchors it to the watchlist.
     pub fn remember_detail_frame(&mut self, frame: Frame) {
         self.stored_detail_window = Some(StoredWindow {
             x: frame.x,
@@ -447,28 +469,16 @@ impl PanBanApp {
 
     fn handle_platform_event(&mut self, event: PlatformEvent, cx: &mut Context<Self>) {
         match event {
-            PlatformEvent::RestoreInteraction => {
-                if !self.shell.is_hidden() && !self.settings.passthrough {
-                    self.hide_main_window(cx);
-                    return;
-                }
-                if self.settings.passthrough {
-                    self.set_passthrough(false, cx);
-                }
+            PlatformEvent::RestoreInteraction | PlatformEvent::ShowMainWindow => {
+                self.dismiss_panel(cx);
                 self.show_main_window(cx);
-                self.activate_open_window(cx);
-            }
-            PlatformEvent::ShowMainWindow => {
-                self.show_main_window(cx);
-                self.activate_open_window(cx);
             }
             PlatformEvent::HideMainWindow => self.hide_main_window(cx),
             PlatformEvent::ToggleMainWindow => {
-                if self.shell.is_hidden() {
-                    self.show_main_window(cx);
-                    self.activate_open_window(cx);
-                } else {
+                if self.shell.any_visible() {
                     self.hide_main_window(cx);
+                } else {
+                    self.show_main_window(cx);
                 }
             }
             PlatformEvent::ToggleAlwaysOnTop => {
@@ -484,14 +494,12 @@ impl PanBanApp {
                 self.set_locked(locked, cx);
             }
             PlatformEvent::CheckForUpdates => {
-                self.show_main_window(cx);
                 self.shell.request(UiRequest::OpenSettingsAbout);
                 self.check_updates(cx);
                 cx.notify();
             }
             PlatformEvent::OpenSearch => self.open_search_from_command(cx),
             PlatformEvent::OpenSettings => {
-                self.show_main_window(cx);
                 self.shell.request(UiRequest::OpenSettings);
                 cx.notify();
             }
