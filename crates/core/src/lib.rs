@@ -152,6 +152,12 @@ pub struct Quote {
 }
 
 impl Quote {
+    /// During continuous trading a provider observation more than 30 seconds
+    /// behind its fetch is stale. Closing prices deliberately survive overnight.
+    pub fn delayed_at(&self, fetched_at: i64) -> bool {
+        clock::is_market_open(fetched_at) && fetched_at.saturating_sub(self.updated_at) > 30_000
+    }
+
     pub fn change(&self) -> f64 {
         self.last - self.prev_close
     }
@@ -186,7 +192,7 @@ impl Quote {
     }
 }
 
-/// Health of the quote feed, shown in the main-window status and tray summary.
+/// Health of the quote feed, shown in the floating window and settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FeedStatus {

@@ -614,8 +614,16 @@ impl ServiceHandle {
                 match result {
                     Ok(quotes) if plan.source == service.source => {
                         let fetched_at = clock::now_ms();
-                        service.apply_quotes(quotes, fetched_at);
-                        let batch = service.quote_snapshot();
+                        // Live events contain this poll's results. The merged book is
+                        // retained for snapshots, but would mask partial responses here.
+                        service.apply_quotes(quotes.clone(), fetched_at);
+                        let batch = Service::quote_batch(
+                            service.source,
+                            quotes,
+                            fetched_at,
+                            false,
+                            service.mock_mode,
+                        );
                         service.publish(EventKind::Quotes(batch));
                         let health = service.health;
                         service.publish(EventKind::Health(health));
@@ -697,10 +705,9 @@ impl Service {
         cached: bool,
         mock: bool,
     ) -> QuoteBatch {
-        let as_of = quotes.iter().map(|quote| quote.updated_at).max();
-        let stale = as_of.is_some_and(|as_of| {
-            clock::is_market_open(fetched_at) && fetched_at.saturating_sub(as_of) > 30_000
-        });
+        let newest = quotes.iter().max_by_key(|quote| quote.updated_at);
+        let as_of = newest.map(|quote| quote.updated_at);
+        let stale = newest.is_some_and(|quote| quote.delayed_at(fetched_at));
         QuoteBatch {
             source,
             quotes,
@@ -1015,6 +1022,39 @@ mod tests {
         assert!(first_event.is_ok());
         assert!(second_event.is_ok());
         assert!(!service.inner.lock().await.session.last_symbols.is_empty());
+        service.stop();
+    }
+
+    #[tokio::test]
+    async fn a_live_poll_never_relabels_an_older_cached_quote_as_fresh() {
+        let (_directory, service) = service();
+        let old = Symbol::new("600519", Market::Shanghai);
+        let current = Symbol::new("000001", Market::Shenzhen);
+        let previous = service
+            .quotes(std::slice::from_ref(&old), None, None, true)
+            .await
+            .unwrap();
+        assert_eq!(previous.quotes.len(), 1);
+        let mut stream = service
+            .subscribe_quotes(vec![current.clone()], None, 3_000)
+            .await
+            .unwrap();
+        assert!(stream.initial.quotes.cached);
+        assert_eq!(stream.initial.quotes.quotes[0].symbol, old);
+        service.start_session();
+        let event = tokio::time::timeout(Duration::from_secs(2), stream.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let EventKind::Quotes(batch) = event.kind else {
+            panic!("expected poll results")
+        };
+        assert!(!batch.cached);
+        assert_eq!(batch.quotes.len(), 1);
+        assert_eq!(batch.quotes[0].symbol, current);
+        let cache = service.snapshot().await.quotes;
+        assert!(cache.cached);
+        assert!(cache.quotes.iter().any(|q| q.symbol == old));
         service.stop();
     }
 
