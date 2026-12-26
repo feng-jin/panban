@@ -1,5 +1,6 @@
 //! The watchlist rows and the scrolling list that holds them.
 
+use gpui_kit::base::Transition;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -12,7 +13,6 @@ use panban_state::PanBanApp;
 use panban_watchlist::Symbol;
 
 use super::MainWindow;
-use super::REORDER_ANIMATION;
 use super::preview::{DragPreview, WatchDrag};
 use crate::format;
 use crate::metrics::MainLayout;
@@ -51,13 +51,8 @@ impl MainWindow {
         };
         if direction != 0 {
             if event.keystroke.modifiers.alt {
-                let old_order = self.app.read(cx).symbols();
-                let changed = self
-                    .app
+                self.app
                     .update(cx, |app, cx| app.nudge_symbol(symbol, direction, cx));
-                if changed {
-                    self.animate_reorder(&old_order, cx);
-                }
             } else {
                 let Some(index) = self.row_index(symbol, cx) else {
                     return true;
@@ -208,19 +203,7 @@ impl MainWindow {
                 crate::detail_window::toggle(this.app.clone(), click_symbol.clone(), cx);
             }))
             .on_drag(drag, move |drag, _, _, cx| {
-                // Capture the order before anything moves: the drop animation
-                // interpolates every row from here to its new slot.
-                let order = view
-                    .read(cx)
-                    .app
-                    .read(cx)
-                    .watchlist
-                    .items()
-                    .iter()
-                    .map(|item| item.symbol.clone())
-                    .collect();
                 view.update(cx, |this, cx| {
-                    this.drag.order = order;
                     this.drag.gap = None;
                     this.drag.source = Some(drag.symbol.clone());
                     this.app.update(cx, |app, _| app.drag_active = true);
@@ -245,23 +228,20 @@ impl MainWindow {
                 cx.stop_propagation();
             });
 
-        let Some(offset) = self.drag.slide.get(&symbol).copied() else {
-            return row.into_any_element();
-        };
-        let animation_id = ElementId::Name(SharedString::from(format!(
-            "watch-slide-{}-{}",
-            self.drag.slide_generation, symbol.code
-        )));
-        div()
-            .id(animation_id.clone())
-            .flex_shrink_0()
-            .child(row)
-            .with_animation(
-                animation_id,
-                Animation::new(REORDER_ANIMATION).with_easing(ease_out_quint()),
-                move |row, delta| row.relative().top(px(offset * (1.0 - delta))),
-            )
-            .into_any_element()
+        let offset = self
+            .drag
+            .slide
+            .get_mut(&symbol)
+            .map(|slide| {
+                let motion = cx.theme().motion_tokens();
+                slide.sample(
+                    Transition::new(motion.duration_normal).easing(motion.easing_move.clone()),
+                    window,
+                    cx,
+                )
+            })
+            .unwrap_or(0.0);
+        row.relative().top(px(offset)).into_any_element()
     }
     pub(super) fn list(
         &mut self,
@@ -273,6 +253,7 @@ impl MainWindow {
         // A row's tab stop lives as long as the stock stays in the list.
         let live: Vec<Symbol> = rows.iter().map(|row| row.symbol.clone()).collect();
         self.row_focus.retain(|symbol, _| live.contains(symbol));
+        self.drag.slide.retain(|symbol, _| live.contains(symbol));
         if rows.is_empty() {
             let app = self.app.clone();
             let state = app.read(cx);

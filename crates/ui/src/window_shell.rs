@@ -5,6 +5,7 @@
 //! title bar. Keeping that in one place means a fix to one window's chrome is a
 //! fix to every window.
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_platform::NativeWindow;
@@ -47,8 +48,15 @@ struct Panel<V: Render> {
 }
 
 impl<V: Render> Render for Panel<V> {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().children(self.view.clone())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .children(self.view.clone())
+            .with_animation(
+                "panel-enter",
+                Animation::new(cx.theme().motion_tokens().duration_fast),
+                |panel, progress| panel.opacity(progress),
+            )
     }
 }
 

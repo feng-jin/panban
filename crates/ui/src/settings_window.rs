@@ -1,14 +1,15 @@
 //! Tabbed settings: general behavior, appearance, quotes and About.
 
-use std::rc::Rc;
-
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{Disableable as _, Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::{DataSource, Direction};
@@ -21,6 +22,9 @@ const WIDTH: f32 = 400.0;
 const MIN_WIDTH: f32 = 360.0;
 const MIN_HEIGHT: f32 = 240.0;
 const HEIGHT: f32 = 320.0;
+const CLI_EXPANDED_HEIGHT: f32 = 380.0;
+const SCREEN_MARGIN: f32 = 12.0;
+const SIZE_EPSILON: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
@@ -65,6 +69,29 @@ fn fitted_height(preferred: f32, available: Option<f32>) -> f32 {
     preferred.min(available.unwrap_or(preferred).max(MIN_HEIGHT))
 }
 
+fn remaining_display_height(frame: Bounds<Pixels>, displays: &[Bounds<Pixels>]) -> Option<f32> {
+    let center = frame.center();
+    let display = displays
+        .iter()
+        .find(|display| display.contains(&center))
+        .or_else(|| displays.first())?;
+    Some(f32::from(display.bottom() - frame.origin.y) - SCREEN_MARGIN)
+}
+
+fn cli_expansion_height(current: f32, available: Option<f32>) -> f32 {
+    fitted_height(CLI_EXPANDED_HEIGHT, available).max(current)
+}
+
+fn cli_collapse_height(
+    current: f32,
+    restore: Option<f32>,
+    applied: Option<f32>,
+    available: Option<f32>,
+) -> Option<f32> {
+    let (restore, applied) = (restore?, applied?);
+    ((current - applied).abs() <= SIZE_EPSILON).then(|| fitted_height(restore, available))
+}
+
 /// The platform formats shortcuts as either glyphs or plus-separated names.
 fn key_caps(hotkey: &str) -> impl Iterator<Item = &str> {
     hotkey
@@ -79,6 +106,8 @@ pub struct SettingsWindow {
     detail_opacity: Entity<SliderState>,
     scroll: ScrollHandle,
     cli_expanded: bool,
+    cli_restore_height: Option<Pixels>,
+    cli_applied_height: Option<Pixels>,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -178,6 +207,8 @@ impl SettingsWindow {
             detail_opacity,
             scroll: ScrollHandle::new(),
             cli_expanded: false,
+            cli_restore_height: None,
+            cli_applied_height: None,
             _observe: observe,
             _subscriptions: vec![subscription, detail_subscription, keys],
         }
@@ -193,37 +224,60 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    fn available_height(window: &Window, cx: &App) -> Option<f32> {
+        let displays = cx
+            .displays()
+            .iter()
+            .map(|display| display.visible_bounds())
+            .collect::<Vec<_>>();
+        remaining_display_height(window.bounds(), &displays)
+    }
+
+    fn resize_to_height(window: &mut Window, height: f32) {
+        if (f32::from(window.viewport_size().height) - height).abs() > 0.5 {
+            window.resize(size(window.viewport_size().width, px(height)));
+        }
+    }
+
+    fn toggle_cli(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cli_expanded = !self.cli_expanded;
+        let current = f32::from(window.viewport_size().height);
+        let available = Self::available_height(window, cx);
+        if self.cli_expanded {
+            self.cli_restore_height = Some(px(current));
+            let target = cli_expansion_height(current, available);
+            self.cli_applied_height = Some(px(target));
+            Self::resize_to_height(window, target);
+        } else {
+            let restore = self.cli_restore_height.take().map(f32::from);
+            let applied = self.cli_applied_height.take().map(f32::from);
+            if let Some(target) = cli_collapse_height(current, restore, applied, available) {
+                Self::resize_to_height(window, target);
+            }
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        cx.notify();
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = SettingsTab::ALL.map(|tab| {
-            let selected = self.tab == tab;
-            let color = if selected {
+            let color = if self.tab == tab {
                 cx.theme().primary
             } else {
                 cx.theme().muted_foreground
             };
-            Button::new(("settings-tab", tab.index()))
-                .ghost()
-                .selected(selected)
-                .toggled(selected)
-                .accessibility_label(tab.label())
+            Tab::new()
+                .aria_label(tab.label())
                 .w(px(58.))
-                .h(px(42.))
-                .p_0()
+                .h(px(32.))
                 .rounded(cx.theme().radius)
-                .bg(if selected {
-                    cx.theme().accent
-                } else {
-                    transparent_black()
-                })
-                .text_color(color)
-                .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
                 .child(
                     div()
                         .flex()
-                        .flex_col()
                         .items_center()
-                        .gap(px(2.))
-                        .child(Icon::new(tab.icon()).size(px(16.)).text_color(color))
+                        .justify_center()
+                        .gap(px(4.))
+                        .child(Icon::new(tab.icon()).size(px(14.)).text_color(color))
                         .child(
                             theme::caption(color, tab.label())
                                 .font_weight(FontWeight::MEDIUM)
@@ -251,11 +305,20 @@ impl SettingsWindow {
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
                     .child(
                         theme::text("设置")
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
-            .child(div().flex().gap(px(4.)).children(tabs))
+            .child(
+                TabBar::new("settings-tabs")
+                    .segmented()
+                    .rounded(cx.theme().radius)
+                    .selected_index(self.tab.index())
+                    .on_click(cx.listener(|this, index, _, cx| {
+                        this.select_tab(SettingsTab::ALL[*index], cx)
+                    }))
+                    .children(tabs),
+            )
             .child(div().flex_1().flex().justify_end().child(
                 theme::close_button("settings-close").on_click(cx.listener(
                     |this, _, window, cx| {
@@ -301,7 +364,7 @@ impl SettingsWindow {
             .items_center()
             .justify_between()
             .h(px(36.))
-            .child(theme::text(label).text_size(px(12.)))
+            .child(theme::text(label).text_size(px(13.)))
             .child(control)
             .into_any_element()
     }
@@ -335,7 +398,7 @@ impl SettingsWindow {
             .child(
                 div().flex_1().min_w(px(0.)).child(
                     theme::caption(color, note)
-                        .text_size(px(10.5))
+                        .text_size(px(11.))
                         .line_height(px(15.)),
                 ),
             )
@@ -379,48 +442,29 @@ impl SettingsWindow {
         choices: Vec<(T, &'static str, String, bool)>,
         pick: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
-    ) -> ButtonGroup {
-        let pick = Rc::new(pick);
-        let selected_bg = theme::selected_segment(cx);
-        let selected_fg = cx.theme().foreground;
-        let normal_fg = cx.theme().muted_foreground;
-        let buttons = choices
-            .into_iter()
-            .map(|(value, id, label, selected)| {
-                let pick = pick.clone();
-                Button::new(id)
-                    .accessibility_label(label.clone())
-                    .p_0()
-                    .h(px(20.))
-                    .selected(selected)
-                    .bg(transparent_black())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .px(px(8.))
-                            .h(px(20.))
-                            .rounded(px(5.))
-                            .text_size(px(11.))
-                            .text_color(if selected { selected_fg } else { normal_fg })
-                            .when(selected, |this| {
-                                this.bg(selected_bg)
-                                    .shadow_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                            })
-                            .child(label),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| pick(this, value, cx)))
-            })
+    ) -> TabBar {
+        let values = choices
+            .iter()
+            .map(|(value, _, _, _)| *value)
             .collect::<Vec<_>>();
-        ButtonGroup::new(id)
-            .ghost()
+        let selected = choices
+            .iter()
+            .position(|(_, _, _, selected)| *selected)
+            .unwrap_or(0);
+        TabBar::new(id)
+            .segmented()
             .small()
-            .compact()
-            .p(px(2.))
-            .rounded(px(7.))
-            .bg(cx.theme().secondary)
-            .children(buttons)
+            .selected_index(selected)
+            .on_click(cx.listener(move |this, index, _, cx| {
+                if let Some(value) = values.get(*index) {
+                    pick(this, *value, cx);
+                }
+            }))
+            .children(
+                choices
+                    .into_iter()
+                    .map(|(_, _, label, _)| Tab::new().label(label)),
+            )
     }
 
     fn general_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -555,10 +599,10 @@ impl SettingsWindow {
             .items_center()
             .h(px(40.))
             .gap(px(18.))
-            .child(theme::caption(cx.theme().muted_foreground, "配色预览").text_size(px(10.5)))
+            .child(theme::caption(cx.theme().muted_foreground, "实时预览").text_size(px(11.)))
             .child(div().flex_1().child(sample.render(
                 "600519",
-                MainLayout::STANDARD,
+                MainLayout::for_compact(settings.compact),
                 settings.display_style,
                 cx,
             )));
@@ -631,57 +675,64 @@ impl SettingsWindow {
         );
 
         let muted = cx.theme().muted_foreground;
-        let providers = [DataSource::Sina, DataSource::Eastmoney].map(|source| {
-            let current = data_source == source;
-            Button::new(source.id())
-                .ghost()
-                .w_full()
-                .h(px(48.))
-                .p_0()
-                .selected(current)
-                .toggled(current)
-                .bg(transparent_black())
-                .accessibility_label(source.label())
-                .disabled(mock_mode)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.app
-                        .update(cx, |app, cx| app.set_data_source(source, cx))
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.))
-                                .child(
-                                    theme::text(source.label())
-                                        .text_size(px(12.))
-                                        .line_height(px(16.)),
-                                )
-                                .child(
-                                    theme::caption(muted, source.note())
-                                        .text_size(px(10.5))
-                                        .line_height(px(15.)),
-                                ),
-                        )
-                        .child(
-                            theme::caption(
-                                cx.theme().primary,
-                                if current { "✓ 当前" } else { "选用" },
-                            )
-                            .text_size(px(11.)),
-                        ),
-                )
-                .into_any_element()
-        });
+        let sources = [DataSource::Sina, DataSource::Eastmoney];
+        let providers = RadioGroup::vertical("data-source")
+            .w_full()
+            .gap_2()
+            .selected_index(Some(
+                sources
+                    .iter()
+                    .position(|source| *source == data_source)
+                    .unwrap_or(0),
+            ))
+            .disabled(mock_mode)
+            .on_change(cx.listener(move |this, index, _, cx| {
+                this.app
+                    .update(cx, |app, cx| app.set_data_source(sources[*index], cx));
+            }))
+            .children(sources.map(|source| {
+                let current = data_source == source;
+                Radio::new(source.id())
+                    .small()
+                    .w_full()
+                    .min_h(px(56.))
+                    .px(px(10.))
+                    .py_2()
+                    .items_center()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(if current {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().border
+                    })
+                    .bg(if current {
+                        cx.theme().accent
+                    } else {
+                        cx.theme().muted
+                    })
+                    .accessibility_label(source.label())
+                    .child(theme::text(source.label()).text_size(px(13.)).text_color(
+                        if mock_mode {
+                            muted
+                        } else {
+                            cx.theme().foreground
+                        },
+                    ))
+                    .child(
+                        theme::caption(muted, source.note())
+                            .text_size(px(11.))
+                            .line_height(px(15.)),
+                    )
+            }));
+        let feed_note = if mock_mode {
+            "模拟模式下数据源不可切换 · 收起后刷新至少 15 秒"
+        } else {
+            "收起后刷新间隔至少 15 秒。数据源和频率与命令行共用。"
+        };
         Self::page()
             .child(Self::group(cx, [Self::row("刷新频率", refresh_chips)]))
-            .child(Self::group(cx, providers))
+            .child(providers)
             .child(Self::footer(
                 muted,
                 refreshed,
@@ -694,15 +745,12 @@ impl SettingsWindow {
                     })),
             ))
             .when_some(error, |this, error| {
-                this.child(theme::caption(cx.theme().warning_foreground, error).text_size(px(10.5)))
+                this.child(theme::caption(cx.theme().warning_foreground, error).text_size(px(11.)))
             })
             .child(
-                theme::caption(
-                    muted,
-                    "收起后刷新间隔至少 15 秒。数据源和频率与命令行共用。",
-                )
-                .text_size(px(10.5))
-                .line_height(px(15.)),
+                theme::caption(muted, feed_note)
+                    .text_size(px(11.))
+                    .line_height(px(15.)),
             )
             .into_any_element()
     }
@@ -764,6 +812,7 @@ impl SettingsWindow {
         let update_action = match &app.update {
             panban_state::UpdateStatus::Available { .. } if install_supported => "下载并更新",
             panban_state::UpdateStatus::ReadyToRestart { .. } if install_supported => "重启并更新",
+            panban_state::UpdateStatus::Checking => "检查中…",
             panban_state::UpdateStatus::Downloading { .. } => "下载中…",
             panban_state::UpdateStatus::Restarting { .. } => "正在重启…",
             _ => "检查更新",
@@ -806,13 +855,31 @@ impl SettingsWindow {
                 .label(label)
                 .on_click(move |_, _, cx| cx.open_url(url))
         };
-        let brand = theme::setting_row(
-            cx,
-            "盘伴 PanBan",
-            "轻量桌面盯盘",
-            theme::caption(muted, format!("v{} · MIT", env!("CARGO_PKG_VERSION")))
-                .text_size(px(10.5)),
-        );
+        let brand = div()
+            .id("brand")
+            .flex()
+            .items_center()
+            .gap_3()
+            .min_h(px(48.))
+            .child(img("panban-icon.png").size(px(30.)).rounded(px(7.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(theme::text("盘伴 PanBan").text_size(px(13.)))
+                    .child(
+                        theme::caption(muted, "轻量桌面盯盘")
+                            .text_size(px(11.))
+                            .truncate(),
+                    ),
+            )
+            .child(
+                theme::caption(muted, format!("v{} · MIT", env!("CARGO_PKG_VERSION")))
+                    .text_size(px(11.)),
+            );
         let help = Self::row(
             "帮助与反馈",
             div()
@@ -839,6 +906,7 @@ impl SettingsWindow {
                 .compact()
                 .text_size(px(11.))
                 .disabled(update_busy)
+                .loading(update_busy)
                 .text_color(update_color)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.app.update(cx, |app, cx| match &app.update {
@@ -861,14 +929,18 @@ impl SettingsWindow {
             .compact()
             .toggled(self.cli_expanded)
             .text_color(cx.theme().primary)
-            .label(if self.cli_expanded {
-                "收起命令行工具 ⌃"
+            .icon(if self.cli_expanded {
+                IconName::ChevronUp
             } else {
-                "命令行工具 ›"
+                IconName::ChevronDown
             })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.cli_expanded = !this.cli_expanded;
-                cx.notify();
+            .label(if self.cli_expanded {
+                "收起命令行工具"
+            } else {
+                "命令行工具"
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_cli(window, cx);
             }));
         let privacy = theme::caption(
             muted,
@@ -877,18 +949,22 @@ impl SettingsWindow {
                 "行情可能延迟或缺失。"
             ),
         )
-        .text_size(px(10.5))
+        .text_size(px(11.))
         .line_height(px(15.));
+        let details = self.cli_details(cx);
         Self::page()
             .child(Self::group(
                 cx,
                 [brand.into_any_element(), update_row, help],
             ))
-            .child(Self::footer(muted, "高级", advanced))
-            .when(self.cli_expanded, |this| {
-                let details = self.cli_details(cx);
-                this.child(Self::group(cx, [details.into_any_element()]))
-            })
+            .child(
+                Collapsible::new()
+                    .motion_id("settings-cli-details")
+                    .open(self.cli_expanded)
+                    .gap(px(12.))
+                    .child(Self::footer(muted, "高级", advanced))
+                    .content(Self::group(cx, [details.into_any_element()])),
+            )
             .child(privacy)
             .into_any_element()
     }
@@ -942,11 +1018,15 @@ impl Render for SettingsWindow {
                                                     "本地存储异常：{error}；部分更改可能未保存"
                                                 ),
                                             )
-                                            .text_xs(),
+                                            .text_size(px(11.)),
                                         ),
                                 )
                             })
-                            .child(content),
+                            .child(div().w_full().child(content).with_animation(
+                                ("settings-page", self.tab.index()),
+                                Animation::new(cx.theme().motion_tokens().duration_fast),
+                                |page, progress| page.opacity(progress),
+                            )),
                     ),
             )
     }
@@ -991,8 +1071,11 @@ fn show_tab(app: Entity<PanBanApp>, tab: SettingsTab, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{HEIGHT, MIN_HEIGHT, SettingsTab, fitted_height, key_caps};
-    use gpui_kit::AssetSource;
+    use super::{
+        HEIGHT, MIN_HEIGHT, SettingsTab, cli_collapse_height, cli_expansion_height, fitted_height,
+        key_caps, remaining_display_height,
+    };
+    use gpui_kit::{AssetSource, Bounds, point, px, size};
 
     #[test]
     fn settings_toolbar_icons_are_bundled() {
@@ -1003,6 +1086,16 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn about_brand_icon_is_bundled() {
+        assert!(
+            crate::DesktopAssets
+                .load("panban-icon.png")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -1028,5 +1121,36 @@ mod tests {
         assert_eq!(fitted_height(488.0, Some(360.0)), 360.0);
         assert_eq!(fitted_height(488.0, Some(200.0)), MIN_HEIGHT);
         assert_eq!(fitted_height(400.0, None), 400.0);
+    }
+
+    #[test]
+    fn cli_growth_is_bounded_and_never_shrinks_a_larger_user_window() {
+        assert_eq!(cli_expansion_height(320.0, None), 380.0);
+        assert_eq!(cli_expansion_height(420.0, None), 420.0);
+        assert_eq!(cli_expansion_height(240.0, Some(300.0)), 300.0);
+        assert_eq!(cli_expansion_height(320.0, Some(300.0)), 320.0);
+    }
+
+    #[test]
+    fn cli_collapse_only_restores_an_automatically_resized_window() {
+        assert_eq!(
+            cli_collapse_height(380.0, Some(320.0), Some(380.0), None),
+            Some(320.0)
+        );
+        assert_eq!(
+            cli_collapse_height(440.0, Some(320.0), Some(380.0), None),
+            None
+        );
+        assert_eq!(
+            cli_collapse_height(380.0, Some(320.0), Some(380.0), Some(300.0)),
+            Some(300.0)
+        );
+    }
+
+    #[test]
+    fn display_space_is_measured_from_the_current_window_origin() {
+        let display = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.)));
+        let frame = Bounds::new(point(px(100.), px(700.)), size(px(400.), px(320.)));
+        assert_eq!(remaining_display_height(frame, &[display]), Some(188.0));
     }
 }

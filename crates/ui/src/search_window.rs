@@ -6,11 +6,11 @@
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyTitle};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::SelectAll;
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex};
+use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::SearchHit;
@@ -55,24 +55,12 @@ impl SearchModel {
     }
 }
 
-#[derive(Clone, Copy)]
-struct RowPalette {
-    accent: Hsla,
-    selection: Hsla,
-    hover: Hsla,
-    muted: Hsla,
-    radius: Pixels,
-}
-
 pub struct SearchWindow {
     app: Entity<PanBanApp>,
-    query: Entity<InputState>,
+    command: Entity<CommandState>,
     model: SearchModel,
-    selected: usize,
-    scroll: UniformListScrollHandle,
     input_loading: bool,
     _observe: Subscription,
-    _query: Subscription,
     _keys: Subscription,
     added: Option<Symbol>,
 }
@@ -80,47 +68,30 @@ pub struct SearchWindow {
 impl SearchWindow {
     fn new(app: Entity<PanBanApp>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_id = window.window_handle().window_id();
-        let query = cx.new(|cx| InputState::new(window, cx));
-        query.update(cx, |input, cx| {
-            input.set_placeholder("代码、名称或拼音", window, cx)
-        });
+        let command = cx.new(|cx| CommandState::new(window, cx));
+        command.update(cx, |state, cx| state.focus(window, cx));
         let model = SearchModel::new(app.read(cx));
         let input_loading = model.loading;
-        let scroll = UniformListScrollHandle::new();
+        if input_loading {
+            command.update(cx, |state, cx| state.set_loading(true, window, cx));
+        }
         let observe = cx.observe_in(&app, window, |this, app, window, cx| {
             let model = SearchModel::new(app.read(cx));
             if this.input_loading != model.loading {
                 this.input_loading = model.loading;
-                this.query
-                    .update(cx, |input, cx| input.set_loading(model.loading, window, cx));
+                this.command
+                    .update(cx, |state, cx| state.set_loading(model.loading, window, cx));
             }
             if this.model != model {
-                let reset_results =
-                    this.model.query != model.query || this.model.hits != model.hits;
-                if reset_results {
+                if this.model.query != model.query || this.model.hits != model.hits {
                     this.added = None;
-                    this.selected = 0;
-                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 }
                 this.model = model;
                 cx.notify();
             }
         });
-        let query_subscription =
-            cx.subscribe_in(&query, window, |this, _, event: &InputEvent, _, cx| {
-                if !matches!(event, InputEvent::Change) {
-                    return;
-                }
-                let query = this.query.read(cx).value().to_string();
-                this.selected = 0;
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                this.app.update(cx, |app, cx| app.search(query, cx));
-            });
 
-        let focus = query.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
         let key_app = app.clone();
-        let search_view = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle().window_id() != search_id {
                 return;
@@ -130,51 +101,17 @@ impl SearchWindow {
             if event.keystroke.key == "escape" || close_shortcut {
                 crate::window_shell::close_later_and_refocus(window, key_app.clone(), cx);
                 cx.stop_propagation();
-                return;
-            }
-            if event.keystroke.modifiers.secondary(cx) {
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "up" => {
-                    let _ = search_view.update(cx, |this, cx| this.select_by(-1, cx));
-                    cx.stop_propagation();
-                }
-                "down" => {
-                    let _ = search_view.update(cx, |this, cx| this.select_by(1, cx));
-                    cx.stop_propagation();
-                }
-                "enter" => {
-                    let _ =
-                        search_view.update(cx, |this, cx| this.confirm(this.selected, window, cx));
-                    cx.stop_propagation();
-                }
-                _ => {}
             }
         });
         Self {
             app,
-            query,
+            command,
             model,
-            selected: 0,
-            scroll,
             input_loading,
             _observe: observe,
-            _query: query_subscription,
             _keys: keys,
             added: None,
         }
-    }
-
-    fn select_by(&mut self, step: isize, cx: &mut Context<Self>) {
-        let len = self.app.read(cx).search.hits.len();
-        if len == 0 {
-            return;
-        }
-        self.selected = (self.selected as isize + step).rem_euclid(len as isize) as usize;
-        self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
-        cx.notify();
     }
 
     fn confirm(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -195,188 +132,81 @@ impl SearchWindow {
             crate::detail_window::show(self.app.clone(), cx);
         } else if self.app.read(cx).watchlist.contains(&symbol) {
             self.added = Some(symbol);
-            let focus = self.query.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-            self.query
-                .update(cx, |input, cx| input.select_all(window, cx));
+            self.command.update(cx, |state, cx| state.focus(window, cx));
+            window.dispatch_action(Box::new(SelectAll), cx);
             cx.notify();
         }
     }
 
-    fn item(
-        view: &Entity<Self>,
-        hit: SearchHit,
-        added: bool,
-        selected: bool,
-        index: usize,
-        palette: RowPalette,
-    ) -> Stateful<Div> {
-        let identity = SharedString::from(format!("{}-{:?}", hit.symbol.code, hit.symbol.market));
+    fn item(hit: SearchHit, added: bool) -> CommandItem {
+        let action = if added { "查看" } else { "添加" };
         let name = hit.name.clone();
         let subtitle = format!(
             "{} · {}",
             hit.symbol.code,
             hit.board.map(Board::label).unwrap_or("A股")
         );
-        let confirm_view = view.clone();
-        let action = if added { "查看" } else { "添加" };
-        let hover_view = view.clone();
-
-        div()
-            .id(SharedString::from(format!("search-row-{identity}")))
-            .role(Role::ListBoxOption)
-            .aria_label(format!("{action} {}", hit.name))
-            .aria_selected(selected)
-            .w_full()
-            .h(px(ROW_HEIGHT))
-            .px(px(10.))
-            .rounded(palette.radius)
-            .flex()
-            .items_center()
-            .gap_2p5()
-            .cursor(CursorStyle::PointingHand)
-            .bg(if selected {
-                palette.selection
-            } else {
-                transparent_black()
-            })
-            .when(!selected, |this| {
-                this.hover(move |style| style.bg(palette.hover))
-            })
-            .on_mouse_move(move |_, _, cx| {
-                if hover_view.read(cx).selected != index {
-                    let id = hover_view.entity_id();
-                    hover_view.update(cx, |this, _| this.selected = index);
-                    cx.notify(id);
-                }
-            })
-            .on_click(move |_, window, cx| {
-                confirm_view.update(cx, |this, cx| this.confirm(index, window, cx));
-            })
-            .child(
+        CommandItem::new()
+            .label(format!("{action} {}", hit.name))
+            .child(move |_, cx| {
                 div()
-                    .flex_1()
-                    .min_w(px(0.))
+                    .w_full()
+                    .h(px(26.))
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .overflow_hidden()
-                    .child(theme::text(name).text_size(px(12.)).truncate())
+                    .gap_2p5()
                     .child(
-                        theme::digits(subtitle, palette.muted)
-                            .text_size(px(10.5))
-                            .flex_shrink_0(),
-                    ),
-            )
-            .child(
-                theme::caption(
-                    if added { palette.muted } else { palette.accent },
-                    if added { "✓ 查看" } else { "＋ 添加" },
-                )
-                .text_size(px(10.5)),
-            )
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(theme::text(name.clone()).text_size(px(12.)).truncate())
+                            .child(
+                                theme::digits(subtitle.clone(), cx.theme().muted_foreground)
+                                    .text_size(px(10.5))
+                                    .flex_shrink_0(),
+                            ),
+                    )
+                    .child(
+                        theme::caption(
+                            if added {
+                                cx.theme().muted_foreground
+                            } else {
+                                cx.theme().primary
+                            },
+                            if added { "✓ 查看" } else { "＋ 添加" },
+                        )
+                        .text_size(px(10.5)),
+                    )
+            })
     }
 
-    fn results(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let app = self.app.read(cx);
-        let query = app.search.query.clone();
-        let loading = app.search.loading;
-        let error = app.search.error.clone();
-        let items = if error.is_some() {
+    fn results(&mut self, cx: &mut Context<Self>) -> Command {
+        let model = self.model.clone();
+        let items = if model.error.is_some() {
             Vec::new()
         } else {
-            app.search
+            model
                 .hits
                 .iter()
                 .cloned()
                 .map(|hit| {
-                    let added = app.watchlist.contains(&hit.symbol);
-                    (hit, added)
+                    let added = model.watchlist.contains(&hit.symbol);
+                    Self::item(hit, added)
                 })
                 .collect::<Vec<_>>()
         };
-        let palette = RowPalette {
-            accent: cx.theme().primary,
-            selection: cx.theme().accent,
-            hover: cx.theme().muted,
-            muted: cx.theme().muted_foreground,
-            radius: cx.theme().radius,
-        };
-        let muted = palette.muted;
-        let container = div()
-            .id("search-results")
-            .role(Role::ListBox)
-            .relative()
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_hidden();
-        if items.is_empty() {
-            let failed = error.is_some();
-            let message = match error {
-                Some(error) => Some(error),
-                None if loading => Some("搜索中…".to_string()),
-                None if query.trim().is_empty() => Some("试试输入「银行」或「600519」".to_string()),
-                None => Some("没有找到匹配的股票".to_string()),
-            };
-            let mut empty = Empty::new().header(
-                EmptyHeader::new().title(
-                    EmptyTitle::new()
-                        .text_sm()
-                        .text_color(muted)
-                        .when_some(message, |this, message| this.child(message)),
-                ),
-            );
-            if failed {
-                let retry_app = self.app.clone();
-                empty = empty.child(
-                    Button::new("search-retry")
-                        .ghost()
-                        .small()
-                        .label("重试")
-                        .on_click(move |_, _, cx| {
-                            retry_app.update(cx, |app, cx| app.search(query.clone(), cx));
-                        }),
-                );
-            }
-            return container.child(
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(empty),
-            );
-        }
-
-        let view = cx.entity();
-        container
-            .child(
-                uniform_list("search-result-list", items.len(), move |range, _, cx| {
-                    range
-                        .map(|index| {
-                            let (hit, added) = items[index].clone();
-                            Self::item(
-                                &view,
-                                hit,
-                                added,
-                                index == view.read(cx).selected,
-                                index,
-                                palette,
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .size_full()
-                .p(px(RESULTS_PADDING))
-                .track_scroll(&self.scroll),
-            )
-            .child(Scrollbar::vertical(&self.scroll))
-    }
-
-    fn footer(&self, cx: &App) -> impl IntoElement {
+        let query_app = self.app.clone();
+        let confirm_view = cx.weak_entity();
+        let cancel_app = self.app.clone();
+        let retry_app = self.app.clone();
+        let retry_query = model.query.clone();
+        let error = model.error.clone();
         let muted = cx.theme().muted_foreground;
-        let state = self.app.read(cx);
-        let message = if self.model.write_failed {
+        let message = if model.write_failed {
             Some((
                 "自选操作失败，请在悬浮窗查看".to_owned(),
                 cx.theme().warning_foreground,
@@ -384,9 +214,71 @@ impl SearchWindow {
         } else {
             self.added
                 .as_ref()
-                .and_then(|s| state.watchlist.get(s))
+                .and_then(|symbol| self.app.read(cx).watchlist.get(symbol))
                 .map(|item| (format!("已添加 {}", item.name), cx.theme().primary))
         };
+        let close_app = self.app.clone();
+
+        Command::new(&self.command)
+            .items(items)
+            .filterable(false)
+            .large()
+            .bordered(false)
+            .size_full()
+            .bg(cx.theme().background)
+            .placeholder("代码、名称或拼音")
+            .aria_label("代码、名称或拼音")
+            .on_query(move |query, _, cx| {
+                query_app.update(cx, |app, cx| app.search(query.to_owned(), cx));
+            })
+            .on_confirm(move |index, window, cx| {
+                let _ = confirm_view.update(cx, |this, cx| this.confirm(index.row, window, cx));
+            })
+            .on_cancel(move |window, cx| {
+                crate::window_shell::close_later_and_refocus(window, cancel_app.clone(), cx);
+            })
+            .empty(move |_, _, _| {
+                let message = match error.clone() {
+                    Some(error) => error,
+                    None if model.query.trim().is_empty() => {
+                        "试试输入「银行」或「600519」".to_string()
+                    }
+                    None => "没有找到匹配的股票".to_string(),
+                };
+                let failed = error.is_some();
+                let retry_app = retry_app.clone();
+                let retry_query = retry_query.clone();
+                let mut empty = Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().text_sm().text_color(muted).child(message)),
+                );
+                if failed {
+                    empty = empty.child(
+                        Button::new("search-retry")
+                            .ghost()
+                            .small()
+                            .label("重试")
+                            .on_click(move |_, _, cx| {
+                                retry_app.update(cx, |app, cx| app.search(retry_query.clone(), cx));
+                            }),
+                    );
+                }
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(empty)
+            })
+            .footer(move |_, _, cx| Self::footer_content(message.clone(), close_app.clone(), cx))
+    }
+
+    fn footer_content(
+        message: Option<(String, Hsla)>,
+        app: Entity<PanBanApp>,
+        cx: &App,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
         let mut bar = h_flex()
             .flex_shrink_0()
             .items_center()
@@ -407,8 +299,24 @@ impl SearchWindow {
                 .child(theme::caption(muted, "添加或查看").text_size(px(10.5)));
         }
         bar.child(div().flex_1())
-            .child(Kbd::label("Esc"))
-            .child(theme::caption(muted, "关闭").text_size(px(10.5)))
+            .child(
+                Button::new("search-close")
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .accessibility_label("关闭")
+                    .on_click(move |_, window, cx| {
+                        crate::window_shell::close_later_and_refocus(window, app.clone(), cx);
+                    })
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(Kbd::label("Esc"))
+                            .child(theme::caption(muted, "关闭").text_size(px(10.5))),
+                    ),
+            )
+            .into_any_element()
     }
 }
 
@@ -423,40 +331,7 @@ impl Render for SearchWindow {
             .border_1()
             .border_color(cx.theme().border)
             .overflow_hidden()
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .h(px(HEADER_HEIGHT))
-                    .px(px(12.))
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div().flex_1().min_w(px(0.)).child(
-                            Input::new(&self.query)
-                                .aria_label("代码、名称或拼音")
-                                .appearance(false)
-                                .text_size(px(13.))
-                                .p_0()
-                                .prefix(
-                                    Icon::new(IconName::Search)
-                                        .text_color(cx.theme().muted_foreground),
-                                ),
-                        ),
-                    )
-                    .child(theme::close_button("search-close").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            crate::window_shell::close_later_and_refocus(
-                                window,
-                                this.app.clone(),
-                                cx,
-                            );
-                        },
-                    ))),
-            )
             .child(self.results(cx))
-            .child(self.footer(cx))
     }
 }
 

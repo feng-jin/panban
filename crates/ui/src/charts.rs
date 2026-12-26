@@ -51,14 +51,17 @@ pub fn intraday_slot(timestamp_ms: i64) -> usize {
 }
 
 pub const TIME_AXIS_HEIGHT: f32 = 16.0;
-pub const VOLUME_FRACTION: f32 = 0.24;
+pub const VOLUME_FRACTION: f32 = 0.22;
 pub const VOLUME_GAP: f32 = 6.0;
+pub const VOLUME_READOUT_HEIGHT: f32 = 16.0;
 
 /// Chart-local geometry, computed once in `prepaint` and reused while painting.
 #[derive(Clone, Copy)]
 pub struct ChartLayout {
+    surface: Bounds<Pixels>,
     pub plot: Bounds<Pixels>,
     pub volume: Bounds<Pixels>,
+    pub volume_plot: Bounds<Pixels>,
     pub price: PriceRange,
     pub max_volume: f64,
     pub first_index: usize,
@@ -75,17 +78,34 @@ impl ChartLayout {
         first: usize,
         count: usize,
         slot_window: Option<(usize, usize)>,
+        price_top_inset: f32,
     ) -> Self {
         let inner_width = (bounds.size.width - px(AXIS_WIDTH)).max(px(10.0));
         let inner_height = (bounds.size.height - px(TIME_AXIS_HEIGHT)).max(px(20.0));
         let volume_height = bounds.size.height * VOLUME_FRACTION;
-        let plot_height = (inner_height - volume_height - px(VOLUME_GAP)).max(px(20.0));
+        let plot_height =
+            (inner_height - volume_height - px(VOLUME_GAP + price_top_inset)).max(px(20.0));
         let origin = bounds.origin;
+        let volume = Bounds::new(
+            point(
+                origin.x,
+                origin.y + px(price_top_inset) + plot_height + px(VOLUME_GAP),
+            ),
+            size(inner_width, volume_height),
+        );
         Self {
-            plot: Bounds::new(origin, size(inner_width, plot_height)),
-            volume: Bounds::new(
-                point(origin.x, origin.y + plot_height + px(VOLUME_GAP)),
-                size(inner_width, volume_height),
+            surface: bounds,
+            plot: Bounds::new(
+                point(origin.x, origin.y + px(price_top_inset)),
+                size(inner_width, plot_height),
+            ),
+            volume,
+            volume_plot: Bounds::new(
+                point(origin.x, volume.origin.y + px(VOLUME_READOUT_HEIGHT)),
+                size(
+                    inner_width,
+                    (volume_height - px(VOLUME_READOUT_HEIGHT)).max(px(1.0)),
+                ),
             ),
             price,
             max_volume,
@@ -106,7 +126,7 @@ impl ChartLayout {
         } else {
             0.0
         };
-        self.volume.origin.y + self.volume.size.height * (1.0 - ratio)
+        self.volume_plot.origin.y + self.volume_plot.size.height * (1.0 - ratio)
     }
 
     fn bar_x(&self, index: usize) -> Pixels {
@@ -257,28 +277,72 @@ fn paint_grid(window: &mut Window, layout: &ChartLayout, theme: &Theme) {
     );
 }
 
-fn paint_crosshair(cx: &App, window: &mut Window, layout: &ChartLayout, hover: Point<Pixels>) {
-    if hover.x < layout.plot.origin.x
-        || hover.x > layout.plot.origin.x + layout.plot.size.width
-        || hover.y < layout.plot.origin.y
-        || hover.y > layout.plot.origin.y + layout.plot.size.height
-    {
+fn hover_in_price(layout: &ChartLayout, hover: Point<Pixels>) -> bool {
+    hover.x >= layout.plot.origin.x
+        && hover.x <= layout.plot.origin.x + layout.plot.size.width
+        && hover.y >= layout.plot.origin.y
+        && hover.y <= layout.plot.origin.y + layout.plot.size.height
+}
+
+fn hover_in_chart(layout: &ChartLayout, hover: Point<Pixels>) -> bool {
+    hover.x >= layout.plot.origin.x
+        && hover.x <= layout.plot.origin.x + layout.plot.size.width
+        && hover.y >= layout.plot.origin.y
+        && hover.y <= layout.volume.origin.y + layout.volume.size.height
+}
+
+fn paint_crosshair(
+    cx: &App,
+    window: &mut Window,
+    layout: &ChartLayout,
+    hover: Point<Pixels>,
+    selected_x: Pixels,
+) {
+    if !hover_in_chart(layout, hover) {
         return;
     }
     paint_line(
         window,
-        point(hover.x, layout.plot.origin.y),
-        point(hover.x, layout.volume.origin.y + layout.volume.size.height),
+        point(selected_x, layout.plot.origin.y),
+        point(
+            selected_x,
+            layout.volume.origin.y + layout.volume.size.height,
+        ),
         theme::crosshair(cx),
         1.0,
     );
-    paint_line(
+    if hover_in_price(layout, hover) {
+        paint_line(
+            window,
+            point(layout.plot.origin.x, hover.y),
+            point(layout.plot.origin.x + layout.plot.size.width, hover.y),
+            theme::crosshair(cx),
+            1.0,
+        );
+    }
+}
+
+fn paint_kline_band(cx: &App, window: &mut Window, layout: &ChartLayout, x: Pixels) {
+    let width = layout.plot.size.width / layout.count as f32;
+    paint_quad(
         window,
-        point(layout.plot.origin.x, hover.y),
-        point(layout.plot.origin.x + layout.plot.size.width, hover.y),
-        theme::crosshair(cx),
-        1.0,
+        Bounds::new(
+            point(x - width * 0.5, layout.plot.origin.y),
+            size(width, layout.plot.size.height),
+        ),
+        cx.theme().accent,
     );
+}
+
+fn paint_price_point(window: &mut Window, center: Point<Pixels>, color: Hsla) {
+    window.paint_quad(PaintQuad {
+        bounds: Bounds::new(center - point(px(3.0), px(3.0)), size(px(6.0), px(6.0))),
+        corner_radii: Corners::all(px(3.0)),
+        background: color.into(),
+        border_widths: Edges::all(px(1.0)),
+        border_color: color,
+        border_style: BorderStyle::default(),
+    });
 }
 
 /// Element that paints the intraday price/volume chart.
@@ -293,18 +357,26 @@ pub fn intraday_chart(
     price: PriceRange,
     hover: Option<Point<Pixels>>,
     layout_out: Rc<Cell<Bounds<Pixels>>>,
+    price_top_inset: f32,
 ) -> impl IntoElement {
-    let max_volume = max_intraday_volume(&data.points);
-
     let start = visible.start.min(data.points.len());
     let end = visible.end.clamp(start, data.points.len());
+    let max_volume = max_intraday_volume(&data.points[start..end]);
     let paint_data = data.clone();
     let span = slots.1.saturating_sub(slots.0) + 1;
 
     canvas(
         move |bounds, _window, _cx| {
             layout_out.set(bounds);
-            ChartLayout::new(bounds, price, max_volume, slots.0, span, Some(slots))
+            ChartLayout::new(
+                bounds,
+                price,
+                max_volume,
+                slots.0,
+                span,
+                Some(slots),
+                price_top_inset,
+            )
         },
         move |_bounds, layout, window, cx| {
             let theme = cx.theme();
@@ -370,7 +442,25 @@ pub fn intraday_chart(
             }
 
             if let Some(hover) = hover {
-                paint_crosshair(cx, window, &layout, hover);
+                let selected = intraday_point_at(&paint_data, layout.surface, slots, hover.x)
+                    .and_then(|index| paint_data.points.get(index))
+                    .filter(|point| {
+                        let slot = intraday_slot(point.timestamp);
+                        slot >= slots.0 && slot <= slots.1
+                    });
+                let selected_x = selected.map_or(hover.x, |point| {
+                    layout.point_x(intraday_slot(point.timestamp))
+                });
+                if hover_in_price(&layout, hover)
+                    && let Some(sample) = selected
+                {
+                    paint_price_point(
+                        window,
+                        point(selected_x, layout.price_y(sample.price)),
+                        theme.foreground,
+                    );
+                }
+                paint_crosshair(cx, window, &layout, hover, selected_x);
             }
         },
     )
@@ -413,6 +503,7 @@ pub fn kline_chart(
     price: PriceRange,
     hover: Option<Point<Pixels>>,
     layout_out: Rc<Cell<Bounds<Pixels>>>,
+    price_top_inset: f32,
 ) -> impl IntoElement {
     let start = visible.start.min(data.bars.len());
     let end = visible.end.clamp(start, data.bars.len());
@@ -426,11 +517,34 @@ pub fn kline_chart(
     canvas(
         move |bounds, _window, _cx| {
             layout_out.set(bounds);
-            ChartLayout::new(bounds, price, max_volume, start, count, None)
+            ChartLayout::new(
+                bounds,
+                price,
+                max_volume,
+                start,
+                count,
+                None,
+                price_top_inset,
+            )
         },
         move |_bounds, layout, window, cx| {
             let theme = cx.theme();
             paint_grid(window, &layout, theme);
+
+            let selected = hover.and_then(|hover| {
+                kline_index_at(layout.surface, layout.count, layout.first_index, hover.x)
+            });
+            if let Some(hover) = hover
+                && hover_in_chart(&layout, hover)
+                && let Some(index) = selected
+            {
+                paint_kline_band(
+                    cx,
+                    window,
+                    &layout,
+                    layout.bar_x(index - layout.first_index),
+                );
+            }
 
             let body_width = layout.bar_width();
             for (index, bar) in paint_bars.iter().enumerate() {
@@ -486,7 +600,9 @@ pub fn kline_chart(
             }
 
             if let Some(hover) = hover {
-                paint_crosshair(cx, window, &layout, hover);
+                let selected_x =
+                    selected.map_or(hover.x, |index| layout.bar_x(index - layout.first_index));
+                paint_crosshair(cx, window, &layout, hover, selected_x);
             }
         },
     )
@@ -507,6 +623,94 @@ pub fn intraday_slot_at(layout: Bounds<Pixels>, slots: (usize, usize), x: Pixels
     let ratio = ((x - layout.origin.x) / width).clamp(0.0, 1.0) as f32;
     let span = slots.1.saturating_sub(slots.0) as f32;
     Some(slots.0 + (ratio * span).round() as usize)
+}
+
+/// Absolute point index nearest to the session slot under the pointer.
+pub fn intraday_point_at(
+    data: &IntradayData,
+    layout: Bounds<Pixels>,
+    slots: (usize, usize),
+    x: Pixels,
+) -> Option<usize> {
+    let slot = intraday_slot_at(layout, slots, x)?;
+    data.points
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, point)| intraday_slot(point.timestamp).abs_diff(slot))
+        .map(|(index, _)| index)
+}
+
+pub fn pointer_in_chart(
+    bounds: Bounds<Pixels>,
+    price_top_inset: f32,
+    position: Point<Pixels>,
+) -> bool {
+    let layout = ChartLayout::new(
+        bounds,
+        PriceRange::new(1.0, 2.0),
+        0.0,
+        0,
+        1,
+        None,
+        price_top_inset,
+    );
+    hover_in_chart(&layout, position)
+}
+
+pub fn pointer_price(
+    bounds: Bounds<Pixels>,
+    price: PriceRange,
+    price_top_inset: f32,
+    position: Point<Pixels>,
+) -> Option<f64> {
+    let layout = ChartLayout::new(bounds, price, 0.0, 0, 1, None, price_top_inset);
+    if !hover_in_price(&layout, position) {
+        return None;
+    }
+    let ratio =
+        f32::from(position.y - layout.plot.origin.y) / f32::from(layout.plot.size.height).max(1.0);
+    Some(price.max - ratio as f64 * price.span())
+}
+
+pub fn intraday_crosshair_x(
+    bounds: Bounds<Pixels>,
+    slots: (usize, usize),
+    slot: usize,
+) -> Option<Pixels> {
+    if slot < slots.0 || slot > slots.1 {
+        return None;
+    }
+    let layout = ChartLayout::new(
+        bounds,
+        PriceRange::new(1.0, 2.0),
+        0.0,
+        slots.0,
+        slots.1.saturating_sub(slots.0) + 1,
+        Some(slots),
+        0.0,
+    );
+    Some(layout.point_x(slot))
+}
+
+pub fn kline_crosshair_x(
+    bounds: Bounds<Pixels>,
+    count: usize,
+    first_index: usize,
+    index: usize,
+) -> Option<Pixels> {
+    if index < first_index || index >= first_index + count {
+        return None;
+    }
+    let layout = ChartLayout::new(
+        bounds,
+        PriceRange::new(1.0, 2.0),
+        0.0,
+        first_index,
+        count,
+        None,
+        0.0,
+    );
+    Some(layout.bar_x(index - first_index))
 }
 
 /// Index of the candle closest to a chart-local x position.
@@ -531,8 +735,9 @@ pub fn kline_index_at(
 #[cfg(test)]
 mod tests {
     use super::{
-        AXIS_WIDTH, ChartLayout, SESSION_SLOTS, VOLUME_FRACTION, intraday_slot, intraday_slot_at,
-        kline_index_at, tick_color,
+        AXIS_WIDTH, ChartLayout, SESSION_SLOTS, VOLUME_FRACTION, VOLUME_READOUT_HEIGHT,
+        intraday_crosshair_x, intraday_slot, intraday_slot_at, kline_crosshair_x, kline_index_at,
+        pointer_in_chart, pointer_price, tick_color,
     };
     use gpui_kit::{Bounds, point, px, size};
     use panban_chart::PriceRange;
@@ -549,7 +754,15 @@ mod tests {
     #[test]
     fn layout_keeps_volume_below_price_panel() {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
-        let layout = ChartLayout::new(bounds, PriceRange::new(10.0, 12.0), 100.0, 0, 100, None);
+        let layout = ChartLayout::new(
+            bounds,
+            PriceRange::new(10.0, 12.0),
+            100.0,
+            0,
+            100,
+            None,
+            0.0,
+        );
         assert!(layout.volume.origin.y > layout.plot.origin.y + layout.plot.size.height);
         assert!(layout.plot.size.height > px(20.0));
         assert!((f32::from(layout.volume.size.height) - 220.0 * VOLUME_FRACTION).abs() < 0.01);
@@ -561,6 +774,7 @@ mod tests {
             0,
             100,
             None,
+            0.0,
         );
         assert!(
             compact.volume.origin.y + compact.volume.size.height
@@ -569,9 +783,67 @@ mod tests {
     }
 
     #[test]
+    fn readouts_have_dedicated_price_and_volume_space() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
+        let layout = ChartLayout::new(
+            bounds,
+            PriceRange::new(10.0, 12.0),
+            100.0,
+            0,
+            100,
+            None,
+            24.0,
+        );
+        assert_eq!(layout.plot.origin.y, px(24.0));
+        assert_eq!(
+            layout.volume_plot.origin.y,
+            layout.volume.origin.y + px(VOLUME_READOUT_HEIGHT)
+        );
+        assert_eq!(
+            layout.volume_plot.origin.y + layout.volume_plot.size.height,
+            layout.volume.origin.y + layout.volume.size.height
+        );
+        assert!(!pointer_in_chart(bounds, 24.0, point(px(20.0), px(10.0))));
+        assert!(pointer_in_chart(bounds, 24.0, point(px(20.0), px(30.0))));
+        assert_eq!(
+            pointer_price(
+                bounds,
+                PriceRange::new(10.0, 12.0),
+                24.0,
+                point(px(20.0), px(10.0))
+            ),
+            None
+        );
+        let top = pointer_price(
+            bounds,
+            PriceRange::new(10.0, 12.0),
+            24.0,
+            layout.plot.origin,
+        )
+        .expect("price at the upper plot edge");
+        assert!((top - 12.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn crosshair_axis_anchors_match_the_visible_samples() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
+        assert_eq!(intraday_crosshair_x(bounds, (100, 160), 100), Some(px(0.0)));
+        assert_eq!(
+            intraday_crosshair_x(bounds, (100, 160), 160),
+            Some(px(300.0 - AXIS_WIDTH))
+        );
+        assert_eq!(intraday_crosshair_x(bounds, (100, 160), 99), None);
+        assert_eq!(kline_crosshair_x(bounds, 10, 4, 3), None);
+        assert_eq!(kline_crosshair_x(bounds, 10, 4, 14), None);
+        let first = f32::from(kline_crosshair_x(bounds, 10, 4, 4).expect("first candle"));
+        let step = (300.0 - AXIS_WIDTH) / 10.0;
+        assert!((first - step * 0.5).abs() < 0.01);
+    }
+
+    #[test]
     fn price_mapping_is_inverted_and_bounded() {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
-        let layout = ChartLayout::new(bounds, PriceRange::new(10.0, 12.0), 100.0, 0, 10, None);
+        let layout = ChartLayout::new(bounds, PriceRange::new(10.0, 12.0), 100.0, 0, 10, None, 0.0);
         assert!(layout.price_y(12.0) < layout.price_y(10.0));
         assert!(layout.price_y(10.0) <= layout.plot.origin.y + layout.plot.size.height + px(0.1));
     }
@@ -603,6 +875,7 @@ mod tests {
             100,
             61,
             Some((100, 160)),
+            0.0,
         );
         let left = f32::from(layout.point_x(100));
         let right = f32::from(layout.point_x(160));

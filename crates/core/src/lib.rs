@@ -93,8 +93,8 @@ impl DataSource {
     /// Caveat shown under the selector; the two sources are not equivalent.
     pub fn note(self) -> &'static str {
         match self {
-            DataSource::Eastmoney => "支持前复权日K、成交额与批量行情",
-            DataSource::Sina => "不复权数据，日K无成交额",
+            DataSource::Eastmoney => "前复权日 K · 成交额 · 批量行情",
+            DataSource::Sina => "不复权 · 日 K 无成交额",
         }
     }
 

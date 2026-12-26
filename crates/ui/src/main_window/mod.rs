@@ -1,7 +1,6 @@
 //! The floating watchlist window: the product's front door.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
@@ -18,9 +17,6 @@ mod list;
 mod preview;
 mod strip;
 
-/// How long a row takes to slide into its new slot after a drop.
-pub(super) const REORDER_ANIMATION: Duration = Duration::from_millis(180);
-
 pub struct MainWindow {
     app: Entity<PanBanApp>,
     profile_compact: bool,
@@ -35,6 +31,8 @@ pub struct MainWindow {
     /// Row count at the last frame, so a stock that was just added can be
     /// scrolled into view without the state telling the view to.
     row_count: usize,
+    /// Last observed order, shared by drag, keyboard and context-menu moves.
+    row_order: Vec<Symbol>,
     /// One tab stop per watchlist row, keyed by symbol so the handle follows
     /// the stock across reorders. Created when a row first renders, dropped
     /// when the stock leaves the list. The subscription scrolls the row into
@@ -97,6 +95,11 @@ impl MainWindow {
                 this.scroll.scroll_to_item(index);
             }
             this.row_count = count;
+            let order = app.read(cx).symbols();
+            let previous_order = std::mem::replace(&mut this.row_order, order);
+            if previous_order.len() == this.row_order.len() && previous_order != this.row_order {
+                this.animate_reorder(&previous_order, cx);
+            }
             // The state cannot open a window, so it queues requests; a hidden
             // window does not render, hence the deferred drain as well.
             let entity = cx.entity().downgrade();
@@ -107,6 +110,7 @@ impl MainWindow {
         });
         // Read before the entity is moved into the struct.
         let row_count = app.read(cx).watchlist.len();
+        let row_order = app.read(cx).symbols();
         let profile_compact = app.read(cx).settings.compact;
         Self {
             app,
@@ -115,6 +119,7 @@ impl MainWindow {
             drag: DragState::default(),
             drag_cancel_seen,
             row_count,
+            row_order,
             row_focus: HashMap::new(),
             _observe: observe,
             _subscriptions: vec![bounds, appearance],

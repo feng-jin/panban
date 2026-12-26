@@ -22,6 +22,11 @@ pub struct DesktopAssets;
 
 impl AssetSource for DesktopAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if path == "panban-icon.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../../assets/icon-small.png"
+            ))));
+        }
         match ToolbarIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => assets::Assets.load(path),

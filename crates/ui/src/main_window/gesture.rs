@@ -122,19 +122,14 @@ impl MainWindow {
         let was_active = self.drag.source.take().is_some();
         let gap = self.drag.gap.take();
         if !was_active {
-            self.drag.order.clear();
             cx.notify();
             return;
         }
         let gap = gap.unwrap_or(row_index);
-        let old_order = std::mem::take(&mut self.drag.order);
-        let changed = self.app.update(cx, |app, cx| {
+        self.app.update(cx, |app, cx| {
             app.drag_active = false;
             app.move_symbol_to_gap(&dragged.symbol, gap, cx)
         });
-        if changed {
-            self.animate_reorder(&old_order, cx);
-        }
         cx.notify();
     }
 
@@ -144,42 +139,17 @@ impl MainWindow {
             self.app.update(cx, |app, _| app.drag_active = false);
         }
         let had_source = self.drag.source.take().is_some();
-        if self.drag.gap.take().is_some() || !self.drag.order.is_empty() || had_source {
-            self.drag.order.clear();
+        if self.drag.gap.take().is_some() || had_source {
             cx.notify();
         }
     }
 
-    /// FLIP: after the model has already reordered, start every row at its old
-    /// vertical offset and animate it back to zero. Rows that did not move get
-    /// no animation element at all.
+    /// Starts at the currently sampled offset, including when another move
+    /// interrupts a slide that has not settled yet.
     pub(super) fn animate_reorder(&mut self, old_order: &[Symbol], cx: &mut Context<Self>) {
-        let new_order: Vec<Symbol> = self
-            .app
-            .read(cx)
-            .watchlist
-            .items()
-            .iter()
-            .map(|item| item.symbol.clone())
-            .collect();
+        let new_order = self.app.read(cx).symbols();
         let step = MainLayout::for_compact(self.app.read(cx).settings.compact).row_step();
-        self.drag.slide = drag::slide_offsets(old_order, &new_order, step);
-        self.drag.slide_generation = self.drag.slide_generation.wrapping_add(1);
-
-        // Drop the offsets once the rows have settled, so ordinary renders do
-        // not keep wrapping every row in an animation element.
-        let generation = self.drag.slide_generation;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(220))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.drag.slide_generation == generation {
-                    this.drag.slide.clear();
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        let deltas = drag::slide_offsets(old_order, &new_order, step);
+        self.drag.slide = drag::retarget_slides(std::mem::take(&mut self.drag.slide), deltas);
     }
 }

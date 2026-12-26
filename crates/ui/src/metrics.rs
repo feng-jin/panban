@@ -7,9 +7,9 @@ pub const VISIBLE_ROWS: usize = 2;
 
 /// Logical points shared by both layouts, the drag image and the settings sample.
 pub const QUOTE_NAME: f32 = 10.5;
-pub const QUOTE_PRICE: f32 = 11.0;
-pub const QUOTE_CHANGE: f32 = 10.0;
-pub const QUOTE_META: f32 = 9.5;
+pub const QUOTE_PRICE: f32 = 12.0;
+pub const QUOTE_CHANGE: f32 = 10.5;
+pub const QUOTE_META: f32 = 10.0;
 pub const QUOTE_COLUMN: f32 = 52.;
 pub const QUOTE_GAP: f32 = 6.;
 

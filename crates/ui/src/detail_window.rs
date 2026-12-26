@@ -22,11 +22,139 @@ use crate::theme;
 use panban_state::PanelKind;
 use panban_state::{DetailTab, Frame, PanBanApp};
 
-const WIDTH: f32 = 352.0;
-const HEIGHT: f32 = 290.0;
+const WIDTH: f32 = 400.0;
+const HEIGHT: f32 = 300.0;
 const MIN_WIDTH: f32 = 300.0;
 const MIN_HEIGHT: f32 = 220.0;
 const DEFAULT_KLINE_BARS: usize = 60;
+const INTRADAY_READOUT_INSET: f32 = 20.0;
+const KLINE_READOUT_INSET: f32 = 34.0;
+const READOUT_SIZE: f32 = 10.5;
+const READOUT_LINE_HEIGHT: f32 = 14.0;
+const VOLUME_VALUE_WIDTH: f32 = 64.0;
+const TIME_BADGE_WIDTH: f32 = 76.0;
+const COMPACT_PLOT_WIDTH: f32 = 280.0;
+const AXIS_BADGE_HEIGHT: f32 = 16.0;
+
+fn badge_left(center_x: f32, plot_width: f32, width: f32) -> f32 {
+    (center_x - width * 0.5).clamp(0.0, (plot_width - width).max(0.0))
+}
+
+fn intervals_overlap(a: (f32, f32), b: (f32, f32)) -> bool {
+    a.0 < b.1 && a.1 > b.0
+}
+
+struct ChartMetricStyle {
+    font_size: f32,
+    line_height: f32,
+    gap: f32,
+}
+
+const STANDARD_METRIC: ChartMetricStyle = ChartMetricStyle {
+    font_size: READOUT_SIZE,
+    line_height: READOUT_LINE_HEIGHT,
+    gap: 4.0,
+};
+const COMPACT_METRIC: ChartMetricStyle = ChartMetricStyle {
+    font_size: 10.0,
+    line_height: 12.0,
+    gap: 2.0,
+};
+
+fn chart_metric(
+    id: &'static str,
+    label: &'static str,
+    value: String,
+    value_color: Hsla,
+    cx: &App,
+) -> AnyElement {
+    chart_metric_with_style(id, label, value, value_color, STANDARD_METRIC, cx)
+}
+
+fn chart_metric_with_style(
+    id: &'static str,
+    label: &'static str,
+    value: String,
+    value_color: Hsla,
+    style: ChartMetricStyle,
+    cx: &App,
+) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(style.gap))
+        .whitespace_nowrap()
+        .child(
+            theme::caption(cx.theme().muted_foreground, label)
+                .id(format!("chart-readout-{id}-label"))
+                .text_size(px(style.font_size))
+                .line_height(px(style.line_height)),
+        )
+        .child(
+            theme::digits(value, value_color)
+                .id(format!("chart-readout-{id}-value"))
+                .text_size(px(style.font_size))
+                .line_height(px(style.line_height))
+                .whitespace_nowrap(),
+        )
+        .into_any_element()
+}
+
+fn readout_row(id: &'static str, metrics: Vec<AnyElement>, cx: &App) -> AnyElement {
+    readout_row_with_gap(id, metrics, 6.0, true, cx)
+}
+
+fn readout_row_with_gap(
+    id: &'static str,
+    metrics: Vec<AnyElement>,
+    gap: f32,
+    wrap: bool,
+    cx: &App,
+) -> AnyElement {
+    div()
+        .id(id)
+        .w_full()
+        .flex()
+        .when(wrap, |this| this.flex_wrap())
+        .items_center()
+        .gap(px(gap))
+        .px_1()
+        .rounded(px(3.))
+        .bg(cx.theme().background.opacity(0.92))
+        .children(metrics)
+        .into_any_element()
+}
+
+fn volume_readout(volume: String, amount: String, cx: &App) -> AnyElement {
+    let label = |id: &'static str, text| {
+        theme::caption(cx.theme().muted_foreground, text)
+            .id(id)
+            .text_size(px(READOUT_SIZE))
+            .line_height(px(READOUT_LINE_HEIGHT))
+    };
+    let value = |id: &'static str, text| {
+        theme::digits(text, cx.theme().muted_foreground)
+            .id(id)
+            .text_size(px(READOUT_SIZE))
+            .line_height(px(READOUT_LINE_HEIGHT))
+            .whitespace_nowrap()
+    };
+    readout_row(
+        "chart-volume-readout",
+        vec![
+            label("chart-volume-label", "VOL").into_any_element(),
+            div()
+                .w(px(VOLUME_VALUE_WIDTH))
+                .flex_shrink_0()
+                .child(value("chart-volume-value", volume))
+                .into_any_element(),
+            label("chart-amount-label", "额").into_any_element(),
+            value("chart-amount-value", amount).into_any_element(),
+        ],
+        cx,
+    )
+}
 
 pub struct DetailWindow {
     app: Entity<PanBanApp>,
@@ -415,6 +543,11 @@ impl DetailWindow {
                         )
                     }),
             )
+            .with_animation(
+                ("detail-chart-controls", usize::from(controls_visible)),
+                Animation::new(cx.theme().motion_tokens().duration_fast),
+                |content, progress| content.opacity(progress),
+            )
             .into_any_element()
     }
 
@@ -475,10 +608,24 @@ impl DetailWindow {
             .into_any_element()
     }
 
-    fn price_axis(&self, cx: &App, price: PriceRange, reference: Option<f64>) -> impl IntoElement {
-        let labels: Vec<(String, Hsla)> = (0..5)
+    fn price_axis(
+        &self,
+        cx: &App,
+        price: PriceRange,
+        reference: Option<f64>,
+        top_inset: f32,
+    ) -> impl IntoElement {
+        let bounds = self.chart_bounds.get();
+        let plot_height = f32::from(
+            bounds.size.height
+                - px(charts::TIME_AXIS_HEIGHT)
+                - bounds.size.height * charts::VOLUME_FRACTION
+                - px(charts::VOLUME_GAP + top_inset),
+        );
+        let tick_count = if plot_height < 84.0 { 3 } else { 5 };
+        let labels: Vec<(String, Hsla)> = (0..tick_count)
             .map(|index| {
-                let ratio = 1.0 - index as f64 / 4.0;
+                let ratio = 1.0 - index as f64 / (tick_count - 1) as f64;
                 let value = price.min + price.span() * ratio;
                 let color = reference.map_or(cx.theme().muted_foreground, |reference| {
                     if (value - reference).abs() < 1e-8 {
@@ -494,7 +641,7 @@ impl DetailWindow {
             .collect();
         div()
             .absolute()
-            .top(px(0.0))
+            .top(px(top_inset))
             .right(px(0.0))
             .bottom(relative(charts::VOLUME_FRACTION))
             .w(px(charts::AXIS_WIDTH))
@@ -518,24 +665,188 @@ impl DetailWindow {
             )
     }
 
-    fn time_axis(&self, cx: &App, labels: Vec<String>) -> impl IntoElement {
+    fn time_axis(
+        &self,
+        cx: &App,
+        labels: Vec<String>,
+        tab: DetailTab,
+        top_inset: f32,
+    ) -> impl IntoElement {
+        let bounds = self.chart_bounds.get();
+        let plot_width = (f32::from(bounds.size.width) - charts::AXIS_WIDTH).max(0.0);
+        let badge_width = match tab {
+            DetailTab::Intraday => 48.0,
+            DetailTab::Kline => TIME_BADGE_WIDTH,
+        };
+        let badge = self
+            .hover
+            .filter(|hover| charts::pointer_in_chart(bounds, top_inset, *hover))
+            .map(|hover| {
+                let left = badge_left(
+                    f32::from(hover.x - bounds.origin.x),
+                    plot_width,
+                    badge_width,
+                );
+                (left, left + badge_width)
+            });
+        let last = labels.len().saturating_sub(1);
         div()
             .absolute()
             .bottom(px(0.0))
             .left(px(2.0))
             .right(px(charts::AXIS_WIDTH))
             .h(px(charts::TIME_AXIS_HEIGHT))
-            .flex()
-            .items_center()
-            .justify_between()
-            .children(labels.into_iter().enumerate().map(|(tick, label)| {
-                theme::digits(label, cx.theme().muted_foreground)
+            .children(labels.into_iter().enumerate().filter_map(|(tick, label)| {
+                let width = label.chars().count() as f32 * 6.5;
+                let left = match tick {
+                    0 => 0.0,
+                    tick if tick == last => (plot_width - width).max(0.0),
+                    _ => (plot_width - width).max(0.0) * 0.5,
+                };
+                if badge
+                    .is_some_and(|badge| intervals_overlap(badge, (left - 6.0, left + width + 6.0)))
+                {
+                    return None;
+                }
+                let label = theme::digits(label, cx.theme().muted_foreground)
                     .text_xs()
-                    .id(("axis-time", tick))
+                    .id(("axis-time", tick));
+                let slot = div()
+                    .absolute()
+                    .top(px(0.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(label);
+                Some(match tick {
+                    0 => slot.left(px(0.)).w(relative(1.0 / 3.0)).justify_start(),
+                    tick if tick == last => slot.right(px(0.)).w(relative(1.0 / 3.0)).justify_end(),
+                    _ => slot
+                        .left(relative(1.0 / 3.0))
+                        .right(relative(1.0 / 3.0))
+                        .justify_center(),
+                })
             }))
     }
 
-    fn chart(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn axis_badge(id: &'static str, text: String, cx: &App) -> AnyElement {
+        div()
+            .id(id)
+            .w_full()
+            .h(px(AXIS_BADGE_HEIGHT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .px_1()
+            .rounded(px(3.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                theme::digits(text, cx.theme().foreground)
+                    .text_size(px(READOUT_SIZE))
+                    .line_height(px(READOUT_LINE_HEIGHT))
+                    .whitespace_nowrap(),
+            )
+            .into_any_element()
+    }
+
+    fn crosshair_axis_badges(
+        &self,
+        tab: DetailTab,
+        price: PriceRange,
+        top_inset: f32,
+        cx: &App,
+    ) -> Vec<AnyElement> {
+        let Some(hover) = self.hover else {
+            return Vec::new();
+        };
+        let bounds = self.chart_bounds.get();
+        if !charts::pointer_in_chart(bounds, top_inset, hover) {
+            return Vec::new();
+        }
+        let mut badges = Vec::new();
+        if let Some(value) = charts::pointer_price(bounds, price, top_inset, hover) {
+            let plot_height = (bounds.size.height
+                - px(charts::TIME_AXIS_HEIGHT)
+                - bounds.size.height * charts::VOLUME_FRACTION
+                - px(charts::VOLUME_GAP + top_inset))
+            .max(px(20.0));
+            let local_y = hover.y - bounds.origin.y;
+            let top = (f32::from(local_y) - AXIS_BADGE_HEIGHT * 0.5).clamp(
+                top_inset,
+                (top_inset + f32::from(plot_height) - AXIS_BADGE_HEIGHT).max(top_inset),
+            );
+            badges.push(
+                div()
+                    .absolute()
+                    .right(px(0.))
+                    .top(px(top))
+                    .w(px(charts::AXIS_WIDTH - 4.))
+                    .child(Self::axis_badge(
+                        "axis-hover-price",
+                        format::price(value),
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+        }
+
+        let app = self.app.read(cx);
+        let selected = match tab {
+            DetailTab::Intraday => app.detail.intraday.ready().and_then(|data| {
+                let slots = (
+                    self.intraday_view.start,
+                    self.intraday_view.end.saturating_sub(1),
+                );
+                charts::intraday_point_at(data, bounds, slots, hover.x)
+                    .and_then(|index| data.points.get(index))
+                    .filter(|point| {
+                        let slot = charts::intraday_slot(point.timestamp);
+                        slot >= slots.0 && slot <= slots.1
+                    })
+                    .and_then(|point| {
+                        let slot = charts::intraday_slot(point.timestamp);
+                        charts::intraday_crosshair_x(bounds, slots, slot)
+                            .map(|x| (format::intraday_time(point.timestamp), x, 48.0))
+                    })
+            }),
+            DetailTab::Kline => app.detail.kline.ready().and_then(|data| {
+                charts::kline_index_at(
+                    bounds,
+                    self.kline_view.len(),
+                    self.kline_view.start,
+                    hover.x,
+                )
+                .and_then(|index| data.bars.get(index).map(|bar| (index, bar)))
+                .and_then(|(index, bar)| {
+                    charts::kline_crosshair_x(
+                        bounds,
+                        self.kline_view.len(),
+                        self.kline_view.start,
+                        index,
+                    )
+                    .map(|x| (format::full_date(bar.timestamp), x, TIME_BADGE_WIDTH))
+                })
+            }),
+        };
+        if let Some((text, selected_x, width)) = selected {
+            let plot_width = (f32::from(bounds.size.width) - charts::AXIS_WIDTH).max(width);
+            let left = badge_left(f32::from(selected_x - bounds.origin.x), plot_width, width);
+            badges.push(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .bottom(px(0.))
+                    .w(px(width))
+                    .child(Self::axis_badge("axis-hover-time", text, cx))
+                    .into_any_element(),
+            );
+        }
+        badges
+    }
+
+    fn chart(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (tab, intraday, kline) = {
             let app = self.app.read(cx);
             (
@@ -549,6 +860,14 @@ impl DetailWindow {
             DetailTab::Intraday => intraday.as_ref().map(|data| data.pre_close),
             DetailTab::Kline => None,
         };
+        let show_ma_legend =
+            tab == DetailTab::Kline && kline.as_ref().is_some_and(|data| !data.bars.is_empty());
+        let compact_kline = tab == DetailTab::Kline
+            && f32::from(window.bounds().size.width) - 20.0 - charts::AXIS_WIDTH
+                < COMPACT_PLOT_WIDTH;
+        let mut ma_values = Vec::new();
+        let mut primary_readout = None;
+        let mut volume_values = None;
         let (price, body): (PriceRange, AnyElement) = match tab {
             DetailTab::Intraday => {
                 let state_error = self
@@ -585,6 +904,60 @@ impl DetailWindow {
                             charts::intraday_slot(point.timestamp) <= slots.1
                         });
                         let visible = first..last.max(first);
+                        let selected = self
+                            .hover
+                            .and_then(|hover| {
+                                charts::intraday_point_at(
+                                    &data,
+                                    self.chart_bounds.get(),
+                                    slots,
+                                    hover.x,
+                                )
+                            })
+                            .and_then(|index| data.points.get(index))
+                            .filter(|point| {
+                                let slot = charts::intraday_slot(point.timestamp);
+                                slot >= slots.0 && slot <= slots.1
+                            })
+                            .or_else(|| data.points[visible.clone()].last());
+                        if let Some(point) = selected {
+                            let app = self.app.read(cx);
+                            let direction =
+                                panban_core::direction_for(point.price - data.pre_close);
+                            primary_readout = Some(readout_row(
+                                "chart-primary-intraday",
+                                vec![
+                                    chart_metric(
+                                        "intraday-price",
+                                        "价",
+                                        format::price(point.price),
+                                        theme::price_color(
+                                            cx,
+                                            app.settings.display_style,
+                                            direction,
+                                        ),
+                                        cx,
+                                    ),
+                                    chart_metric(
+                                        "intraday-average",
+                                        "均",
+                                        format::price(point.avg_price),
+                                        theme::avg_line(cx),
+                                        cx,
+                                    ),
+                                    chart_metric(
+                                        "intraday-previous-close",
+                                        "昨收",
+                                        format::price(data.pre_close),
+                                        cx.theme().muted_foreground,
+                                        cx,
+                                    ),
+                                ],
+                                cx,
+                            ));
+                            volume_values =
+                                Some((format::volume(point.volume), format::amount(point.amount)));
+                        }
                         let price = PriceRange::from_intraday_points(
                             data.pre_close,
                             &data.points[visible.clone()],
@@ -597,6 +970,7 @@ impl DetailWindow {
                             price,
                             self.hover,
                             self.chart_bounds.clone(),
+                            INTRADAY_READOUT_INSET,
                         )
                         .into_any_element();
                         (price, chart)
@@ -627,13 +1001,64 @@ impl DetailWindow {
                         self.kline_view.clamp(total);
                         let visible: Range<usize> = self.kline_view.start..self.kline_view.end;
                         let averages = moving_averages(&data.bars);
-                        let mut range = PriceRange::from_bars(&data.bars[visible.clone()]);
-                        for values in averages {
-                            for average in values
+                        let selected = self.kline_selection(data.bars.len());
+                        ma_values = averages
+                            .iter()
+                            .map(|values| values.get(selected).copied().flatten())
+                            .collect();
+                        if let Some(bar) = data.bars.get(selected) {
+                            if !compact_kline || self.hover.is_some() {
+                                let metrics = [
+                                    ("kline-open", "开", "O", bar.open),
+                                    ("kline-high", "高", "H", bar.high),
+                                    ("kline-low", "低", "L", bar.low),
+                                    ("kline-close", "收", "C", bar.close),
+                                ]
                                 .into_iter()
+                                .map(|(id, label, compact_label, value)| {
+                                    if compact_kline {
+                                        chart_metric_with_style(
+                                            id,
+                                            compact_label,
+                                            format::price(value),
+                                            cx.theme().foreground,
+                                            COMPACT_METRIC,
+                                            cx,
+                                        )
+                                    } else {
+                                        chart_metric(
+                                            id,
+                                            label,
+                                            format::price(value),
+                                            cx.theme().foreground,
+                                            cx,
+                                        )
+                                    }
+                                })
+                                .collect();
+                                primary_readout = Some(if compact_kline {
+                                    readout_row_with_gap(
+                                        "chart-primary-kline",
+                                        metrics,
+                                        3.0,
+                                        false,
+                                        cx,
+                                    )
+                                } else {
+                                    readout_row("chart-primary-kline", metrics, cx)
+                                });
+                            }
+                            volume_values =
+                                Some((format::volume(bar.volume), format::amount(bar.amount)));
+                        }
+                        let mut range = PriceRange::from_bars(&data.bars[visible.clone()]);
+                        for values in &averages {
+                            for average in values
+                                .iter()
                                 .skip(visible.start)
                                 .take(visible.len())
                                 .flatten()
+                                .copied()
                             {
                                 range.min = range.min.min(average);
                                 range.max = range.max.max(average);
@@ -646,6 +1071,7 @@ impl DetailWindow {
                             price,
                             self.hover,
                             self.chart_bounds.clone(),
+                            KLINE_READOUT_INSET,
                         )
                         .into_any_element();
                         (price, chart)
@@ -666,9 +1092,86 @@ impl DetailWindow {
             }
         };
 
+        let top_inset = if show_ma_legend {
+            KLINE_READOUT_INSET
+        } else if primary_readout.is_some() {
+            INTRADAY_READOUT_INSET
+        } else {
+            0.0
+        };
         let time_labels = self.time_labels(cx);
-        let axis = self.price_axis(cx, price, axis_reference);
-        let time_axis = self.time_axis(cx, time_labels);
+        let axis = self.price_axis(cx, price, axis_reference, top_inset);
+        let time_axis = self.time_axis(cx, time_labels, tab, top_inset);
+        let axis_badges = self.crosshair_axis_badges(tab, price, top_inset, cx);
+        let main_readout = (primary_readout.is_some() || show_ma_legend).then(|| {
+            div()
+                .absolute()
+                .left(px(4.))
+                .top(px(4.))
+                .right(px(charts::AXIS_WIDTH + 4.))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_0p5()
+                .children(primary_readout)
+                .when(show_ma_legend, |this| {
+                    this.child(readout_row(
+                        "chart-ma-legend",
+                        MA_PERIODS
+                            .iter()
+                            .zip(theme::ma_colors(cx))
+                            .zip(ma_values)
+                            .map(|((period, color), average)| {
+                                let value =
+                                    average.map(format::price).unwrap_or_else(|| "--".into());
+                                theme::digits(format!("MA{period} {value}"), color)
+                                    .id(("ma-legend", *period))
+                                    .text_size(px(10.))
+                                    .line_height(px(12.))
+                                    .whitespace_nowrap()
+                                    .into_any_element()
+                            })
+                            .collect(),
+                        cx,
+                    ))
+                })
+                .into_any_element()
+        });
+        let volume_overlay = volume_values.map(|(volume, amount)| {
+            div()
+                .absolute()
+                .left(px(4.))
+                .right(px(charts::AXIS_WIDTH + 4.))
+                .top(relative(1.0 - charts::VOLUME_FRACTION))
+                .flex()
+                .child(
+                    div()
+                        .relative()
+                        .top(px(2.0 - charts::TIME_AXIS_HEIGHT))
+                        .child(volume_readout(volume, amount, cx)),
+                )
+                .into_any_element()
+        });
+        let warning = match tab {
+            DetailTab::Intraday => self.app.read(cx).detail.intraday_warning.clone(),
+            DetailTab::Kline => self.app.read(cx).detail.kline_warning.clone(),
+        }
+        .map(|warning| {
+            div()
+                .absolute()
+                .left(px(4.))
+                .right(px(charts::AXIS_WIDTH + 4.))
+                .bottom(px(charts::TIME_AXIS_HEIGHT + 4.))
+                .px_1()
+                .rounded(px(3.))
+                .bg(cx.theme().warning)
+                .child(
+                    theme::caption(cx.theme().warning_foreground, warning)
+                        .text_size(px(READOUT_SIZE))
+                        .truncate(),
+                )
+                .into_any_element()
+        });
 
         div()
             .relative()
@@ -730,7 +1233,11 @@ impl DetailWindow {
                     }))
                     .child(body)
                     .child(axis)
-                    .child(time_axis),
+                    .child(time_axis)
+                    .children(main_readout)
+                    .children(volume_overlay)
+                    .children(warning)
+                    .children(axis_badges),
             )
             .into_any_element()
     }
@@ -826,146 +1333,6 @@ impl DetailWindow {
             }
         }
     }
-
-    fn footer(&self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let app = self.app.read(cx);
-        let tab = app.detail.tab;
-        let bounds = self.chart_bounds.get();
-        let hover = self.hover;
-        let prev_close = app
-            .detail
-            .intraday
-            .ready()
-            .map(|d| d.pre_close)
-            .filter(|price| *price > 0.)
-            .or_else(|| {
-                app.detail
-                    .symbol
-                    .as_ref()
-                    .and_then(|s| app.quotes.get(s))
-                    .map(|q| q.prev_close)
-            })
-            .unwrap_or_default();
-        let muted = cx.theme().muted_foreground;
-        let foreground = cx.theme().foreground;
-        let mut field = 0usize;
-        let mut value = |text: String, color: Hsla| {
-            field += 1;
-            theme::digits(text, color)
-                .id(("chart-readout", field))
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .whitespace_nowrap()
-        };
-        let mut second_line_date = None;
-        let bar = || {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_1()
-                .overflow_hidden()
-        };
-        let mut info = bar();
-        let mut extra = bar();
-        match tab {
-            DetailTab::Intraday => {
-                if let Some(data) = app.detail.intraday.ready() {
-                    let slot = hover.and_then(|p| {
-                        charts::intraday_slot_at(
-                            bounds,
-                            (
-                                self.intraday_view.start,
-                                self.intraday_view.end.saturating_sub(1),
-                            ),
-                            p.x,
-                        )
-                    });
-                    let selected = slot
-                        .and_then(|s| {
-                            data.points
-                                .iter()
-                                .min_by_key(|p| charts::intraday_slot(p.timestamp).abs_diff(s))
-                        })
-                        .or_else(|| data.last());
-                    if let Some(p) = selected {
-                        info = info
-                            .child(value(format::intraday_time(p.timestamp), muted))
-                            .child(value(format!("价 {}", format::price(p.price)), foreground))
-                            .child(value(
-                                format!("均 {}", format::price(p.avg_price)),
-                                theme::avg_line(cx),
-                            ))
-                            .child(value(format!("量 {}", format::volume(p.volume)), muted));
-                        extra = extra
-                            .child(value(format!("昨收 {}", format::price(prev_close)), muted))
-                            .child(value(format!("成交额 {}", format::amount(p.amount)), muted));
-                    }
-                }
-            }
-            DetailTab::Kline => {
-                if let Some(data) = app.detail.kline.ready()
-                    && let Some(p) = data.bars.get(self.kline_selection(data.bars.len()))
-                {
-                    let date = format::full_date(p.timestamp);
-                    if width < px(WIDTH) {
-                        extra = extra.child(value(date.clone(), muted));
-                        second_line_date = Some(date);
-                    } else {
-                        info = info.child(value(date, muted));
-                    }
-                    for (key, number) in [
-                        ("开", p.open),
-                        ("高", p.high),
-                        ("低", p.low),
-                        ("收", p.close),
-                    ] {
-                        info = info.child(value(
-                            format!("{key} {}", format::price(number)),
-                            foreground,
-                        ));
-                    }
-                    extra = extra.child(value(format!("量 {}", format::volume(p.volume)), muted));
-                    if second_line_date.is_none() {
-                        for (period, color) in MA_PERIODS.iter().zip(theme::ma_colors(cx)) {
-                            extra = extra.child(value(format!("MA{period}"), color));
-                        }
-                    }
-                }
-            }
-        }
-
-        let warning = match tab {
-            DetailTab::Intraday => app.detail.intraday_warning.clone(),
-            DetailTab::Kline => app.detail.kline_warning.clone(),
-        };
-
-        div()
-            .px_3()
-            .h(px(40.))
-            .flex_shrink_0()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(2.))
-            .child(info)
-            .child(if let Some(warning) = warning {
-                let warning = match second_line_date {
-                    Some(date) => format!("{date}  {warning}"),
-                    None => warning,
-                };
-                div().child(
-                    theme::caption(cx.theme().warning_foreground, warning)
-                        .text_size(px(11.))
-                        .truncate(),
-                )
-            } else {
-                extra
-            })
-            .into_any_element()
-    }
 }
 
 impl Render for DetailWindow {
@@ -973,8 +1340,7 @@ impl Render for DetailWindow {
         let tab = self.app.read(cx).detail.tab;
         let header = self.header(cx);
         let tabs = self.tabs(tab, cx);
-        let chart = self.chart(cx);
-        let footer = self.footer(window.viewport_size().width, cx);
+        let chart = self.chart(window, cx);
 
         div()
             .size_full()
@@ -988,7 +1354,6 @@ impl Render for DetailWindow {
             .child(header)
             .child(tabs)
             .child(chart)
-            .child(footer)
     }
 }
 
@@ -1038,9 +1403,18 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{latest_viewport, slot_clock};
+    use super::{badge_left, intervals_overlap, latest_viewport, slot_clock};
     use crate::charts::SESSION_SLOTS;
     use panban_chart::Viewport;
+
+    #[test]
+    fn time_badges_stay_inside_the_axis_and_cover_whole_ticks() {
+        assert_eq!(badge_left(0.0, 300.0, 76.0), 0.0);
+        assert_eq!(badge_left(300.0, 300.0, 76.0), 224.0);
+        assert_eq!(badge_left(150.0, 300.0, 76.0), 112.0);
+        assert!(intervals_overlap((112.0, 188.0), (100.0, 160.0)));
+        assert!(!intervals_overlap((112.0, 188.0), (200.0, 240.0)));
+    }
 
     #[test]
     fn a_slot_renders_as_the_clock_time_it_holds() {

@@ -9,13 +9,40 @@
 
 use std::collections::HashMap;
 
+use gpui_kit::base::{Transition, TransitionState};
 use gpui_kit::*;
 use panban_watchlist::Symbol;
 
 use crate::metrics::MainLayout;
 
+#[derive(Clone)]
+pub struct RowSlide {
+    motion: TransitionState<f32>,
+    pub current: f32,
+    started: bool,
+}
+
+impl RowSlide {
+    pub fn new(offset: f32) -> Self {
+        Self {
+            motion: TransitionState::default(),
+            current: offset,
+            started: false,
+        }
+    }
+
+    pub fn sample(&mut self, policy: Transition, window: &mut Window, cx: &mut App) -> f32 {
+        if !self.started {
+            self.motion.sample(self.current, policy.clone(), window, cx);
+            self.started = true;
+        }
+        let sample = self.motion.sample(0.0, policy, window, cx);
+        self.current = sample.value;
+        self.current
+    }
+}
+
 /// Everything a row drag mutates.
-#[derive(Debug)]
 pub struct DragState {
     /// Insertion slot: `0` is before the first row, `watchlist.len()` is after
     /// the last one.
@@ -27,11 +54,8 @@ pub struct DragState {
     /// -1 near the top edge, +1 near the bottom edge, or `None`.
     pub autoscroll_direction: Option<f32>,
     pub autoscroll_generation: u64,
-    /// Watchlist order captured when the drag started, used by the FLIP slide.
-    pub order: Vec<Symbol>,
-    /// Start offsets for the post-drop slide, keyed by symbol.
-    pub slide: HashMap<Symbol, f32>,
-    pub slide_generation: u64,
+    /// Target-driven offsets for the post-drop slide, keyed by symbol.
+    pub slide: HashMap<Symbol, RowSlide>,
 }
 
 impl Default for DragState {
@@ -42,9 +66,7 @@ impl Default for DragState {
             position: point(px(0.0), px(0.0)),
             autoscroll_direction: None,
             autoscroll_generation: 0,
-            order: Vec::new(),
             slide: HashMap::new(),
-            slide_generation: 0,
         }
     }
 }
@@ -194,6 +216,27 @@ pub fn slide_offsets(
         .collect()
 }
 
+/// Retargets an in-flight slide from its sampled position instead of restarting
+/// from the model's previous settled slot.
+pub fn retarget_slides(
+    previous: HashMap<Symbol, RowSlide>,
+    deltas: HashMap<Symbol, f32>,
+) -> HashMap<Symbol, RowSlide> {
+    let symbols = previous
+        .keys()
+        .chain(deltas.keys())
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
+    symbols
+        .into_iter()
+        .filter_map(|symbol| {
+            let current = previous.get(&symbol).map_or(0.0, |slide| slide.current);
+            let offset = current + deltas.get(&symbol).copied().unwrap_or(0.0);
+            (offset.abs() > 0.5).then(|| (symbol.clone(), RowSlide::new(offset)))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DragState, Viewport, gap_at, slide_offsets};
@@ -230,7 +273,6 @@ mod tests {
         let state = DragState::default();
         assert!(!state.is_active());
         assert!(state.gap.is_none());
-        assert!(state.order.is_empty());
     }
 
     #[test]
@@ -416,5 +458,19 @@ mod tests {
         assert_eq!(offsets.get(&c), Some(&20.0));
         assert_eq!(offsets.get(&a), Some(&-10.0));
         assert_eq!(offsets.get(&b), Some(&-10.0));
+    }
+
+    #[test]
+    fn an_interrupted_slide_starts_at_its_sampled_position() {
+        let moved = symbol("600519");
+        let settling = symbol("000001");
+        let previous = std::collections::HashMap::from([
+            (moved.clone(), super::RowSlide::new(8.0)),
+            (settling.clone(), super::RowSlide::new(-4.0)),
+        ]);
+        let deltas = std::collections::HashMap::from([(moved.clone(), -10.0)]);
+        let next = super::retarget_slides(previous, deltas);
+        assert_eq!(next[&moved].current, -2.0);
+        assert_eq!(next[&settling].current, -4.0);
     }
 }

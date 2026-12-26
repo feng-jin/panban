@@ -131,14 +131,6 @@ pub fn watch_background(cx: &App) -> Hsla {
     }))
 }
 
-pub fn selected_segment(cx: &App) -> Hsla {
-    Hsla::from(rgba(if cx.theme().is_dark() {
-        0x555963FF
-    } else {
-        0xFFFFFFFF
-    }))
-}
-
 /// Chart crosshair: a neutral a little stronger than the grid, which the Kit
 /// has no role for.
 pub fn crosshair(cx: &App) -> Hsla {
@@ -309,12 +301,12 @@ pub fn setting_row(
                 .gap_0p5()
                 .child(
                     text(title)
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .font_weight(FontWeight::NORMAL),
                 )
                 .child(
                     caption(cx.theme().muted_foreground, subtitle)
-                        .text_size(px(10.5))
+                        .text_size(px(11.))
                         .truncate(),
                 ),
         )

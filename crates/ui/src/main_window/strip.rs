@@ -90,7 +90,7 @@ impl MainWindow {
         if state.watchlist_error.is_none()
             && let Some(label) = state.undo_label()
         {
-            return bar
+            bar = bar
                 .child(
                     div().flex_1().min_w(px(0.)).overflow_hidden().child(
                         theme::caption(
@@ -110,6 +110,7 @@ impl MainWindow {
                         .ghost()
                         .xsmall()
                         .compact()
+                        .mr_1()
                         .label("撤销")
                         .text_size(px(10.))
                         .text_color(cx.theme().primary)
@@ -117,8 +118,7 @@ impl MainWindow {
                             this.app.update(cx, |app, cx| app.undo_remove(cx));
                         })),
                 );
-        }
-        if let Some((label, warning)) = status_label(state) {
+        } else if let Some((label, warning)) = status_label(state) {
             bar = bar.child(
                 Button::new("main-status")
                     .ghost()
