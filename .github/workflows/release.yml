@@ -250,9 +250,9 @@ jobs:
           if (-not $exe) { throw "no installer was produced" }
           if ($exe.Length -lt 1MB) { throw ("installer is only {0:N0} KB" -f ($exe.Length / 1KB)) }
           $info = $exe.VersionInfo
-          if ($info.ProductName -ne "PanBan") { throw "missing version resource: '$($info.ProductName)'" }
+          if ($info.ProductName.Trim() -ne "PanBan") { throw "missing version resource: '$($info.ProductName)'" }
           $expected = "${{ env.RELEASE_TAG }}".TrimStart("v")
-          if ([version]$info.ProductVersion -ne [version]$expected) { throw "installer version $($info.ProductVersion) does not match $expected" }
+          if ([version]$info.ProductVersion.Trim() -ne [version]$expected) { throw "installer version $($info.ProductVersion) does not match $expected" }
           Write-Host ("ok: {0} ({1:N1} MB, version {2})" -f $exe.Name, ($exe.Length / 1MB), $info.ProductVersion)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

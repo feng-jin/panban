@@ -404,7 +404,11 @@ mod windows {
     use super::Installer;
     use crate::UpdateError;
 
-    const VALIDATE_SETUP_SCRIPT: &str = r#"& { $info = (Get-Item -LiteralPath $args[0]).VersionInfo; if ($info.ProductName -ne 'PanBan') { throw "unexpected setup product: $($info.ProductName)" }; if ([version]$info.ProductVersion -ne [version]$args[1]) { throw "setup version $($info.ProductVersion) does not match manifest $($args[1])" } }"#;
+    const VALIDATE_SETUP_SCRIPT: &str = r#"param([string]$Setup, [string]$Version)
+$info = (Get-Item -LiteralPath $Setup).VersionInfo
+if ($info.ProductName.Trim() -ne 'PanBan') { throw "unexpected setup product: $($info.ProductName)" }
+if ([version]$info.ProductVersion.Trim() -ne [version]$Version) { throw "setup version $($info.ProductVersion) does not match manifest $Version" }
+"#;
 
     pub struct WindowsInstaller;
 
@@ -504,27 +508,33 @@ exit /b %update_error%"#
         }
 
         fn validate_setup(setup: &Path, version: &str) -> Result<(), UpdateError> {
-            let output = Command::new("powershell.exe")
+            let script = Self::staging()?.join("validate.ps1");
+            std::fs::write(&script, VALIDATE_SETUP_SCRIPT)
+                .map_err(|error| UpdateError::Install(error.to_string()))?;
+            let result = Command::new("powershell.exe")
                 .args([
                     "-NoProfile",
                     "-NonInteractive",
                     "-ExecutionPolicy",
                     "Bypass",
-                    "-Command",
-                    VALIDATE_SETUP_SCRIPT,
+                    "-File",
                 ])
+                .arg(&script)
                 .arg(setup)
                 .arg(version)
                 .output()
                 .map_err(|error| UpdateError::Install(error.to_string()))?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                Err(UpdateError::Install(format!(
+            let cleanup = std::fs::remove_file(&script);
+            if !result.status.success() {
+                return Err(UpdateError::Install(format!(
                     "安装包版本校验失败：{}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )))
+                    String::from_utf8_lossy(&result.stderr).trim()
+                )));
             }
+            cleanup.map_err(|error| {
+                UpdateError::Install(format!("清理安装包校验脚本失败：{error}"))
+            })?;
+            Ok(())
         }
     }
 
@@ -656,7 +666,7 @@ exit /b %update_error%"#
         fn setup_validation_checks_product_and_manifest_version() {
             assert!(VALIDATE_SETUP_SCRIPT.contains("ProductName -ne 'PanBan'"));
             assert!(VALIDATE_SETUP_SCRIPT.contains("ProductVersion"));
-            assert!(VALIDATE_SETUP_SCRIPT.contains("$args[1]"));
+            assert!(VALIDATE_SETUP_SCRIPT.contains("$Version"));
         }
     }
 }
