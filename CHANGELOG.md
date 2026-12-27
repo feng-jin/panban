@@ -3,18 +3,37 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.10.0] - 2026-12-27
 
-## [Unreleased]
+### Added
+
+- **search**: Reuse Eastmoney suggestions for stocks and indices
 
 ### Changed
 
-- Consolidate Desktop quotes, chart loading, provider lifetimes and internal state
-- Initialize the current SQLite schema directly and reject incompatible files without writes
-- Make CLI local commands independent of profile and daemon initialization
+- Unify data flows and simplify application state
 
-### Removed
+### Documentation
 
-- Drop schema migration commands, legacy cache fields and unused platform APIs
+- **windows**: Record transactional update validation
+- **readme**: Simplify user guide and add screenshots
+
+### Fixed
+
+- **ci**: Stabilize cross-platform validation
+
+## [0.9.1] - 2026-12-27
+
+### Fixed
+
+- **updater**: Make updates transactional across platforms
+- **updater**: Validate windows setup with powershell file
+
+## [0.9.0] - 2026-12-26
+
+### Added
+
+- **desktop**: Polish adaptive windows and chart interactions
 
 ## [0.8.0] - 2026-12-24
 
