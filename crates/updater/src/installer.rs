@@ -640,7 +640,7 @@ exit /b %update_error%"#
                 command
                     .matches(r#"start "" "C:\Temp\PanBanDesktop.exe""#)
                     .count(),
-                2
+                3
             );
             assert!(command.contains("if errorlevel 1 goto install_failed"));
         }
