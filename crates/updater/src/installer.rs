@@ -664,8 +664,8 @@ exit /b %update_error%"#
 
         #[test]
         fn setup_validation_checks_product_and_manifest_version() {
-            assert!(VALIDATE_SETUP_SCRIPT.contains("ProductName -ne 'PanBan'"));
-            assert!(VALIDATE_SETUP_SCRIPT.contains("ProductVersion"));
+            assert!(VALIDATE_SETUP_SCRIPT.contains("ProductName.Trim() -ne 'PanBan'"));
+            assert!(VALIDATE_SETUP_SCRIPT.contains("ProductVersion.Trim()"));
             assert!(VALIDATE_SETUP_SCRIPT.contains("$Version"));
         }
     }
