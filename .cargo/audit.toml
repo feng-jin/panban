@@ -1,0 +1,6 @@
+[advisories]
+# RUSTSEC-2026-0724 affects zbus, which is reachable only through GPUI's
+# target_os = "linux" backends. PanBan compiles and ships macOS/Windows only;
+# both release dependency trees contain no zbus. Remove this exception before
+# enabling a Linux target or if the release dependency graph changes.
+ignore = ["RUSTSEC-2026-0724"]
