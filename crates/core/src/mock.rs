@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use panban_chart::{Adjustment, Bar, IntradayData, IntradayPoint, KlineData};
-use panban_watchlist::{Board, Market, Symbol};
+use panban_watchlist::{Market, Symbol};
 
 use crate::clock;
 use crate::{MarketData, MarketError, MarketFuture, Quote, SearchHit};
@@ -22,6 +22,9 @@ const CATALOGUE: &[(&str, &str, Market)] = &[
     ("601318", "中国平安", Market::Shanghai),
     ("600036", "招商银行", Market::Shanghai),
     ("920799", "艾融软件", Market::Beijing),
+    ("000001", "上证指数", Market::Shanghai),
+    ("000905", "中证500", Market::Shanghai),
+    ("399006", "创业板指", Market::Shenzhen),
 ];
 
 #[derive(Default)]
@@ -72,10 +75,13 @@ impl MarketData for MockMarketData {
                 .filter(|(code, name, _)| {
                     code.contains(query) || name.contains(query) || name.starts_with(query)
                 })
-                .map(|(code, name, market)| SearchHit {
-                    symbol: Symbol::new(*code, *market),
-                    name: (*name).to_owned(),
-                    board: Board::from_code(code),
+                .map(|(code, name, market)| {
+                    let symbol = Symbol::new(*code, *market);
+                    SearchHit {
+                        board: symbol.board(),
+                        symbol,
+                        name: (*name).to_owned(),
+                    }
                 })
                 .collect();
             Ok(hits)

@@ -3,6 +3,8 @@
 //! fields2` defines the column order of `data.trends`; we request exactly
 //! `time,price,volume,amount,avg` and parse in that order. Invalid rows return a
 //! decode error; valid series are sorted and de-duplicated by the chart model.
+//! Index responses omit `preClose`, so their previous close comes from the same
+//! provider's snapshot endpoint.
 
 use serde_json::Value;
 
@@ -25,6 +27,11 @@ pub async fn intraday(
 }
 
 async fn fetch(client: &EastmoneyClient, symbol: &Symbol) -> Result<IntradayData, EastmoneyError> {
+    let previous_close = if symbol.is_index() {
+        Some(crate::quote::quote(client, symbol).await?.prev_close)
+    } else {
+        None
+    };
     let url = format!("{BASE_PUSH}/api/qt/stock/trends2/get");
     let params = [
         ("secid", symbol.secid()),
@@ -36,12 +43,21 @@ async fn fetch(client: &EastmoneyClient, symbol: &Symbol) -> Result<IntradayData
         ("fltt", "2".to_string()),
     ];
     let body = client.get_json(&url, &params).await?;
-    parse_trends(&body, symbol)
+    parse_trends_with_previous_close(&body, symbol, previous_close)
 }
 
 pub fn parse_trends(body: &Value, symbol: &Symbol) -> Result<IntradayData, EastmoneyError> {
+    parse_trends_with_previous_close(body, symbol, None)
+}
+
+fn parse_trends_with_previous_close(
+    body: &Value,
+    symbol: &Symbol,
+    previous_close: Option<f64>,
+) -> Result<IntradayData, EastmoneyError> {
     let data = envelope_data(body)?;
     let pre_close = number(data, "preClose")
+        .or(previous_close)
         .filter(|value| value.is_finite() && *value > 0.0)
         .ok_or_else(|| EastmoneyError::Decode("分时数据缺少有效 preClose".into()))?;
     let Some(rows) = data.get("trends").and_then(Value::as_array) else {
@@ -137,6 +153,19 @@ mod tests {
             parse_trends(&null, &symbol()),
             Err(EastmoneyError::Empty)
         ));
+    }
+
+    #[test]
+    fn an_index_uses_the_snapshot_previous_close() {
+        // Index response captured live on 2026-12-27: there is no preClose key.
+        let body: Value = serde_json::json!({"rc":0,"data":{
+            "code":"000001","market":1,"name":"上证指数",
+            "trends":["2026-12-25 09:30,3577.83,3299615,3566335328.00,3580.294"]
+        }});
+        let symbol = Symbol::new("000001", Market::Shanghai);
+        let data = parse_trends_with_previous_close(&body, &symbol, Some(3583.72)).unwrap();
+        assert_eq!(data.pre_close, 3583.72);
+        assert_eq!(data.points.len(), 1);
     }
 
     #[test]

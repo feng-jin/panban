@@ -368,12 +368,14 @@ impl ServiceHandle {
         self.changed.notify_one();
     }
 
+    /// Uses Eastmoney's suggestion ordering by default, independently of the quote source.
     pub async fn search(
         &self,
         query: &str,
         source: Option<DataSource>,
     ) -> Result<Vec<SearchHit>, ServiceError> {
-        let (_, provider, _) = self.provider_for(source).await?;
+        let search_source = source.unwrap_or(DataSource::Eastmoney);
+        let (_, provider, _) = self.provider_for(Some(search_source)).await?;
         provider.search(query).await.map_err(ServiceError::provider)
     }
 
@@ -964,6 +966,29 @@ mod tests {
         assert!(batch.mock);
         assert_eq!(batch.quotes.len(), 1);
         assert_eq!(batch.source, DataSource::Sina);
+    }
+
+    #[tokio::test]
+    async fn default_search_reuses_eastmoney_regardless_of_the_quote_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let sources = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = sources.clone();
+        let factory: ProviderFactory = Arc::new(move |source| {
+            recorded.lock().unwrap().push(source);
+            Ok(Provider {
+                market: Arc::new(MockMarketData::new()),
+                mock: true,
+            })
+        });
+        let service =
+            ServiceHandle::open(directory.path().join("panban.sqlite3"), factory).unwrap();
+
+        service.search("茅台", None).await.unwrap();
+
+        assert_eq!(
+            sources.lock().unwrap().as_slice(),
+            [DataSource::Sina, DataSource::Eastmoney]
+        );
     }
 
     #[tokio::test]

@@ -4,12 +4,12 @@
 //! GET https://suggest3.sinajs.cn/suggest/?type=11&key=%E8%8C%85%E5%8F%B0&name=suggestdata
 //! ```
 //!
-//! `type=11` limits results to A-shares. The body is GB18030 JavaScript:
-//! `var suggestdata="贵州茅台,11,600519,sh600519,贵州茅台,...";` where a row is
-//! `display,type,code,marketSymbol,name,...`.
+//! `type=11` returns A-shares and mainland indices. The body is GB18030
+//! JavaScript: `var suggestdata="贵州茅台,11,600519,sh600519,贵州茅台,...";`
+//! where a row is `display,type,code,marketSymbol,name,...`.
 
 use panban_core::SearchHit;
-use panban_watchlist::{Board, Market, Symbol};
+use panban_watchlist::Symbol;
 
 use crate::client::{BASE_SEARCH, SinaClient};
 use crate::errors::SinaError;
@@ -59,30 +59,20 @@ pub fn parse_search(body: &str) -> Result<Vec<SearchHit>, SinaError> {
         let Some(market) = market_from_prefix(prefix) else {
             continue;
         };
-        if !is_supported_board(code, market) {
+        let symbol = Symbol::new(code, market);
+        if !symbol.is_index() && symbol.board().is_none() {
             continue;
         }
         if !seen.insert((code.to_owned(), market)) {
             continue;
         }
         hits.push(SearchHit {
-            board: Board::from_code(code),
-            symbol: Symbol::new(code, market),
+            board: symbol.board(),
+            symbol,
             name: name.to_owned(),
         });
-        if hits.len() >= 10 {
-            break;
-        }
     }
     Ok(hits)
-}
-
-fn is_supported_board(code: &str, market: Market) -> bool {
-    match market {
-        Market::Shanghai => matches!(&code[..3], "600" | "601" | "603" | "605" | "688" | "689"),
-        Market::Shenzhen => matches!(&code[..3], "000" | "001" | "002" | "003" | "300" | "301"),
-        Market::Beijing => code.starts_with('9') || code.starts_with('4') || code.starts_with('8'),
-    }
 }
 
 fn encode(value: &str) -> String {
@@ -103,6 +93,7 @@ fn encode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use panban_watchlist::Market;
 
     // Captured live 2026-12-02 16:29 Asia/Shanghai.
     const SUGGEST: &str =
@@ -117,8 +108,35 @@ mod tests {
     }
 
     #[test]
-    fn filters_non_a_share_and_unsupported_boards() {
-        let body = r#"var suggestdata="腾讯控股,31,00700,hk00700,腾讯控股;;北京某股,11,830799,bj830799,某北交;平安银行,11,000001,sz000001,平安银行;;中芯国际,11,688981,sh688981,中芯国际";"#;
+    fn parses_mainland_index_suggestions() {
+        // Captured live on 2026-12-27 Asia/Shanghai.
+        let body = r#"var suggestdata="上证指数,11,000001,sh000001,上证指数,,上证指数,99,1,,,,;中证500,11,000905,sh000905,中证500,,中证500,99,1,,,,;创业板指,11,399006,sz399006,创业板指,,创业板指,99,1,,,,;北证50,11,899050,bj899050,北证50,,北证50,99,1,,,,";"#;
+        let hits = parse_search(body).unwrap();
+        let secids: Vec<String> = hits.iter().map(|hit| hit.symbol.secid()).collect();
+        assert_eq!(secids, ["1.000001", "1.000905", "0.399006", "0.899050"]);
+        assert_eq!(hits[3].symbol.market, Market::Beijing);
+        assert!(hits.iter().all(|hit| hit.symbol.is_index()));
+        assert!(hits.iter().all(|hit| hit.board.is_none()));
+    }
+
+    #[test]
+    fn keeps_all_supported_rows_from_the_provider() {
+        let rows = (0..12)
+            .map(|index| {
+                let code = format!("600{index:03}");
+                format!("银行{index},11,{code},sh{code},银行{index},,银行{index},99,1,,,,")
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        let body = format!("var suggestdata=\"{rows}\";");
+        let hits = parse_search(&body).unwrap();
+        assert_eq!(hits.len(), 12);
+        assert_eq!(hits[11].symbol.code, "600011");
+    }
+
+    #[test]
+    fn filters_unsupported_markets_and_boards() {
+        let body = r#"var suggestdata="腾讯控股,31,00700,hk00700,腾讯控股;沪市B股,11,900901,sh900901,沪市B股;深市B股,11,200002,sz200002,深市B股;北京某股,11,830799,bj830799,某北交;平安银行,11,000001,sz000001,平安银行;;中芯国际,11,688981,sh688981,中芯国际";"#;
         let hits = parse_search(body).unwrap();
         let codes: Vec<&str> = hits.iter().map(|hit| hit.symbol.code.as_str()).collect();
         assert_eq!(codes, ["830799", "000001", "688981"]);

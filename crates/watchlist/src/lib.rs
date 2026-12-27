@@ -46,9 +46,9 @@ impl Market {
         }
         match &code[..3] {
             "600" | "601" | "603" | "605" | "688" | "689" => Some(Market::Shanghai),
-            "000" | "001" | "002" | "003" | "300" | "301" => Some(Market::Shenzhen),
-            "920" | "430" | "830" | "831" | "832" | "833" | "834" | "835" | "836" | "837"
-            | "838" | "839" | "870" | "871" | "872" | "873" | "874" | "875" => {
+            "000" | "001" | "002" | "003" | "300" | "301" | "399" => Some(Market::Shenzhen),
+            "899" | "920" | "430" | "830" | "831" | "832" | "833" | "834" | "835" | "836"
+            | "837" | "838" | "839" | "870" | "871" | "872" | "873" | "874" | "875" => {
                 Some(Market::Beijing)
             }
             _ => None,
@@ -86,6 +86,7 @@ impl Board {
             "600" | "601" | "603" | "605" => Some(Board::ShanghaiMain),
             "300" | "301" => Some(Board::ChiNext),
             "000" | "001" | "002" | "003" => Some(Board::ShenzhenMain),
+            "899" => None,
             _ if Market::infer_from_code(code) == Some(Market::Beijing) => Some(Board::Beijing),
             _ => None,
         }
@@ -126,8 +127,10 @@ impl Symbol {
         let value = value.trim();
         if let Some((prefix, code)) = value.split_once('.') {
             let prefix: u8 = prefix.parse().ok()?;
-            if prefix > 1 {
-                return None;
+            let quoted_market = Market::from_secid_prefix(prefix)?;
+            let quoted = Self::new(code.to_owned(), quoted_market);
+            if quoted.is_index() {
+                return Some(quoted);
             }
             let market = Market::infer_from_code(code)?;
             return (market.secid_prefix() == prefix).then(|| Self::new(code.to_owned(), market));
@@ -140,8 +143,21 @@ impl Symbol {
         format!("{}.{}", self.market.secid_prefix(), self.code)
     }
 
+    pub fn is_index(&self) -> bool {
+        if self.code.len() != 6 || !self.code.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        match self.market {
+            Market::Shanghai => self.code.starts_with("000"),
+            Market::Shenzhen => self.code.starts_with("399"),
+            Market::Beijing => self.code.starts_with("899"),
+        }
+    }
+
     pub fn board(&self) -> Option<Board> {
-        Board::from_code(&self.code)
+        (!self.is_index())
+            .then(|| Board::from_code(&self.code))
+            .flatten()
     }
 }
 
@@ -285,16 +301,29 @@ mod tests {
         );
         assert_eq!(Symbol::parse("1.not-a-stock"), None);
         assert_eq!(Symbol::parse("1."), None);
-        assert_eq!(Symbol::parse("1.000001"), None);
+        assert_eq!(
+            Symbol::parse("1.000001"),
+            Some(Symbol::new("000001", Market::Shanghai))
+        );
+        assert_eq!(
+            Symbol::parse("399006"),
+            Some(Symbol::new("399006", Market::Shenzhen))
+        );
+        assert_eq!(
+            Symbol::parse("0.899050"),
+            Some(Symbol::new("899050", Market::Beijing))
+        );
     }
 
     #[test]
-    fn market_inference_covers_a_share_boards() {
+    fn market_inference_covers_supported_stocks_and_indices() {
         assert_eq!(Market::infer_from_code("600519"), Some(Market::Shanghai));
         assert_eq!(Market::infer_from_code("688981"), Some(Market::Shanghai));
         assert_eq!(Market::infer_from_code("300750"), Some(Market::Shenzhen));
         assert_eq!(Market::infer_from_code("000001"), Some(Market::Shenzhen));
         assert_eq!(Market::infer_from_code("920799"), Some(Market::Beijing));
+        assert_eq!(Market::infer_from_code("399006"), Some(Market::Shenzhen));
+        assert_eq!(Market::infer_from_code("899050"), Some(Market::Beijing));
         assert_eq!(Market::infer_from_code("00700"), None);
         assert_eq!(Market::infer_from_code("60051"), None);
     }
@@ -305,6 +334,15 @@ mod tests {
         assert_eq!(Board::from_code("300750"), Some(Board::ChiNext));
         assert_eq!(Board::from_code("600519"), Some(Board::ShanghaiMain));
         assert_eq!(Board::from_code("920799"), Some(Board::Beijing));
+
+        let shanghai_index = Symbol::new("000001", Market::Shanghai);
+        let shenzhen_stock = Symbol::new("000001", Market::Shenzhen);
+        assert!(shanghai_index.is_index());
+        assert_eq!(shanghai_index.board(), None);
+        assert!(!shenzhen_stock.is_index());
+        assert_eq!(shenzhen_stock.board(), Some(Board::ShenzhenMain));
+        assert_eq!(Symbol::new("399006", Market::Shenzhen).board(), None);
+        assert_eq!(Symbol::new("899050", Market::Beijing).board(), None);
     }
 
     #[test]

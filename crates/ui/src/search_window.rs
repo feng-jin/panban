@@ -1,4 +1,4 @@
-//! The add-a-stock palette.
+//! The add-a-security palette.
 //!
 //! GPUI Kit owns the query field and fixed-height virtualized results.
 //! PanBanApp owns the remote search and the watchlist; rows add the
@@ -141,11 +141,12 @@ impl SearchWindow {
     fn item(hit: SearchHit, added: bool) -> CommandItem {
         let action = if added { "查看" } else { "添加" };
         let name = hit.name.clone();
-        let subtitle = format!(
-            "{} · {}",
-            hit.symbol.code,
+        let category = if hit.symbol.is_index() {
+            "指数"
+        } else {
             hit.board.map(Board::label).unwrap_or("A股")
-        );
+        };
+        let subtitle = format!("{} · {}", hit.symbol.code, category);
         CommandItem::new()
             .label(format!("{action} {}", hit.name))
             .child(move |_, cx| {
@@ -243,7 +244,7 @@ impl SearchWindow {
                     None if model.query.trim().is_empty() => {
                         "试试输入「银行」或「600519」".to_string()
                     }
-                    None => "没有找到匹配的股票".to_string(),
+                    None => "没有找到匹配的股票或指数".to_string(),
                 };
                 let failed = error.is_some();
                 let retry_app = retry_app.clone();

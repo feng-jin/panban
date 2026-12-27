@@ -1,9 +1,10 @@
-//! Stock search (`searchapi.eastmoney.com/api/suggest/get`).
+//! Stock and index search (`searchapi.eastmoney.com/api/suggest/get`).
 //!
 //! Verified response shape (see `docs/eastmoney-api.md`): the payload is
 //! `{"QuotationCodeTable": {"Data": [ ... ], "Status": 0, "TotalCount": n}}`
-//! and `Data` is `null` when nothing matches. Only A-shares are returned:
-//! `Classify == "AStock"` or `SecurityType` in {1 (沪A), 2 (深A), 27 (京A)}.
+//! and `Data` is `null` when nothing matches. A-shares and mainland indices are
+//! returned: `Classify == "AStock"`, `Classify == "Index"`, or `SecurityType`
+//! in {1 (沪A), 2 (深A), 5 (指数), 25 (科创板), 27 (京A)}.
 
 use serde_json::Value;
 
@@ -11,7 +12,7 @@ use crate::client::{BASE_SEARCH, EastmoneyClient};
 use crate::errors::EastmoneyError;
 use crate::parser::{number, text};
 use panban_core::SearchHit;
-use panban_watchlist::{Board, Market, Symbol};
+use panban_watchlist::{Market, Symbol};
 
 /// Public token embedded in Eastmoney's own web page; optional but harmless.
 const SEARCH_TOKEN: &str = "D43BF722C8E33BDC906FB84D85E326E8";
@@ -40,7 +41,7 @@ async fn search_inner(
         ("input", query.to_string()),
         ("type", "14".to_string()),
         ("token", SEARCH_TOKEN.to_string()),
-        ("count", "20".to_string()),
+        ("count", "100".to_string()),
     ];
     let body = client.get_json(&url, &params).await?;
     let hits = parse_search(&body)?;
@@ -71,9 +72,6 @@ pub fn parse_search(body: &Value) -> Result<Vec<SearchHit>, EastmoneyError> {
 
     let mut hits = Vec::new();
     for row in rows {
-        if !is_a_share(row) {
-            continue;
-        }
         let Some(code) = text(row, "Code") else {
             continue;
         };
@@ -85,28 +83,31 @@ pub fn parse_search(body: &Value) -> Result<Vec<SearchHit>, EastmoneyError> {
         let Some(market) = market else {
             continue;
         };
+        let symbol = Symbol::new(code, market);
+        if !is_supported(row, &symbol) {
+            continue;
+        }
         hits.push(SearchHit {
-            board: Board::from_code(&code),
-            symbol: Symbol::new(code, market),
+            board: symbol.board(),
+            symbol,
             name,
         });
     }
     Ok(hits)
 }
 
-fn is_a_share(row: &Value) -> bool {
+fn is_supported(row: &Value, symbol: &Symbol) -> bool {
     let classify = text(row, "Classify").unwrap_or_default();
-    if classify == "AStock" {
-        return true;
-    }
     let security_type = number(row, "SecurityType").unwrap_or(0.0) as i64;
-    matches!(security_type, 1 | 2 | 27)
+    let stock = classify == "AStock" || matches!(security_type, 1 | 2 | 25 | 27);
+    let index = (classify == "Index" || security_type == 5) && symbol.is_index();
+    stock || index
 }
 
 fn market_for(row: &Value, code: &str, security_type: i64) -> Option<Market> {
     // Beijing is `0` like Shenzhen at the secid level, so it must be derived
-    // from the security type rather than the prefix.
-    if security_type == 27 {
+    // from the security type or exchange rather than the prefix.
+    if security_type == 27 || (security_type == 5 && text(row, "JYS").as_deref() == Some("34")) {
         return Some(Market::Beijing);
     }
     if let Some(quote_id) = text(row, "QuoteID")
@@ -122,6 +123,7 @@ fn market_for(row: &Value, code: &str, security_type: i64) -> Option<Market> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use panban_watchlist::Board;
 
     // Copied from a live response captured 2026-12-02 15:01 Asia/Shanghai.
     const MAOTAI: &str = r#"{
@@ -148,6 +150,47 @@ mod tests {
     }
 
     #[test]
+    fn parses_star_market_security_type() {
+        // Captured live on 2026-12-27 Asia/Shanghai.
+        let body: Value = serde_json::json!({
+            "QuotationCodeTable": {
+                "Status": 0,
+                "Data": [
+                    {"Code":"688981","Name":"中芯国际","Classify":"23","SecurityType":"25","SecurityTypeName":"科创板","QuoteID":"1.688981","JYS":"23"},
+                    {"Code":"689009","Name":"九号公司-WD","Classify":"23","SecurityType":"25","SecurityTypeName":"科创板","QuoteID":"1.689009","JYS":"23"}
+                ]
+            }
+        });
+        let hits = parse_search(&body).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].symbol.secid(), "1.688981");
+        assert_eq!(hits[1].symbol.secid(), "1.689009");
+        assert!(hits.iter().all(|hit| hit.board == Some(Board::Star)));
+    }
+
+    #[test]
+    fn parses_mainland_indices_with_their_quote_markets() {
+        // Index rows captured live on 2026-12-27 Asia/Shanghai.
+        let body: Value = serde_json::json!({
+            "QuotationCodeTable": {
+                "Status": 0,
+                "Data": [
+                    {"Code":"000001","Name":"上证指数","Classify":"Index","SecurityType":"5","QuoteID":"1.000001","JYS":"1"},
+                    {"Code":"000905","Name":"中证500","Classify":"Index","SecurityType":"5","QuoteID":"1.000905","JYS":"1"},
+                    {"Code":"399006","Name":"创业板指","Classify":"Index","SecurityType":"5","QuoteID":"0.399006","JYS":"5"},
+                    {"Code":"899050","Name":"北证50","Classify":"34","SecurityType":"5","QuoteID":"0.899050","JYS":"34"}
+                ]
+            }
+        });
+        let hits = parse_search(&body).unwrap();
+        let secids: Vec<String> = hits.iter().map(|hit| hit.symbol.secid()).collect();
+        assert_eq!(secids, ["1.000001", "1.000905", "0.399006", "0.899050"]);
+        assert_eq!(hits[3].symbol.market, Market::Beijing);
+        assert!(hits.iter().all(|hit| hit.symbol.is_index()));
+        assert!(hits.iter().all(|hit| hit.board.is_none()));
+    }
+
+    #[test]
     fn null_data_means_no_matches() {
         let body: Value = serde_json::json!({
             "QuotationCodeTable": {"Data": null, "Status": 0, "TotalCount": 0}
@@ -156,13 +199,14 @@ mod tests {
     }
 
     #[test]
-    fn non_a_share_rows_are_filtered_out() {
+    fn unsupported_markets_are_filtered_out() {
         let body: Value = serde_json::json!({
             "QuotationCodeTable": {
                 "Status": 0,
                 "Data": [
                     {"Code": "00700", "Name": "腾讯控股", "Classify": "HK", "SecurityType": "6", "QuoteID": "116.00700"},
                     {"Code": "AAPL", "Name": "苹果", "Classify": "UsStock", "SecurityType": "20", "QuoteID": "105.AAPL"},
+                    {"Code": "970006", "Name": "创业板指(港币)(CNH)", "Classify": "Index", "SecurityType": "5", "QuoteID": "0.970006"},
                     {"Code": "300750", "Name": "宁德时代", "Classify": "AStock", "SecurityType": "2", "QuoteID": "0.300750"},
                     {"Code": "920799", "Name": "艾融软件", "Classify": "NEEQ", "SecurityType": "27", "QuoteID": "0.920799"}
                 ]

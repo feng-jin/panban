@@ -128,7 +128,7 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
     Quote {
         #[arg(
             value_name = "SYMBOL",
-            help = "六位 A 股代码或带市场的代码，可输入多只"
+            help = "六位 A 股或指数代码，也可用带市场的代码，可输入多只"
         )]
         symbols: Vec<String>,
         #[arg(long, help = "持续订阅行情，直到按 Ctrl+C 退出")]
@@ -159,11 +159,14 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
         source: Option<SourceArg>,
     },
     #[command(
-        about = "按股票名称或代码搜索 A 股",
-        after_help = "示例：\n  panban search 茅台\n  panban search 600519 --json"
+        about = "按名称或代码搜索 A 股和指数，默认使用东方财富",
+        after_help = "示例：\n  panban search 茅台\n  panban search 上证指数\n  panban search 600519 --json\n\n默认使用东方财富的搜索结果和排序；--source 可显式指定其他搜索数据源。"
     )]
     Search {
-        #[arg(value_name = "TEXT", help = "股票名称或代码，例如：茅台、600519")]
+        #[arg(
+            value_name = "TEXT",
+            help = "股票或指数的名称、代码，例如：茅台、上证指数、600519"
+        )]
         query: String,
         #[arg(long, help = SOURCE_HELP)]
         source: Option<SourceArg>,
@@ -173,7 +176,10 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
         after_help = "示例：\n  panban intraday 600519\n  panban intraday 600519 --json\n\n默认显示最后一个数据点；--json 返回完整分时数据。"
     )]
     Intraday {
-        #[arg(value_name = "SYMBOL", help = "六位 A 股代码或带市场的代码")]
+        #[arg(
+            value_name = "SYMBOL",
+            help = "六位 A 股或指数代码，也可用带市场的代码"
+        )]
         symbol: String,
         #[arg(long, help = SOURCE_HELP)]
         source: Option<SourceArg>,
@@ -183,7 +189,10 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
         after_help = "示例：\n  panban kline 600519\n  panban kline 600519 --days 240 --adjustment forward --json\n\n新浪仅支持不复权数据；不支持的复权方式会返回错误，不会静默替换。"
     )]
     Kline {
-        #[arg(value_name = "SYMBOL", help = "六位 A 股代码或带市场的代码")]
+        #[arg(
+            value_name = "SYMBOL",
+            help = "六位 A 股或指数代码，也可用带市场的代码"
+        )]
         symbol: String,
         #[arg(
             long,
@@ -206,7 +215,10 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
         after_help = "示例：\n  panban add 600519\n  panban add 000001 --name 平安银行 --json\n\n命令直接执行，不等待交互确认。"
     )]
     Add {
-        #[arg(value_name = "SYMBOL", help = "要添加的六位 A 股代码或带市场的代码")]
+        #[arg(
+            value_name = "SYMBOL",
+            help = "要添加的六位 A 股或指数代码，也可用带市场的代码"
+        )]
         symbol: String,
         #[arg(long, value_name = "NAME", help = "指定显示名称；省略时通过行情源查询")]
         name: Option<String>,
@@ -218,7 +230,10 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
         after_help = "示例：\n  panban remove 600519\n  panban remove 600519 --json\n\n命令直接执行，不等待交互确认。"
     )]
     Remove {
-        #[arg(value_name = "SYMBOL", help = "要移除的六位 A 股代码或带市场的代码")]
+        #[arg(
+            value_name = "SYMBOL",
+            help = "要移除的六位 A 股或指数代码，也可用带市场的代码"
+        )]
         symbol: String,
     },
     #[command(

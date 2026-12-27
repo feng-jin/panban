@@ -350,11 +350,12 @@ impl DetailWindow {
             .unwrap_or_default();
         let code = symbol
             .map(|s| {
-                format!(
-                    "{} · {}",
-                    s.code,
+                let category = if s.is_index() {
+                    "指数"
+                } else {
                     s.board().map(Board::label).unwrap_or("A股")
-                )
+                };
+                format!("{} · {}", s.code, category)
             })
             .unwrap_or_default();
         let stale = symbol.and_then(|s| app.quote_warning(s));

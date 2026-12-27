@@ -16,9 +16,9 @@ Client: `curl 8.7.1 (x86_64-apple-darwin26.0)`, plain HTTP/1.1, no `ut` unless s
 |---|------------|----------|--------|
 | 1 | Realtime single quote | `push2.eastmoney.com/api/qt/stock/get` | **VERIFIED** (600519, 3 variants) |
 | 2 | Batch quote | `push2.eastmoney.com/api/qt/ulist.np/get` | **BLOCKED on 2026-12-02**; client-side fallback verified on 2026-12-19 |
-| 3 | Intraday 分时 | `push2.eastmoney.com/api/qt/stock/trends2/get` | **VERIFIED** (600519, 2026-12-19) |
+| 3 | Intraday 分时 | `push2.eastmoney.com/api/qt/stock/trends2/get` | **VERIFIED** (600519, 2026-12-19; 000001 index, 2026-12-27) |
 | 4 | Daily K-line | `push2his.eastmoney.com/api/qt/stock/kline/get` | **VERIFIED** (600519, `fqt=0/1/2`, 2026-12-19) |
-| 5 | Stock search | `searchapi.eastmoney.com/api/suggest/get` | **VERIFIED** (10 queries) |
+| 5 | Stock and index search | `searchapi.eastmoney.com/api/suggest/get` | **VERIFIED** (10 stock queries; 7 index queries on 2026-12-27) |
 
 Between 14:56 and 15:01 local the `push2*` API paths answered normally; from ~15:02 onward
 every `/api/qt/...` request was dropped at the edge (see §7.1). Search is a different host
@@ -187,6 +187,11 @@ minute series on macOS. The response passed the existing `IntradayData` timestam
 sanitisation checks. The earlier 2026-12-02 probes used the same parameters (`secid`,
 `fields1=f1`, `fields2=f51,f53`, `ndays=1`, `iscr=0`) but returned HTTP 000.
 
+On **2026-12-27**, the same endpoint returned 241 minute rows for 上证指数 `1.000001`,
+but its `data` object contained only `code`, `decimal`, `market`, `name`, `status`, `trends`
+and `type`: there was no `preClose`. Index intraday requests therefore read the previous
+close from this provider's `stock/get` snapshot and pass it to the trends parser.
+
 ## 5. Daily K-line — **VERIFIED**
 
 On **2026-12-19**, `push2his.eastmoney.com/api/qt/stock/kline/get` returned non-empty
@@ -198,7 +203,7 @@ be relied on as the client-visible limit with that date range. `KlineData::keep_
 now enforces the limit after both provider responses and cache fallback. The historical
 2026-12-02 attempts returned HTTP 000 and did not establish this behavior.
 
-## 6. Stock search — VERIFIED
+## 6. Stock and index search — VERIFIED
 
 ```
 GET https://searchapi.eastmoney.com/api/suggest/get?input=%E8%8C%85%E5%8F%B0&type=14&token=D43BF722C8E33BDC906FB84D85E326E8&count=10
@@ -208,7 +213,7 @@ GET https://searchapi.eastmoney.com/api/suggest/get?input=%E8%8C%85%E5%8F%B0&typ
 |---|---|---|
 | `input` | yes | Chinese name **or** numeric code; **must be percent-encoded** |
 | `type` | yes | `14` worked for every query tried |
-| `count` | no | max rows returned; `TotalCount` is independent of it |
+| `count` | no | max rows returned; `TotalCount` is independent of it; observed server cap is 100 |
 | `token` | **no** | returned 200 with it removed |
 
 Chinese **must** be URL-encoded: a raw UTF-8 request line
@@ -232,17 +237,32 @@ Response (trimmed), one row per security:
 | `Name` | Chinese name (`贵州茅台`) |
 | `QuoteID` | **is the `secid`** for `push2` (`1.600519`) — use this, don't rebuild it |
 | `MktNum` | market number: `1`=SH, `0`=SZ **and BJ**, `116`=HK, `105`/`107`=US, `90`=sector, `185`=XETR |
-| `Classify` | `AStock`, `HK`, `UsStock`, `Fund`, `NEEQ` (Beijing), `XETR`, `BK` (sector) |
-| `SecurityType` | `1`=沪A, `2`=深A, `27`=京A, `6`=港股, `8`=基金, `20`/`7`=美股, `9`=板块, `53`=德股 |
-| `SecurityTypeName` | human label: `沪A`, `深A`, `京A`, `港股`, `美股`, `基金`, `板块` |
-| `JYS` | exchange/venue code: `2`=SSE, `80`=SZSE, `81`=BSE, `HK`, `NASDAQ`, `AMEX` |
+| `Classify` | `AStock`, `23` (科创板), `Index`, `HK`, `UsStock`, `Fund`, `NEEQ` (Beijing), `XETR`, `BK` (sector); 北证50 returns `34` |
+| `SecurityType` | `1`=沪A, `2`=深A, `5`=指数, `25`=科创板, `27`=京A, `6`=港股, `8`=基金, `20`/`7`=美股, `9`=板块, `53`=德股 |
+| `SecurityTypeName` | human label: `沪A`, `深A`, `京A`, `科创板`, `指数`, `港股`, `美股`, `基金`, `板块` |
+| `JYS` | exchange/venue code: `2`=SSE, `23`=STAR, `80`=SZSE, `81`=BSE, `HK`, `NASDAQ`, `AMEX` |
 | `TotalCount` | total matches, may far exceed the rows returned (`宁德` → 203 hits, 10 rows) |
 
-**A-share vs other markets:** filter `Classify == "AStock"` (or `SecurityType` in {1,2,27}).
+**Supported instruments vs other markets:** keep A-shares (`Classify == "AStock"` or
+`SecurityType` in {1,2,25,27}) and mainland indices (`Classify == "Index"` or `SecurityType == 5`)
+in the supported SH `000xxx`, SZ `399xxx` and BJ `899xxx` code families.
 Verified that "宁德" returns one `AStock` (`0.300750`, `深A`) plus HK warrants under
 `Classify: HK` / `MktNum: 116`; "苹果" returns `UsStock` (`105.AAPL`), a German listing
 (`185.APC`, `XETR`) and a sector (`90.BK0666`); `510300` returns `Classify: Fund`,
-`MktNum: 1`, `SecurityType: 8`.
+`MktNum: 1`, `SecurityType: 8`. STAR listings such as 中芯国际 `1.688981` and
+九号公司 `1.689009` instead return `Classify: 23`, `SecurityType: 25`, `SecurityTypeName: 科创板`;
+they must not be filtered by the `AStock` rule alone.
+
+On 2026-12-27, the `银行` query returned 20/50/100 rows for `count=20/50/100`, while both
+`count=100` and `count=200` capped at 100 rows. The 100-row response contained 39 A-shares.
+The client requests 100 and applies no additional local result limit or reordering. Desktop and
+CLI searches use this endpoint by default independently of the configured quote source; an
+explicit search source can still select Sina.
+
+On 2026-12-27, searches returned 上证指数 `1.000001`, 中证500 `1.000905` and `0.399905`,
+创业板指 `0.399006`, all with `Classify: Index` / `SecurityType: 5`. 北证50 `0.899050`
+instead has `Classify: 34`, `SecurityType: 5`, `JYS: 34`; `JYS` distinguishes its Beijing
+market from Shenzhen despite the shared `0.` secid prefix.
 
 No match → HTTP 200 with `"Data":null` and `"TotalCount":0` (not an error, not an empty array):
 
@@ -251,7 +271,8 @@ No match → HTTP 200 with `"Data":null` and `"TotalCount":0` (not an error, not
 ```
 
 Verified inputs: `茅台`, `宁德`, `600519`, `300750`, `苹果`, `510300`, `830799`, `835185`,
-`430047`, `zzzqqqxx`.
+`430047`, `zzzqqqxx`; indices verified on 2026-12-27: `上证指数`, `中证500`, `创业板指`,
+`北证50`, `科创50`, `沪深300`, `深证成指`.
 
 ## 7. Gotchas
 
