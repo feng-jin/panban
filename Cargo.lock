@@ -5410,7 +5410,7 @@ dependencies = [
 
 [[package]]
 name = "panban"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "gpui-kit",
  "panban-client",
@@ -5435,7 +5435,7 @@ dependencies = [
 
 [[package]]
 name = "panban-chart"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "panban-watchlist",
  "serde",
@@ -5444,7 +5444,7 @@ dependencies = [
 
 [[package]]
 name = "panban-cli"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -5462,7 +5462,7 @@ dependencies = [
 
 [[package]]
 name = "panban-client"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "panban-chart",
  "panban-core",
@@ -5480,7 +5480,7 @@ dependencies = [
 
 [[package]]
 name = "panban-core"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "chrono",
  "futures-lite",
@@ -5492,7 +5492,7 @@ dependencies = [
 
 [[package]]
 name = "panban-daemon"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "futures-util",
  "panban-chart",
@@ -5510,7 +5510,7 @@ dependencies = [
 
 [[package]]
 name = "panban-eastmoney"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "chrono",
  "panban-chart",
@@ -5525,7 +5525,7 @@ dependencies = [
 
 [[package]]
 name = "panban-http"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "reqwest 0.13.5",
  "serde_json",
@@ -5535,7 +5535,7 @@ dependencies = [
 
 [[package]]
 name = "panban-ipc"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -5550,7 +5550,7 @@ dependencies = [
 
 [[package]]
 name = "panban-platform"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -5563,7 +5563,7 @@ dependencies = [
 
 [[package]]
 name = "panban-protocol"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "panban-chart",
  "panban-core",
@@ -5574,7 +5574,7 @@ dependencies = [
 
 [[package]]
 name = "panban-service"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "panban-chart",
  "panban-core",
@@ -5589,7 +5589,7 @@ dependencies = [
 
 [[package]]
 name = "panban-sina"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -5605,7 +5605,7 @@ dependencies = [
 
 [[package]]
 name = "panban-state"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "gpui-kit",
  "panban-chart",
@@ -5625,7 +5625,7 @@ dependencies = [
 
 [[package]]
 name = "panban-storage"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "panban-chart",
  "panban-core",
@@ -5638,7 +5638,7 @@ dependencies = [
 
 [[package]]
 name = "panban-terminal"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "clap",
  "panban-cli",
@@ -5658,7 +5658,7 @@ dependencies = [
 
 [[package]]
 name = "panban-ui"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -5672,7 +5672,7 @@ dependencies = [
 
 [[package]]
 name = "panban-updater"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -5687,7 +5687,7 @@ dependencies = [
 
 [[package]]
 name = "panban-watchlist"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde",
  "thiserror 2.0.21",

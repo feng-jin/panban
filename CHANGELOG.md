@@ -3,6 +3,12 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.10.1] - 2026-12-27
+
+### Added
+
+- **reset**: Add explicit local data reset
+
 ## [0.10.0] - 2026-12-27
 
 ### Added
