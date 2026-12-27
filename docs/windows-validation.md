@@ -61,15 +61,15 @@ that has never been run stays blank, not "looks fine".
 | 16 | Launch at login | Enable it, sign out and back in | PanBan starts | Writes `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\PanBan` | |
 | 17 | Launch-at-login truth | Delete the Run value by hand, restart the app | The switch reads off | The registry is the source of truth and is reconciled on startup | |
 | 18 | Update check | Settings → 关于 → 检查更新 | "已是最新" or an available version | The check is network-only and platform-neutral | |
-| 19 | Update install | From an older build: Settings → 关于 → 检查更新 → 下载并更新 → 重启并更新 | The app downloads, verifies, installs and starts the new build without a browser or elevation | Inno Setup uses `/SILENT`, `/NORESTART`, the current `/DIR` and the existing single-instance `AppMutex`; errors stay visible and `setup.log` is in the staging directory | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20; 0.6.0 → 0.6.1 debug fixture with a signed local manifest |
+| 19 | Update install | From an older build: Settings → 关于 → 检查更新 → 下载并更新 → 重启并更新 | The app downloads, verifies, installs and starts the new build without a browser or elevation | Inno Setup uses `/SILENT`, `/NORESTART`, the current `/DIR` and the existing single-instance `AppMutex`; errors stay visible and `setup.log` is in the staging directory | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-27; 0.9.0 → 0.9.1 debug fixture with a signed local manifest and setup version validation |
 | 20 | Data and logs | After a run, look at the paths | `%APPDATA%\\PanBan\\panban.sqlite3`, `%APPDATA%\\PanBan\\desktop.json`, `%LOCALAPPDATA%\\PanBan\\logs\\panban.log` | | |
-| 21 | Watchlist survives an update | Install a newer build over the old one | Rows and settings are intact | The data lives outside the install directory | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20; 0.6.0 → 0.6.1 debug fixture, custom profile, identical items and revision 9 |
+| 21 | Watchlist survives an update | Install a newer build over the old one | Rows and settings are intact | The data lives outside the install directory | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-27; 0.9.0 → 0.9.1 debug fixture, custom profile, identical item and revision 1 |
 | 22 | No console flash | Launch from Explorer (release build) | No console window appears | `windows_subsystem = "windows"` on release builds only | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20; debug fixture switched to the Windows GUI subsystem |
 | 23 | Offline start | Disable the network, start PanBan | The window opens, the top status reports the failure honestly | Providers fail into `MarketError`; the UI shows a state instead of a blank | |
 | 24 | **Named-pipe IPC** | Run `panban list --json`, then `panban daemon status --json` | The first command auto-starts one daemon; status reports one running instance | Profile lock is held for the daemon lifetime; pipe ACL and path need real Windows validation | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-19 |
 | 25 | Shared daemon state | Keep Desktop and `quote --watch` open, then add/remove/reorder from another CLI | Both interfaces receive the same snapshot; no row is lost | Client subscriptions and revision CAS | |
 | 26 | Manual daemon stop | Run `daemon stop`, then `daemon status` | Status reports unavailable without starting anything; clients do not immediately restart it | The profile stop marker suppresses auto-start | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-19 |
-| 27 | **Update with running helper** | Keep daemon running, install a newer Desktop over it | Accepted writes drain, helper is replaced, the new Desktop restores daemon and watchlist | Running `panban.exe` cannot be overwritten; the stop marker prevents a mid-install auto-start | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20; a second watch blocked the update, then install/restart succeeded after it exited; setup.log records helper installation |
+| 27 | **Update with running helper** | Keep daemon running, install a newer Desktop over it | Accepted writes drain, helper is replaced, the new Desktop restores daemon and watchlist | Running `panban.exe` cannot be overwritten; the stop marker prevents a mid-install auto-start | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-27; a second watch blocked the update and the stop marker rolled back, then install/restart succeeded after it exited with a new daemon and setup payload cleanup |
 | 28 | **Daemon crash recovery** | Keep Desktop and `quote --watch` open, then force-stop the daemon | Both reconnect to one new instance; watch emits a restored snapshot; stopping watch leaves only Desktop subscribed | Reconnect, profile lock and subscription cleanup are exercised together | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-19 |
 | 29 | **CLI PATH registration** | Settings → 关于 → 命令行工具, install and remove the CLI (previous result predates the tab change) | The current Desktop directory is prepended once and removed without changing other user PATH entries | Registry type is preserved; `%VAR%` entries are expanded for comparison; environment changes are broadcast | pass, Windows 11 26300.9974 (x64 on Arm64), 2026-12-20; Ctrl+, opened Settings, a new terminal ran `panban --version` and `capabilities --json`; duplicate removal preserved REG_EXPAND_SZ and other entries |
 | 30 | **Native-style settings** | Press `Ctrl+1` through `Ctrl+4`, including rapid repeated changes, then manually shrink Settings | The 400×320 settings toolbar selects 通用, 外观, 行情 and 关于 in that order. Switching keeps the frame fixed. Content stays scrollable after manual shrinking | GPUI owns resizing. Each tab resets the shared scroll handle on selection | |
@@ -93,9 +93,10 @@ relaunches the old Desktop, whose startup clears that marker. The fixed staging
 directory is reused, and setup deletes its installer payload on both success
 and failure while retaining the small log and command script.
 
-The dated results above predate the 2026-12-27 transaction, staging and version
-validation changes. A compile check is not an update test. Run rows 19, 21 and
-27 on Windows hardware before releasing these changes.
+Rows 19, 21 and 27 were rerun on Windows 11 build 26300.9974 on 2026-12-27
+for the two-phase transaction, PowerShell setup validation and fixed staging
+cleanup. A compile check is not an update test; rerun the same rows for later
+installer, staging or relaunch changes.
 
 ## Re-running it
 
