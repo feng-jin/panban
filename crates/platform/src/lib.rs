@@ -27,13 +27,12 @@ mod macos;
 mod windows;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-compile_error!("PanBan V1 supports macOS and Windows only");
+compile_error!("PanBan supports macOS and Windows only");
 
-pub use autostart as login_item;
 pub use events::PlatformEvent;
 pub use hotkey::{Hotkey, HotkeyError, HotkeyHandle, Key, Modifiers};
 pub use tray::{TrayError, TrayHandle};
-pub use window::{NativeWindow, WINDOW_TITLE, WindowController, WindowError};
+pub use window::{NativeWindow, WINDOW_TITLE, WindowError};
 
 #[cfg(test)]
 mod tests {

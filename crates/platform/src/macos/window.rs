@@ -7,7 +7,7 @@ use objc2_app_kit::{
 use raw_window_handle::RawWindowHandle;
 use tracing::{debug, trace};
 
-use crate::window::{WindowController, WindowError};
+use crate::window::WindowError;
 
 /// Below this the labels stop being readable; the settings slider never goes
 /// lower, this is a second line of defence.
@@ -69,8 +69,8 @@ impl NativeWindow {
     }
 }
 
-impl WindowController for NativeWindow {
-    fn set_always_on_top(&self, enabled: bool) -> Result<(), WindowError> {
+impl NativeWindow {
+    pub(crate) fn set_always_on_top(&self, enabled: bool) -> Result<(), WindowError> {
         let window = self.window()?;
         if enabled {
             window.setLevel(NSFloatingWindowLevel);
@@ -88,7 +88,7 @@ impl WindowController for NativeWindow {
         Ok(())
     }
 
-    fn set_opacity(&self, opacity: f32) -> Result<(), WindowError> {
+    pub(crate) fn set_opacity(&self, opacity: f32) -> Result<(), WindowError> {
         if !opacity.is_finite() {
             return Err(WindowError::Native(
                 "opacity must be a finite number".into(),
@@ -100,18 +100,18 @@ impl WindowController for NativeWindow {
         Ok(())
     }
 
-    fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError> {
+    pub(crate) fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError> {
         self.window()?.setIgnoresMouseEvents(enabled);
         debug!(enabled, "applied mouse passthrough");
         Ok(())
     }
 
-    fn show(&self) -> Result<(), WindowError> {
+    pub(crate) fn show(&self) -> Result<(), WindowError> {
         self.window()?.orderFrontRegardless();
         Ok(())
     }
 
-    fn hide(&self) -> Result<(), WindowError> {
+    pub(crate) fn hide(&self) -> Result<(), WindowError> {
         self.window()?.orderOut(None);
         Ok(())
     }

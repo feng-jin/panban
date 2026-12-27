@@ -1,12 +1,13 @@
 //! Application state and market-data orchestration.
 //!
 //! This crate is UI-free: it defines the quote model, the trading-session
-//! clock, feed-health rules and the `MarketData` contract that the Eastmoney
-//! provider and the mock implement.
+//! clock, feed-health rules and the `MarketData` contract that providers and
+//! the mock implement.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_watchlist::{Board, Symbol};
@@ -18,6 +19,25 @@ pub mod mock;
 
 /// A boxed future returned by [`MarketData`] methods.
 pub type MarketFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, MarketError>> + Send + 'a>>;
+
+pub const DEFAULT_REFRESH_SECS: u64 = 3;
+pub const MIN_REFRESH_SECS: u64 = 1;
+pub const MAX_REFRESH_SECS: u64 = 60;
+
+pub fn clamp_refresh_secs(seconds: u64) -> u64 {
+    seconds.clamp(MIN_REFRESH_SECS, MAX_REFRESH_SECS)
+}
+
+const MAX_BACKOFF_SECS: u64 = 300;
+
+pub fn backoff_interval(chosen: Duration, failures: u32) -> Duration {
+    let factor = match failures {
+        0..=1 => 1,
+        2..=3 => 3,
+        _ => 10,
+    };
+    (chosen * factor).min(Duration::from_secs(MAX_BACKOFF_SECS))
+}
 
 #[derive(Debug, Error)]
 pub enum MarketError {
@@ -65,7 +85,7 @@ pub trait MarketData: Send + Sync {
 
 /// Where quotes come from. Selected in settings and persisted; the transport
 /// itself lives outside this crate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataSource {
     Eastmoney,
@@ -357,6 +377,19 @@ mod tests {
         }
         assert_eq!(DataSource::parse("nope"), None);
         assert_eq!(DataSource::default(), DataSource::Sina);
+    }
+
+    #[test]
+    fn repeated_failures_back_off_and_are_capped() {
+        let chosen = Duration::from_secs(3);
+        assert_eq!(backoff_interval(chosen, 0), chosen);
+        assert_eq!(backoff_interval(chosen, 1), chosen);
+        assert_eq!(backoff_interval(chosen, 2), Duration::from_secs(9));
+        assert_eq!(backoff_interval(chosen, 5), Duration::from_secs(30));
+        assert_eq!(
+            backoff_interval(Duration::from_secs(60), 9),
+            Duration::from_secs(300)
+        );
     }
 
     #[test]

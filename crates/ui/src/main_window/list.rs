@@ -81,7 +81,7 @@ impl MainWindow {
             .iter()
             .map(|item| {
                 let symbol = item.symbol.clone();
-                let quote = app.quotes.get(&symbol);
+                let quote = app.quotes().get(&symbol);
                 let direction = quote.map(|q| q.direction()).unwrap_or(Direction::Flat);
                 let warning = app.quote_warning(&symbol);
                 let name = quote
@@ -257,8 +257,8 @@ impl MainWindow {
         if rows.is_empty() {
             let app = self.app.clone();
             let state = app.read(cx);
-            let failed = state.connection_error.is_some();
-            let loading = !state.watchlist_loaded && !failed;
+            let failed = state.connection_error().is_some();
+            let loading = !state.watchlist_loaded() && !failed;
             let label = if failed {
                 "自选加载失败 · 重试"
             } else {

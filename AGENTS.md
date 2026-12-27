@@ -20,10 +20,11 @@
   `apps/terminal -> {cli, client, daemon}`. `cli`/`state` consume
   `client`; `client -> {protocol, ipc}` and, on Windows, `platform` for detached
   daemon launch; `daemon -> {service, protocol, ipc}`;
-  `service -> {core, storage, watchlist, chart}`. Providers are constructed only
-  at the daemon entry. `core -> {watchlist, chart}` and
+  `service -> {core, storage, watchlist, chart}`. `core -> {watchlist, chart}` and
   `storage -> {watchlist, chart, core}`; `eastmoney`/`sina` implement
   `MarketData` and share `panban-http`. `core` never depends on a transport.
+  Provider factories are installed only at the daemon entry; `Service` constructs
+  each source at most once and owns its lifetime, HTTP throttle and caches.
   `platform` must not depend on GPUI; it adopts a window through
   `raw-window-handle`.
 - `panban-ui` is views only: it does not depend on `storage`, `updater` or a
@@ -68,11 +69,14 @@
   checkpoints advance only after the atomic Desktop file write succeeds; user
   changes use preview-versus-commit writes so slider movement does not persist
   per pointer event. The daemon is the only writer of shared SQLite; clients
-  never fall back to direct storage when IPC is unavailable.
+  never fall back to direct storage when IPC is unavailable. Runtime database
+  work uses Tokio's blocking pool without weakening transaction or revision
+  ordering. The current schema is installed in one transaction; older and future
+  schemas are rejected before any file write and require an explicit local reset.
 - Every platform capability must be demonstrated on real hardware before it is
   called supported. macOS has been validated on real hardware. On Windows only
   the 8 rows with a dated Result in `docs/windows-validation.md` are recorded
-  (2026-12-19/20); every other row is unverified, so do not describe Windows
+  (2026-12-19/20/27); every other row is unverified, so do not describe Windows
   support more strongly than that table allows. Windows updates stage the
   existing per-user Inno Setup installer; any install or relaunch change must
   pass the update rows in `docs/windows-validation.md` before release.

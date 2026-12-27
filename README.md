@@ -142,7 +142,7 @@ macOS 没有做 Apple 公证，Windows 安装包也没有代码签名，系统�
 | Desktop 配置 | `~/Library/Application Support/PanBan/desktop.json` | `%APPDATA%\PanBan\desktop.json` |
 | 日志 | `~/Library/Logs/PanBan/panban.log` | `%LOCALAPPDATA%\PanBan\logs` |
 
-自选股、共享设置和行情缓存由本地 daemon 写入 SQLite；窗口位置、透明度和 Desktop 布局使用独立配置文件，原子写入。想彻底重置，退出客户端和 daemon 后删除这两个数据文件即可。卸载：macOS 把 `PanBan.app` 移到废纸篓，Windows 在「设置 → 应用」里卸载。
+自选股、共享设置和行情缓存由本地 daemon 写入 SQLite；窗口位置、透明度和 Desktop 布局使用独立配置文件，原子写入。当前数据库 schema 为 4，不自动迁移旧版本；版本不兼容时 daemon 会拒绝启动并保留原文件。想彻底重置，退出客户端和 daemon 后删除这两个数据文件即可。卸载：macOS 把 `PanBan.app` 移到废纸篓，Windows 在「设置 → 应用」里卸载。
 
 ### 更新
 

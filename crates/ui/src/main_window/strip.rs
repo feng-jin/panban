@@ -48,8 +48,8 @@ fn status_label(app: &PanBanApp) -> Option<(String, bool)> {
         FeedStatus::Offline => ("已断开".to_owned(), true),
         _ if app.source_error.is_some() => ("行情异常".to_owned(), true),
         _ if delayed > 0 => (format!("{delayed} 只延迟"), true),
-        _ if app.quotes.is_empty() => ("连接中…".to_owned(), false),
-        FeedStatus::Closed => (app.session.label().to_owned(), false),
+        _ if app.quotes().is_empty() => ("连接中…".to_owned(), false),
+        FeedStatus::Closed => (app.session().label().to_owned(), false),
         FeedStatus::Live if app.is_mock() => return Some(("模拟".into(), false)),
         FeedStatus::Live => return None,
         _ => (status.label().to_owned(), true),
@@ -173,13 +173,13 @@ const STATUS_LINE: f32 = 16.;
 fn status_warning(app: &PanBanApp) -> Option<String> {
     if let Some(error) = app
         .watchlist_error
-        .as_ref()
-        .or(app.window_error.as_ref())
-        .or(app.storage_error.as_ref())
-        .or(app.connection_error.as_ref())
-        .or(app.source_error.as_ref())
+        .as_deref()
+        .or(app.window_error.as_deref())
+        .or(app.storage_error.as_deref())
+        .or_else(|| app.connection_error())
+        .or(app.source_error.as_deref())
     {
-        return Some(error.clone());
+        return Some(error.to_owned());
     }
     let names: Vec<_> = app
         .watchlist
@@ -261,10 +261,10 @@ impl Render for StatusPanel {
         let source = if app.is_mock() {
             "模拟行情"
         } else {
-            app.data_source.label()
+            app.data_source().label()
         };
         let status = match app.feed_status() {
-            FeedStatus::Closed => app.session.label(),
+            FeedStatus::Closed => app.session().label(),
             status => status.label(),
         };
         let summary = format!("{source} · {status}");
@@ -319,7 +319,7 @@ impl Render for StatusPanel {
                             .h(px(20.))
                             .child(theme::caption(muted, "最近获取").text_size(px(11.)))
                             .child(
-                                theme::digits(app.last_update_label.clone(), muted)
+                                theme::digits(app.last_update_label().to_owned(), muted)
                                     .text_size(px(11.)),
                             ),
                     )

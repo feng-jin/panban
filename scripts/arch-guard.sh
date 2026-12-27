@@ -24,18 +24,21 @@ direct_deps() {
         | awk '{print $1}' | tail -n +2 | sort -u
 }
 
-expect_absent() {
-    local package="$1" label="$2" deps name
+expect_allowed() {
+    local package="$1" label="$2" deps dep
     shift 2
     if ! deps="$(direct_deps "$package")"; then
         fail "$package: cargo tree failed (run it by hand to see why)"
         return
     fi
-    for name in "$@"; do
-        if grep -qx "$name" <<<"$deps"; then
-            fail "$label ($package depends on $name)"
-            return
-        fi
+    for dep in $deps; do
+        case " $* " in
+            *" $dep "*) ;;
+            *)
+                fail "$label ($package has unapproved direct dependency $dep)"
+                return
+                ;;
+        esac
     done
     pass "$label"
 }
@@ -53,21 +56,26 @@ for dir in crates/*/; do
 done
 
 echo
-echo "Layering (direct dependencies only)"
-expect_absent panban-core     "core stays transport-free"  reqwest tokio panban-http panban-eastmoney panban-sina
-expect_absent panban-platform "platform stays GPUI-free"   gpui-kit gpui gpui_platform gpui-base gpui-component panban-state panban-ui
-expect_absent panban-ui       "ui stays free of I/O"       rusqlite reqwest panban-storage panban-updater
-expect_absent panban-state    "state stays transport-free" reqwest panban-http panban-eastmoney panban-sina
-expect_absent panban-state    "state leaves shared SQLite to the daemon" panban-storage rusqlite
-expect_absent panban-protocol "protocol stays transport-free" tokio gpui-kit gpui panban-storage
-expect_absent panban-ipc      "ipc stays free of business and GPUI" gpui-kit gpui panban-service panban-daemon panban-storage
-expect_absent panban-client   "client stays free of GPUI and direct storage" gpui-kit gpui panban-storage panban-daemon
-expect_absent panban-service  "service stays UI-free" gpui-kit gpui clap
-expect_absent panban-service  "service stays independent of IPC" panban-ipc panban-client
-expect_absent panban-daemon   "daemon stays UI-free" gpui-kit gpui clap
-expect_absent panban-cli      "cli stays a daemon client" gpui-kit gpui panban-daemon panban-storage panban-eastmoney panban-sina
-expect_absent panban          "desktop leaves provider construction to terminal" panban-eastmoney panban-sina
-expect_absent panban          "desktop leaves shared SQLite to the daemon" panban-storage rusqlite
+echo "Layering (complete direct-dependency allowlists)"
+expect_allowed panban-watchlist "watchlist stays domain-only" serde thiserror
+expect_allowed panban-chart "chart stays domain-only" panban-watchlist serde thiserror
+expect_allowed panban-core "core stays transport-free" panban-watchlist panban-chart chrono serde thiserror
+expect_allowed panban-http "HTTP stays provider-neutral" reqwest tokio serde_json thiserror
+expect_allowed panban-eastmoney "Eastmoney uses only the shared provider stack" panban-core panban-chart panban-watchlist panban-http serde_json thiserror tracing chrono
+expect_allowed panban-sina "Sina uses only the shared provider stack" panban-core panban-chart panban-watchlist panban-http encoding_rs serde_json thiserror tracing chrono
+expect_allowed panban-protocol "protocol stays transport-free" panban-core panban-watchlist panban-chart serde
+expect_allowed panban-ipc "ipc stays free of business and GPUI" panban-protocol bytes futures-util serde serde_json tokio tokio-util thiserror
+expect_allowed panban-storage "storage stays daemon-independent" panban-watchlist panban-chart panban-core rusqlite serde_json thiserror
+expect_allowed panban-service "service owns domain orchestration" panban-core panban-watchlist panban-chart panban-storage panban-protocol tokio tracing uuid
+expect_allowed panban-daemon "daemon owns process and IPC lifecycle" panban-watchlist panban-ipc panban-protocol panban-service panban-storage futures-util serde_json tokio tracing
+expect_allowed panban-client "client stays free of GPUI and direct storage" panban-core panban-watchlist panban-chart panban-ipc panban-protocol serde_json tokio uuid
+expect_allowed panban-cli "cli stays a daemon client" panban-client panban-ipc panban-core panban-watchlist panban-chart panban-protocol clap clap_complete clap_mangen serde serde_json
+expect_allowed panban-updater "updater stays independent of market state" serde serde_json thiserror ed25519-dalek sha2 base64 hex tracing reqwest
+expect_allowed panban-platform "platform stays GPUI-free" raw-window-handle thiserror tracing objc2 objc2-foundation objc2-app-kit
+expect_allowed panban-state "state owns Desktop interaction only" gpui-kit panban-platform panban-client panban-protocol panban-core panban-chart panban-watchlist panban-updater serde serde_json tempfile thiserror tracing
+expect_allowed panban-ui "ui stays free of I/O" gpui-kit panban-platform panban-state panban-core panban-chart panban-watchlist chrono tracing
+expect_allowed panban "desktop composes only Desktop layers" gpui-kit panban-ui panban-state panban-client panban-ipc panban-platform tokio tracing tracing-subscriber
+expect_allowed panban-terminal "terminal owns CLI, daemon and provider construction" panban-cli panban-client panban-daemon panban-service panban-core panban-protocol panban-eastmoney panban-sina clap serde_json tokio tracing tracing-subscriber
 
 echo
 echo "Terminal has no transitive GPUI dependency"
@@ -88,11 +96,12 @@ else
 fi
 
 echo
-echo "Views do not apply native window attributes"
-if grep -rn 'WindowController' crates/ui/src >/dev/null 2>&1; then
-    fail "crates/ui/src applies native window attributes outside state::shell"
+echo "Views keep native window handling in window_shell"
+if grep -rnE 'NativeWindow|make_frameless|native\.set_(always_on_top|opacity|mouse_passthrough)|\.native\.(show|hide)' crates/ui/src \
+    | grep -v 'crates/ui/src/window_shell.rs' >/dev/null 2>&1; then
+    fail "native window handling leaked outside crates/ui/src/window_shell.rs"
 else
-    pass "state::shell owns native window attributes"
+    pass "window_shell adopts chrome; state::shell owns runtime attributes"
 fi
 
 echo

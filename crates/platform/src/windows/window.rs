@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT,
 };
 
-use crate::window::{WindowController, WindowError};
+use crate::window::WindowError;
 
 /// Matches the product's 50% floor; the UI never sends a lower value.
 const MIN_OPACITY: f32 = 0.5;
@@ -132,17 +132,10 @@ impl NativeWindow {
         // and draws the shell itself; there is no Win32 chrome to hide.
         Ok(())
     }
-
-    #[allow(dead_code)]
-    pub fn set_corner_radius(&self, _radius: f64) -> Result<(), WindowError> {
-        // Windows 11 rounds top-level windows itself; Windows 10 has no public
-        // per-window radius API. GPUI draws the card's rounded corners.
-        Ok(())
-    }
 }
 
-impl WindowController for NativeWindow {
-    fn set_always_on_top(&self, enabled: bool) -> Result<(), WindowError> {
+impl NativeWindow {
+    pub(crate) fn set_always_on_top(&self, enabled: bool) -> Result<(), WindowError> {
         let insert_after = if enabled {
             HWND_TOPMOST
         } else {
@@ -165,7 +158,7 @@ impl WindowController for NativeWindow {
         Ok(())
     }
 
-    fn set_opacity(&self, opacity: f32) -> Result<(), WindowError> {
+    pub(crate) fn set_opacity(&self, opacity: f32) -> Result<(), WindowError> {
         if !opacity.is_finite() {
             return Err(native("opacity must be a finite number"));
         }
@@ -179,17 +172,17 @@ impl WindowController for NativeWindow {
         self.apply_window_state()
     }
 
-    fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError> {
+    pub(crate) fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError> {
         self.passthrough.set(enabled);
         self.apply_window_state()
     }
 
-    fn show(&self) -> Result<(), WindowError> {
+    pub(crate) fn show(&self) -> Result<(), WindowError> {
         unsafe { ShowWindow(self.hwnd, SW_SHOWNA) };
         Ok(())
     }
 
-    fn hide(&self) -> Result<(), WindowError> {
+    pub(crate) fn hide(&self) -> Result<(), WindowError> {
         unsafe { ShowWindow(self.hwnd, SW_HIDE) };
         Ok(())
     }

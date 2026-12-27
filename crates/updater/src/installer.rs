@@ -6,11 +6,6 @@ use crate::UpdateError;
 pub trait Installer {
     fn stage(&self, archive: &[u8], version: &str) -> Result<(), UpdateError>;
     fn apply_and_relaunch(&self) -> Result<(), UpdateError>;
-    /// Whether this platform can replace the running app in place. The UI asks
-    /// before offering an install button it cannot honour.
-    fn supports_in_place_install(&self) -> bool {
-        true
-    }
 }
 
 pub fn current() -> Box<dyn Installer> {
@@ -23,9 +18,7 @@ pub fn current() -> Box<dyn Installer> {
         Box::new(windows::WindowsInstaller)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        Box::new(unsupported::Unsupported)
-    }
+    compile_error!("PanBan updates support macOS and Windows only");
 }
 
 #[cfg(target_os = "macos")]

@@ -1,87 +1,72 @@
-//! A quote refresh cycle, exercised through the same types the app composes:
-//! a `MarketData` provider, `QuoteBook` and `FeedHealth`.
-//!
-//! The daemon session loop lives in `service`; these tests pin the shared merge
-//! semantics it depends on, so one failed symbol cannot erase good rows.
+#![forbid(unsafe_code)]
 
-use futures_lite::future::block_on;
+use std::{sync::Arc, time::Duration};
+
+use panban_client::Client;
 use panban_core::mock::MockMarketData;
-use panban_core::{FeedHealth, FeedStatus, MarketData, QuoteBook};
-use panban_watchlist::{Market, Symbol};
+use panban_ipc::Profile;
+use panban_protocol::EventKind;
+use panban_service::{Provider, ProviderFactory};
+use panban_watchlist::{Market, Symbol, WatchItem};
 
-fn symbols() -> Vec<Symbol> {
-    vec![
-        Symbol::new("600519", Market::Shanghai),
-        Symbol::new("000001", Market::Shenzhen),
-    ]
+fn mock_factory() -> ProviderFactory {
+    Arc::new(|_| {
+        Ok(Provider {
+            market: Arc::new(MockMarketData::new()),
+            mock: true,
+        })
+    })
 }
 
-#[test]
-fn a_successful_refresh_moves_the_feed_to_live() {
-    let mock = MockMarketData::new();
-    let symbols = symbols();
-    let mut book = QuoteBook::default();
-    let mut health = FeedHealth {
-        market_open: true,
-        ..Default::default()
-    };
-
-    let quotes = block_on(mock.quotes(&symbols)).expect("mock quotes");
-    assert_eq!(quotes.len(), 2);
-    book.apply(quotes);
-    health.record_success(1_000);
-
-    assert_eq!(book.len(), 2);
-    assert_eq!(health.status(1_200, 3_000), FeedStatus::Live);
-    assert!(book.get(&symbols[0]).is_some_and(|quote| quote.has_price()));
-}
-
-#[test]
-fn a_partial_refresh_keeps_the_symbols_it_did_not_return() {
-    let mock = MockMarketData::new();
-    let symbols = symbols();
-    let mut book = QuoteBook::default();
-    book.apply(block_on(mock.quotes(&symbols)).expect("first refresh"));
-
-    let kept = book.get(&symbols[1]).map(|quote| quote.last);
-    // Only the first symbol answered this tick, exactly what the Eastmoney
-    // batch fallback now produces when one row is missing.
-    book.apply(block_on(mock.quotes(&symbols[..1])).expect("partial refresh"));
-
-    assert_eq!(book.len(), 2, "the missing symbol keeps its last quote");
-    assert_eq!(book.get(&symbols[1]).map(|quote| quote.last), kept);
-}
-
-#[test]
-fn repeated_failures_report_offline_and_recover_on_the_next_success() {
-    let mut health = FeedHealth {
-        market_open: true,
-        ..Default::default()
-    };
-    health.record_success(1_000);
-    assert_eq!(health.status(1_200, 3_000), FeedStatus::Live);
-
-    for _ in 0..2 {
-        health.record_failure();
+#[tokio::test]
+async fn a_quote_refresh_runs_through_the_real_daemon() {
+    let directory = tempfile::tempdir().unwrap();
+    let profile = Profile::new(directory.path()).unwrap();
+    let client = Client::new(profile.clone()).without_autostart();
+    let daemon = tokio::spawn(panban_daemon::run(profile, mock_factory()));
+    for attempt in 0..50 {
+        if client.watchlist().await.is_ok() {
+            break;
+        }
+        assert!(attempt < 49, "daemon did not become ready");
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(
-        health.status(20_000, 3_000),
-        FeedStatus::Stale,
-        "a stale age shows before the failure count trips"
-    );
-    health.record_failure();
-    assert_eq!(health.status(20_000, 3_000), FeedStatus::Offline);
+    let symbol = Symbol::new("600519", Market::Shanghai);
+    client
+        .add_watchlist(WatchItem::new(symbol.clone(), "贵州茅台", 1))
+        .await
+        .unwrap();
+    let mut subscription = client
+        .subscribe_quotes(vec![symbol.clone()], None, 1_000)
+        .await
+        .unwrap();
+    let initial = subscription.initial().unwrap();
+    assert_eq!(initial.watchlist.items.len(), 1);
+    assert_eq!(initial.watchlist.items[0].symbol, symbol);
 
-    health.record_success(20_500);
-    assert_eq!(health.status(20_800, 3_000), FeedStatus::Live);
-}
+    let mut saw_quotes = false;
+    let mut saw_health = false;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !saw_quotes || !saw_health {
+            match subscription.next_event().await.unwrap().kind {
+                EventKind::Quotes(batch) => {
+                    assert!(batch.mock);
+                    assert_eq!(batch.quotes.len(), 1);
+                    assert_eq!(batch.quotes[0].symbol, symbol);
+                    saw_quotes = true;
+                }
+                EventKind::Health(health) => {
+                    assert_eq!(health.consecutive_failures, 0);
+                    saw_health = true;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("quote and health events should arrive through IPC");
 
-#[test]
-fn a_closed_market_reports_closed_rather_than_stale() {
-    let health = FeedHealth {
-        market_open: false,
-        last_success_ms: Some(0),
-        consecutive_failures: 0,
-    };
-    assert_eq!(health.status(9_999_999, 3_000), FeedStatus::Closed);
+    drop(subscription);
+    client.stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
 }

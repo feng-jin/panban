@@ -22,40 +22,13 @@ use panban_protocol::{
 };
 use panban_watchlist::{Symbol, WatchItem};
 
-#[derive(Debug)]
-pub struct ClientError {
-    pub code: ErrorCode,
-    pub message: String,
-}
+pub type ClientError = ProtocolError;
 
-impl ClientError {
-    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
-    }
-
-    fn unavailable(error: io::Error) -> Self {
-        Self::new(
-            ErrorCode::Unavailable,
-            format!("无法连接本地 daemon：{error}"),
-        )
-    }
-}
-
-impl std::fmt::Display for ClientError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ClientError {}
-
-impl From<ProtocolError> for ClientError {
-    fn from(error: ProtocolError) -> Self {
-        Self::new(error.code, error.message)
-    }
+fn unavailable(error: io::Error) -> ClientError {
+    ProtocolError::new(
+        ErrorCode::Unavailable,
+        format!("无法连接本地 daemon：{error}"),
+    )
 }
 
 #[derive(Clone)]
@@ -136,7 +109,7 @@ impl Client {
         }
         // An explicit error from the daemon is a definite answer, even for a
         // write: do not turn it into OutcomeUnknown.
-        response.result.map_err(ClientError::from)
+        response.result
     }
 
     async fn request_once(
@@ -152,19 +125,19 @@ impl Client {
                 self.spawn_daemon()?;
                 self.wait_until_ready()
                     .await
-                    .map_err(|_| ClientError::unavailable(error))?
+                    .map_err(|_| unavailable(error))?
             }
-            Err(error) => return Err(ClientError::unavailable(error)),
+            Err(error) => return Err(unavailable(error)),
         };
         sent.store(true, Ordering::Release);
         connection
             .send(&Request::new(request_id, operation))
             .await
-            .map_err(ClientError::unavailable)?;
+            .map_err(unavailable)?;
         let response = connection
             .receive::<Response>()
             .await
-            .map_err(ClientError::unavailable)?
+            .map_err(unavailable)?
             .ok_or_else(|| ClientError::new(ErrorCode::Closed, "daemon 在返回结果前关闭了连接"))?;
         Ok(response)
     }
@@ -178,12 +151,12 @@ impl Client {
         }
         let executable = match &self.daemon_executable {
             Some(executable) => executable.clone(),
-            None => std::env::current_exe().map_err(ClientError::unavailable)?,
+            None => std::env::current_exe().map_err(unavailable)?,
         };
         #[cfg(windows)]
         {
             panban_platform::process::spawn_daemon(&executable, self.profile().root())
-                .map_err(ClientError::unavailable)
+                .map_err(unavailable)
         }
         #[cfg(unix)]
         {
@@ -198,7 +171,7 @@ impl Client {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .process_group(0);
-            command.spawn().map_err(ClientError::unavailable)?;
+            command.spawn().map_err(unavailable)?;
             Ok(())
         }
     }
@@ -209,7 +182,7 @@ impl Client {
             match Connection::connect(&self.endpoint).await {
                 Ok(connection) => return Ok(connection),
                 Err(error) if started.elapsed() >= Duration::from_secs(5) => {
-                    return Err(ClientError::unavailable(error));
+                    return Err(unavailable(error));
                 }
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             }
@@ -222,10 +195,6 @@ impl Client {
             std::process::id(),
             self.next_id.fetch_add(1, Ordering::Relaxed)
         )
-    }
-
-    pub async fn ping(&self) -> Result<ResponseData, ClientError> {
-        self.request(Operation::Ping).await
     }
 
     pub async fn status(&self) -> Result<DaemonStatus, ClientError> {
@@ -334,15 +303,14 @@ impl Client {
     }
 
     fn mark_stopped(&self) -> Result<(), ClientError> {
-        std::fs::write(self.profile().stop_marker_path(), b"stopped\n")
-            .map_err(ClientError::unavailable)
+        std::fs::write(self.profile().stop_marker_path(), b"stopped\n").map_err(unavailable)
     }
 
     fn clear_stop_marker(&self) -> Result<(), ClientError> {
         match std::fs::remove_file(self.profile().stop_marker_path()) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(ClientError::unavailable(error)),
+            Err(error) => Err(unavailable(error)),
         }
     }
 
@@ -374,7 +342,7 @@ impl Client {
                 Err(_) if started.elapsed() < Duration::from_secs(10) => {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                Err(error) => return Err(ClientError::unavailable(error)),
+                Err(error) => return Err(unavailable(error)),
             }
         }
     }
@@ -546,18 +514,18 @@ impl Client {
                 self.spawn_daemon()?;
                 self.wait_until_ready().await?
             }
-            Err(error) => return Err(ClientError::unavailable(error)),
+            Err(error) => return Err(unavailable(error)),
         };
         Self::send_subscription(&mut connection, symbols.clone(), source, interval_ms).await?;
         let response = connection
             .receive::<Response>()
             .await
-            .map_err(ClientError::unavailable)?
+            .map_err(unavailable)?
             .ok_or_else(|| ClientError::new(ErrorCode::Closed, "订阅未建立"))?;
         let ResponseData::Subscribed {
             subscription_id,
             snapshot,
-        } = response.result.map_err(ClientError::from)?
+        } = response.result?
         else {
             return Err(unexpected_response());
         };
@@ -589,7 +557,7 @@ impl Client {
                 },
             ))
             .await
-            .map_err(ClientError::unavailable)
+            .map_err(unavailable)
     }
 }
 
@@ -646,12 +614,12 @@ impl Subscription {
                     let response = connection
                         .receive::<Response>()
                         .await
-                        .map_err(ClientError::unavailable)?
+                        .map_err(unavailable)?
                         .ok_or_else(|| ClientError::new(ErrorCode::Closed, "订阅恢复失败"))?;
                     let ResponseData::Subscribed {
                         subscription_id,
                         snapshot,
-                    } = response.result.map_err(ClientError::from)?
+                    } = response.result?
                     else {
                         return Err(unexpected_response());
                     };
@@ -661,7 +629,7 @@ impl Subscription {
                     return Ok(());
                 }
                 Err(error) if started.elapsed() >= self.client.timeout => {
-                    return Err(ClientError::unavailable(error));
+                    return Err(unavailable(error));
                 }
                 Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             }

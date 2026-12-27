@@ -3,6 +3,19 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+
+## [Unreleased]
+
+### Changed
+
+- Consolidate Desktop quotes, chart loading, provider lifetimes and internal state
+- Initialize the current SQLite schema directly and reject incompatible files without writes
+- Make CLI local commands independent of profile and daemon initialization
+
+### Removed
+
+- Drop schema migration commands, legacy cache fields and unused platform APIs
+
 ## [0.8.0] - 2026-12-24
 
 ### Added

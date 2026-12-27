@@ -19,6 +19,14 @@ const FIELDS1: &str = "f1,f2,f3,f4,f5,f6";
 const FIELDS2: &str = "f51,f52,f53,f54,f55,f56,f57";
 const COLUMNS: usize = 7;
 
+fn adjustment_fqt(adjustment: Adjustment) -> u8 {
+    match adjustment {
+        Adjustment::None => 0,
+        Adjustment::Forward => 1,
+        Adjustment::Backward => 2,
+    }
+}
+
 pub async fn kline(
     client: &EastmoneyClient,
     symbol: &Symbol,
@@ -40,7 +48,7 @@ async fn fetch(
         ("fields1", FIELDS1.to_string()),
         ("fields2", FIELDS2.to_string()),
         ("klt", "101".to_string()),
-        ("fqt", adjustment.eastmoney_fqt().to_string()),
+        ("fqt", adjustment_fqt(adjustment).to_string()),
         ("beg", "0".to_string()),
         ("end", "20500101".to_string()),
         ("lmt", limit.clamp(1, 1000).to_string()),
@@ -124,6 +132,13 @@ mod tests {
             "2026-12-01,1472.50,1481.06,1486.00,1470.00,39828,5.897e9",
             "2026-12-02,1470.58,1481.78,1494.74,1462.00,40120,5.93e9"
         ]}}"#;
+
+    #[test]
+    fn adjustments_map_to_request_parameters() {
+        assert_eq!(adjustment_fqt(Adjustment::None), 0);
+        assert_eq!(adjustment_fqt(Adjustment::Forward), 1);
+        assert_eq!(adjustment_fqt(Adjustment::Backward), 2);
+    }
 
     #[test]
     fn maps_eastmoney_column_order_not_ohlc() {

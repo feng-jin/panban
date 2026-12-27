@@ -342,7 +342,7 @@ impl DetailWindow {
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
         let symbol = app.detail.symbol.as_ref();
-        let quote = symbol.and_then(|s| app.quotes.get(s));
+        let quote = symbol.and_then(|s| app.quotes().get(s));
         let name = symbol
             .and_then(|s| app.watchlist.get(s))
             .map(|item| item.name.clone())
@@ -466,7 +466,7 @@ impl DetailWindow {
             .symbol
             .as_ref()
             .filter(|s| app.quote_warning(s).is_some())
-            .and_then(|s| app.quotes.get(s));
+            .and_then(|s| app.quotes().get(s));
         let info = if let Some(quote) = stale_quote {
             format!(
                 "上次 {}",
@@ -479,12 +479,12 @@ impl DetailWindow {
                 .map(|data| data.adjustment.label().to_owned())
                 .unwrap_or_default()
         } else {
-            app.last_update_label.clone()
+            app.last_update_label().to_owned()
         };
         let source = if app.is_mock() {
             "模拟"
         } else {
-            app.data_source.label()
+            app.data_source().label()
         };
         let summary = format!("{source} · {info}");
         div()

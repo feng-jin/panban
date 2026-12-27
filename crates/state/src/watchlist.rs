@@ -72,17 +72,17 @@ impl PanBanApp {
             Ok(watchlist) => watchlist,
             Err(error) => {
                 warn!(%error, "received an invalid watchlist snapshot");
-                self.connection_error = Some(format!("自选股快照无效：{error}"));
+                self.connection.error = Some(format!("自选股快照无效：{error}"));
                 self.sync_menu();
                 cx.notify();
                 return;
             }
         };
-        self.watchlist_loaded = true;
+        self.connection.watchlist_loaded = true;
         for old in self.watchlist.items() {
             if !watchlist.contains(&old.symbol) {
-                self.quotes.remove(&old.symbol);
-                self.missing_quotes.remove(&old.symbol);
+                self.quote.book.remove(&old.symbol);
+                self.quote.missing.remove(&old.symbol);
             }
         }
         self.watchlist = watchlist;
@@ -184,7 +184,6 @@ impl PanBanApp {
                 )
                 .detach();
                 self.ensure_selection(cx);
-                self.request_quotes_now(cx);
             }
             Err(error) => {
                 self.apply_watchlist_write_outcome(WatchlistWriteOutcome::Failed(format!(
@@ -306,8 +305,8 @@ impl PanBanApp {
                 return;
             }
         };
-        self.missing_quotes.remove(symbol);
-        let quote = self.quotes.remove(symbol);
+        self.quote.missing.remove(symbol);
+        let quote = self.quote.book.remove(symbol);
         self.undo_generation = self.undo_generation.wrapping_add(1);
         let undo_generation = self.undo_generation;
         self.last_removed = Some(RemovedWatchItem {
@@ -388,7 +387,7 @@ impl PanBanApp {
             return;
         }
         if let Some(quote) = quote {
-            self.quotes.apply([quote]);
+            self.quote.book.apply([quote]);
         }
         // Keep the same reset/load path as adding a stock; the restored row is
         // selected and, if the detail window is open, its series must reload.
@@ -401,7 +400,6 @@ impl PanBanApp {
                         app.apply_watchlist_snapshot(snapshot, cx);
                         app.apply_watchlist_write_outcome(WatchlistWriteOutcome::Succeeded);
                         app.restart_quote_subscription(cx);
-                        app.request_quotes_now(cx);
                     });
                 }
                 Err(error) => {
@@ -442,7 +440,7 @@ impl PanBanApp {
     }
 
     pub fn can_open_search(&self) -> bool {
-        self.watchlist_loaded || self.connection_error.is_none()
+        self.connection.watchlist_loaded || self.connection.error.is_none()
     }
 
     /// Opens the add-a-stock palette. The window belongs to a view, so this

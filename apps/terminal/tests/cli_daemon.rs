@@ -107,12 +107,8 @@ fn profile_env_is_used_without_initializing_the_daemon() {
     let profile = DaemonProfile::new();
     let version = json(&profile.run_with_env(&["version", "--json"]));
     assert_eq!(version["data"]["protocol_version"], 2);
+    assert!(!profile.path().join("run").exists());
     assert!(!profile.path().join("daemon.lock").exists());
-    assert!(!profile.path().join("panban.sqlite3").exists());
-
-    let migration = json(&profile.run_with_env(&["migrate", "--dry-run", "--json"]));
-    assert_eq!(migration["data"]["from"], 0);
-    assert_eq!(migration["data"]["to"], 3);
     assert!(!profile.path().join("panban.sqlite3").exists());
 }
 
@@ -137,5 +133,13 @@ fn skill_prints_the_embedded_agent_guide_without_a_daemon() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("# PanBan CLI"));
     assert!(text.contains("## Read data"));
+    assert!(!profile.path().join("run").exists());
     assert!(!profile.path().join("daemon.lock").exists());
+
+    for args in [&["completions", "bash"][..], &["manpage"][..]] {
+        let output = profile.run(args);
+        assert!(output.status.success());
+        assert!(!output.stdout.is_empty());
+        assert!(!profile.path().join("run").exists());
+    }
 }

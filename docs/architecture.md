@@ -2,7 +2,7 @@
 
 > Reader: anyone changing code under `apps/` or `crates/`.
 > Read it before: adding a crate, a capability, or a module boundary.
-> Last verified: 2026-12-21.
+> Last verified: 2026-12-27.
 
 PanBan has two user interfaces over one user-local daemon. CLI and Desktop
 consume the same operations; no client writes the shared SQLite database or
@@ -23,29 +23,28 @@ apps/desktop           panban-desktop: GPUI bootstrap, updater, bundled helper
   +--> panban-state    Desktop interaction state and desktop.json
   +--> panban-client   the same daemon client
 
-panban-protocol        typed requests, responses, events, protocol/output versions
+panban-protocol        typed requests, responses, events and IPC protocol version
 panban-ipc             local UDS / Windows named pipe, bounded frames
 panban-service         Service (one-shot operations) + Session (subscriptions)
   |
   +--> panban-core     Quote, FeedHealth, MarketData, provider capabilities, clock
   +--> panban-chart    IntradayData / KlineData + normalisation
   +--> panban-watchlist Symbol / Market / Board, ordering rules
-  +--> panban-storage  SQLite, migrations, revisions, scoped caches
+  +--> panban-storage  current SQLite schema, revisions, scoped caches
 
 panban-eastmoney --+
 panban-sina      --+--> panban-http   one throttled, retrying client
 ```
 
-`crates/<x>` is `panban-<x>`; the arch guard fails when it is not. It also checks
-the direct layer edges against a fixed denylist of crates and verifies that the
-terminal has no transitive GPUI dependency. The denylist is not an allowlist: a
-new direct dependency nobody named passes the guard, so review still owns the
-full edge.
+`crates/<x>` is `panban-<x>`; the arch guard fails when it is not. It checks
+complete direct-dependency allowlists for every crate and verifies that the
+terminal has no transitive GPUI dependency. A new direct dependency fails until
+its layer edge is explicitly approved in `scripts/arch-guard.sh`.
 
 ## Daemon ownership and lifecycle
 
 - One daemon exists per user profile. `Profile::acquire_lock` is held for the
-  entire process and is acquired before migration, storage or IPC binding.
+  entire process and is acquired before schema initialization, storage or IPC binding.
 - Clients first connect, then optionally spawn the helper and wait for readiness.
   Windows uses `CreateProcessW` with handle inheritance disabled so the daemon
   cannot inherit a caller's captured pipe handles. The daemon owns its optional
@@ -70,6 +69,11 @@ full edge.
 - `Service` handles one-shot work. `Session` merges quote subscriptions by symbol
   and uses the shortest allowed interval. All clients see the same QuoteBook and
   FeedHealth. A one-shot query may reuse data satisfying its freshness policy.
+  Each source is initialized at most once and retained by `Service`, so search,
+  temporary queries and source switches share HTTP throttling and provider caches.
+- Desktop quote updates arrive only through daemon snapshots and subscription
+  events. Polling, failure backoff and feed health belong to `Session`; Desktop
+  only supplies its visibility-dependent subscription cadence.
 - Shutdown rejects new work and drains accepted work with a five-second bound.
   Client lifecycle does not own the daemon. Both platforms stage an update
   without changing the running app. Before applying it, Desktop drops its own
@@ -92,7 +96,7 @@ entry. Desktop updates keep the same helper version and registration path.
 | Data | Owner | Persistence |
 | ---- | ----- | ----------- |
 | Watchlist, shared source, refresh cadence | daemon | `panban.sqlite3` with domain revisions |
-| Quote/chart caches | daemon | source/symbol/timeframe/adjustment-scoped tables |
+| Quote/chart caches | daemon | source/symbol/adjustment/trade-date-scoped tables |
 | Desktop window geometry and native visual settings | `panban-state` | `desktop.json`, atomic temporary-file replacement |
 | IPC endpoint, daemon lock and stop marker | daemon/client | profile `run/` and lifecycle files |
 
@@ -113,16 +117,21 @@ to its generation, source and request token, so an older reply cannot land over
 newer data.
 Mock data is explicit and never silently replaces a provider failure in normal CLI use.
 
-Migration reads `user_version` only after `BEGIN IMMEDIATE`. Dry-run instead uses
-`VACUUM INTO` on a consistent copy and does not require the running daemon's
-profile lock. A future schema is rejected, and a running incompatible client is
-refused at handshake rather than allowed to write old data.
+Desktop groups daemon source/capabilities, connection bookkeeping and quote data
+into separate internal state values; views use read-only selectors. Runtime SQLite
+operations execute on Tokio's blocking pool, while the existing Service lock
+preserves business revision ordering.
+
+The current schema is installed once under `BEGIN IMMEDIATE`. `user_version` is
+checked before WAL or any other write PRAGMA and checked again inside that
+transaction. Older and future schemas are rejected without modifying the file;
+resetting local data is explicit. Protocol mismatches are refused at handshake.
 
 ## GPUI view invariants
 
 | Invariant | Enforced by |
 | --------- | ----------- |
-| Views have no direct SQLite, HTTP or updater dependency | `panban-ui` direct deps; the guard checks only its denylist (`state` links the updater) |
+| Views have no direct SQLite, HTTP or updater dependency | complete `panban-ui` direct-dependency allowlist (`state` links the updater) |
 | `core` never sees a transport | providers implement `MarketData` from outside |
 | `platform` never sees GPUI | it depends on `raw-window-handle`, not GPUI |
 | A view has no platform branches | no `#[cfg(target_os)]` in `crates/ui` |
@@ -136,11 +145,10 @@ refused at handshake rather than allowed to write old data.
 | Window checkpoints are durable | they advance only after the atomic Desktop write succeeds |
 
 The `Enforced by` column names the mechanism that usually catches a regression,
-not a proof. `scripts/arch-guard.sh` is a denylist of named crates and a few
-greps: its window-attribute check greps only for `WindowController`, while
-`crates/ui/src/window_shell.rs::adopt` calls `NativeWindow::make_frameless`
-directly before handing the window to `state`. A different native call or a new
-direct dependency can pass the guard, so review still owns the table.
+not a proof. `scripts/arch-guard.sh` uses complete direct-dependency allowlists
+and restricts native window handling in views to `window_shell.rs`. That module
+only adopts the handle and applies common chrome before handing it to `state`;
+runtime attributes remain in `state::shell`.
 
 ## UI capability ownership
 

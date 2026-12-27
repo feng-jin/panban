@@ -20,11 +20,14 @@ pub struct Profile {
 impl Profile {
     pub fn new(root: impl Into<PathBuf>) -> io::Result<Self> {
         let profile = Self { root: root.into() };
+        let root_existed = profile.root.try_exists()?;
         std::fs::create_dir_all(profile.run_dir())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(profile.root(), std::fs::Permissions::from_mode(0o700))?;
+            if !root_existed {
+                std::fs::set_permissions(&profile.root, std::fs::Permissions::from_mode(0o700))?;
+            }
             std::fs::set_permissions(profile.run_dir(), std::fs::Permissions::from_mode(0o700))?;
         }
         Ok(profile)
@@ -234,6 +237,33 @@ mod tests {
         let second = Profile::new(directory.path().join("second")).unwrap();
         assert_ne!(first.database_path(), second.database_path());
         assert_ne!(first.lock_path(), second.lock_path());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_profile_root_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("existing");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let profile = Profile::new(&root).unwrap();
+
+        assert_eq!(profile.root(), root);
+        assert_eq!(
+            std::fs::metadata(root).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            std::fs::metadata(profile.run_dir())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
     }
 
     #[test]

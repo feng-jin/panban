@@ -128,9 +128,9 @@ fn older_shared_settings_cannot_replace_a_newer_revision() {
         ));
     });
     app.update(&mut cx, |app, _| {
-        assert_eq!(app.data_source, panban_core::DataSource::Eastmoney);
+        assert_eq!(app.shared.source, panban_core::DataSource::Eastmoney);
         assert_eq!(app.settings.refresh_secs, 10);
-        assert_eq!(app.settings_revision, 2);
+        assert_eq!(app.shared.revision, 2);
     });
 }
 
@@ -139,12 +139,12 @@ fn stale_quote_metadata_is_visible_in_feed_status() {
     let mut cx = TestAppContext::single();
     let (_directory, app) = headless(&mut cx);
     app.update(&mut cx, |app, _| {
-        app.health = panban_core::FeedHealth {
+        app.quote.health = panban_core::FeedHealth {
             last_success_ms: Some(panban_core::clock::now_ms()),
             market_open: true,
             ..Default::default()
         };
-        app.quote_stale = true;
+        app.quote.stale = true;
         assert_eq!(app.feed_status(), panban_core::FeedStatus::Stale);
     });
 }
@@ -621,7 +621,12 @@ fn partial_refresh_keeps_only_the_missing_symbol_dimmed_until_a_real_update() {
         stale: false,
     };
     app.update(&mut cx, |app, cx| {
-        assert!(app.watchlist_loaded);
+        assert!(app.connection.watchlist_loaded);
+        app.quote.health = panban_core::FeedHealth {
+            last_success_ms: Some(now),
+            market_open: true,
+            ..Default::default()
+        };
         app.apply_quote_batch(
             batch(vec![quote(&first, 41.), quote(&second, 39.)], false),
             cx,
@@ -630,7 +635,7 @@ fn partial_refresh_keeps_only_the_missing_symbol_dimmed_until_a_real_update() {
         assert_eq!(app.quote_warning(&first.symbol), None);
         assert_eq!(app.quote_warning(&second.symbol), Some("延迟"));
         assert_eq!(app.feed_summary(), "1 只延迟");
-        assert_eq!(app.quotes.get(&second.symbol).unwrap().last, 39.);
+        assert_eq!(app.quote.book.get(&second.symbol).unwrap().last, 39.);
         app.apply_quote_batch(
             batch(vec![quote(&first, 42.), quote(&second, 39.)], true),
             cx,
@@ -641,9 +646,9 @@ fn partial_refresh_keeps_only_the_missing_symbol_dimmed_until_a_real_update() {
             cx,
         );
         assert_eq!(app.quote_warning(&second.symbol), None);
-        app.connection_error = Some("离线".into());
+        app.connection.error = Some("离线".into());
         assert_eq!(app.quote_warning(&first.symbol), Some("旧价"));
-        assert_eq!(app.quotes.get(&second.symbol).unwrap().last, 40.);
+        assert_eq!(app.quote.book.get(&second.symbol).unwrap().last, 40.);
     });
 }
 
@@ -671,12 +676,12 @@ fn a_failed_first_snapshot_shows_retry_and_cannot_open_an_empty_palette() {
     let (_directory, app) = headless(&mut cx);
     app.update(&mut cx, |app, cx| {
         assert_eq!(app.feed_summary(), "读取自选…");
-        app.connection_error = Some("离线".into());
+        app.connection.error = Some("离线".into());
         assert_eq!(app.feed_summary(), "自选加载失败");
         assert!(!app.can_open_search());
         app.open_search_from_command(cx);
         assert!(app.take_ui_request().is_none());
-        app.connection_error = None;
+        app.connection.error = None;
         app.apply_watchlist_snapshot(snapshot(1, vec![]), cx);
         assert_eq!(app.feed_summary(), "暂无自选");
         assert!(app.can_open_search());

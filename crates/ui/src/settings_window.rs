@@ -640,14 +640,14 @@ impl SettingsWindow {
     fn feed_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
         let settings = app.settings.clone();
-        let data_source = app.data_source;
+        let data_source = app.data_source();
         let mock_mode = app.is_mock();
         let error = app
-            .connection_error
-            .clone()
+            .connection_error()
+            .map(str::to_owned)
             .or_else(|| app.source_error.clone());
         let status = app.feed_summary();
-        let refreshed = format!("{} · {}", status, app.last_update_label);
+        let refreshed = format!("{} · {}", status, app.last_update_label());
         let refresh_chips = self.chips(
             "refresh-options",
             REFRESH_CHOICES
@@ -807,11 +807,10 @@ impl SettingsWindow {
 
     fn about_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
-        let install_supported = PanBanApp::can_self_update();
         let update_busy = app.update.is_busy();
         let update_action = match &app.update {
-            panban_state::UpdateStatus::Available { .. } if install_supported => "下载并更新",
-            panban_state::UpdateStatus::ReadyToRestart { .. } if install_supported => "重启并更新",
+            panban_state::UpdateStatus::Available { .. } => "下载并更新",
+            panban_state::UpdateStatus::ReadyToRestart { .. } => "重启并更新",
             panban_state::UpdateStatus::Checking => "检查中…",
             panban_state::UpdateStatus::Downloading { .. } => "下载中…",
             panban_state::UpdateStatus::Restarting { .. } => "正在重启…",
@@ -822,12 +821,7 @@ impl SettingsWindow {
             panban_state::UpdateStatus::Checking => ("检查中…".into(), cx.theme().muted_foreground),
             panban_state::UpdateStatus::UpToDate => ("已是最新".into(), cx.theme().foreground),
             panban_state::UpdateStatus::Available { version, .. } => {
-                let text = if install_supported {
-                    format!("{version} 可用")
-                } else {
-                    format!("{version} 可用，请从发布页手动更新")
-                };
-                (text, cx.theme().primary)
+                (format!("{version} 可用"), cx.theme().primary)
             }
             panban_state::UpdateStatus::Downloading { version } => {
                 (format!("正在准备 {version}…"), cx.theme().muted_foreground)
@@ -910,11 +904,7 @@ impl SettingsWindow {
                 .text_color(update_color)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.app.update(cx, |app, cx| match &app.update {
-                        panban_state::UpdateStatus::Available { .. }
-                            if PanBanApp::can_self_update() =>
-                        {
-                            app.download_and_stage(cx)
-                        }
+                        panban_state::UpdateStatus::Available { .. } => app.download_and_stage(cx),
                         panban_state::UpdateStatus::ReadyToRestart { .. } => {
                             app.relaunch_after_update(cx)
                         }

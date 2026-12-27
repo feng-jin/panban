@@ -5412,18 +5412,21 @@ dependencies = [
 name = "panban"
 version = "0.9.1"
 dependencies = [
- "futures-lite",
  "gpui-kit",
  "panban-client",
  "panban-core",
+ "panban-daemon",
  "panban-eastmoney",
  "panban-ipc",
  "panban-platform",
+ "panban-protocol",
+ "panban-service",
  "panban-sina",
  "panban-state",
  "panban-ui",
  "panban-watchlist",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -5455,7 +5458,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -5493,6 +5495,7 @@ name = "panban-daemon"
 version = "0.9.1"
 dependencies = [
  "futures-util",
+ "panban-chart",
  "panban-core",
  "panban-ipc",
  "panban-protocol",
@@ -5631,7 +5634,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]

@@ -10,12 +10,11 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use panban_chart::{Adjustment, IntradayData, KlineData};
-use panban_core::clock::now_ms;
+use panban_core::{DataSource, backoff_interval, clock::now_ms};
 use panban_watchlist::Symbol;
 use tracing::warn;
 
 use crate::PanBanApp;
-use crate::quotes::poll_interval;
 
 /// A daily series is refreshed at most this often while its chart is open.
 const KLINE_REFRESH: Duration = Duration::from_secs(30);
@@ -51,6 +50,43 @@ impl<T> LoadState<T> {
             LoadState::Failed(message) => Some(message),
             _ => None,
         }
+    }
+}
+
+fn apply_series_result<T: Clone>(
+    state: &mut LoadState<T>,
+    warning: &mut Option<String>,
+    result: Result<panban_protocol::ChartBatch<T>, panban_client::ClientError>,
+    source: DataSource,
+    label: &str,
+) {
+    match result {
+        Ok(batch) if batch.source == source => {
+            *state = LoadState::Ready(batch.data);
+            *warning = batch.warning;
+        }
+        Ok(_) => apply_series_error(
+            state,
+            warning,
+            format!("daemon 返回了其他数据源的{label}数据"),
+            label,
+        ),
+        Err(error) => apply_series_error(state, warning, error.to_string(), label),
+    }
+}
+
+fn apply_series_error<T: Clone>(
+    state: &mut LoadState<T>,
+    warning: &mut Option<String>,
+    message: String,
+    label: &str,
+) {
+    if let Some(data) = state.ready().cloned() {
+        *state = LoadState::Ready(data);
+        *warning = Some(format!("{label}刷新失败：{message}"));
+    } else {
+        *state = LoadState::Failed(message);
+        *warning = None;
     }
 }
 
@@ -107,7 +143,7 @@ impl RefreshGate {
 
 /// True when a series may be fetched again: before the first attempt, or once
 /// the period has passed since the last attempt, stretched by consecutive
-/// failures (see [`poll_interval`]).
+/// failures (see [`backoff_interval`]).
 pub(crate) fn refresh_due(
     now: i64,
     last_attempt_ms: Option<i64>,
@@ -117,7 +153,7 @@ pub(crate) fn refresh_due(
     match last_attempt_ms {
         None => true,
         Some(last) => {
-            now.saturating_sub(last) >= poll_interval(period, false, failures).as_millis() as i64
+            now.saturating_sub(last) >= backoff_interval(period, failures).as_millis() as i64
         }
     }
 }
@@ -131,7 +167,6 @@ pub struct DetailState {
     pub kline: LoadState<KlineData>,
     pub intraday_warning: Option<String>,
     pub kline_warning: Option<String>,
-    pub kline_loaded_at: Option<i64>,
     pub generation: u64,
     /// Request bookkeeping for the two series; kept per series so one refresh
     /// cannot invalidate the other's in-flight response.
@@ -149,7 +184,6 @@ impl Default for DetailState {
             kline: LoadState::Idle,
             intraday_warning: None,
             kline_warning: None,
-            kline_loaded_at: None,
             generation: 0,
             intraday_refresh: RefreshGate::default(),
             kline_refresh: RefreshGate::default(),
@@ -162,11 +196,11 @@ impl PanBanApp {
         let changed = self.detail.symbol.as_ref() != Some(&symbol);
         self.detail.symbol = Some(symbol);
         if changed {
+            self.detail.generation = self.detail.generation.wrapping_add(1);
             self.detail.intraday = LoadState::Idle;
             self.detail.kline = LoadState::Idle;
             self.detail.intraday_warning = None;
             self.detail.kline_warning = None;
-            self.detail.kline_loaded_at = None;
             // Resetting the tokens drops any response still in flight for the
             // old symbol instead of letting it land on the new one.
             self.detail.intraday_refresh = RefreshGate::default();
@@ -176,7 +210,7 @@ impl PanBanApp {
         // detail window open. Fetching then spends provider quota for a chart
         // nobody can see; the window asks for its initial load when it exists.
         if self.shell.detail().is_some() {
-            self.load_detail(cx);
+            self.ensure_detail_loaded(cx);
         }
         cx.notify();
     }
@@ -191,17 +225,9 @@ impl PanBanApp {
         if self.detail.symbol.is_none() {
             return;
         }
-        let now = now_ms();
-        let needs_intraday = !matches!(self.detail.intraday, LoadState::Ready(_))
-            || self
-                .detail
-                .intraday_refresh
-                .due(now, self.refresh_interval());
-        let needs_kline = self.detail.tab == DetailTab::Kline
-            && (!matches!(self.detail.kline, LoadState::Ready(_))
-                || self.detail.kline_refresh.due(now, KLINE_REFRESH));
-        if needs_intraday || needs_kline {
-            self.load_detail(cx);
+        match self.detail.tab {
+            DetailTab::Intraday => self.refresh_intraday(false, cx),
+            DetailTab::Kline => self.refresh_kline(false, cx),
         }
     }
 
@@ -210,28 +236,17 @@ impl PanBanApp {
             return;
         }
         self.detail.tab = tab;
-        match tab {
-            DetailTab::Kline => {
-                if matches!(self.detail.kline, LoadState::Idle) {
-                    self.detail.kline = LoadState::Loading;
-                }
-                self.load_kline(cx);
-            }
-            DetailTab::Intraday => {
-                // Switching back after the close has no chart-loop tick to
-                // wait for, so refresh here when the cadence says it is due.
-                self.refresh_intraday_if_open(false, cx);
-            }
-        }
+        self.ensure_detail_loaded(cx);
         cx.notify();
     }
 
     fn requested_adjustment(&self) -> Adjustment {
         let requested = self.detail.adjustment;
-        if self.source_capabilities.adjustments.contains(&requested) {
+        if self.shared.capabilities.adjustments.contains(&requested) {
             requested
         } else {
-            self.source_capabilities
+            self.shared
+                .capabilities
                 .adjustments
                 .first()
                 .copied()
@@ -239,154 +254,15 @@ impl PanBanApp {
         }
     }
 
-    fn load_detail(&mut self, cx: &mut Context<Self>) {
-        let Some(symbol) = self.detail.symbol.clone() else {
-            return;
-        };
-        self.detail.generation = self.detail.generation.wrapping_add(1);
-        let generation = self.detail.generation;
-        let source = self.data_source;
-        self.detail.intraday = LoadState::Loading;
-        self.detail.intraday_warning = None;
-        let load_kline = self.detail.tab == DetailTab::Kline;
-        if load_kline {
-            if matches!(self.detail.kline, LoadState::Idle) {
-                self.detail.kline = LoadState::Loading;
-            }
-            self.detail.kline_warning = None;
-        }
-        let client = self.client.clone();
-        let adjustment = self.requested_adjustment();
-        // This generation supersedes anything still in flight for the old
-        // symbol/source/tab; cancel it before starting the new requests so a
-        // stale response cannot keep `in_flight` stuck or land later.
-        self.detail.intraday_refresh.cancel();
-        self.detail.kline_refresh.cancel();
-        let intraday_token = self.detail.intraday_refresh.begin();
-        let kline_token = load_kline.then(|| self.detail.kline_refresh.begin());
-        cx.spawn(async move |this, cx| {
-            let intraday = client.intraday(symbol.clone(), Some(source)).await;
-            let kline = if load_kline {
-                Some(client.kline(symbol, 240, adjustment, Some(source)).await)
-            } else {
-                None
-            };
-            let _ = this.update(cx, |this, cx| {
-                if this.detail.generation != generation || this.data_source != source {
-                    return;
-                }
-                let now = now_ms();
-                let intraday_ok = matches!(&intraday, Ok(batch) if batch.source == source);
-                if this
-                    .detail
-                    .intraday_refresh
-                    .settle(intraday_token, now, intraday_ok)
-                {
-                    this.detail.intraday = match intraday {
-                        Ok(batch) if batch.source == source => {
-                            this.detail.intraday_warning = batch.warning;
-                            LoadState::Ready(batch.data)
-                        }
-                        Ok(_) => {
-                            this.detail.intraday_warning = None;
-                            LoadState::Failed("daemon 返回了其他数据源的分时数据".into())
-                        }
-                        Err(error) => {
-                            warn!(%error, "failed to load intraday data");
-                            this.detail.intraday_warning = None;
-                            LoadState::Failed(error.to_string())
-                        }
-                    };
-                }
-                if let Some(kline) = kline {
-                    let kline_ok = matches!(&kline, Ok(batch) if batch.source == source);
-                    if let Some(token) = kline_token
-                        && this.detail.kline_refresh.settle(token, now, kline_ok)
-                    {
-                        this.detail.kline = match kline {
-                            Ok(batch) if batch.source == source => {
-                                this.detail.kline_warning = batch.warning;
-                                this.detail.kline_loaded_at = Some(now);
-                                LoadState::Ready(batch.data)
-                            }
-                            Ok(_) => {
-                                this.detail.kline_warning = None;
-                                LoadState::Failed("daemon 返回了其他数据源的日K数据".into())
-                            }
-                            Err(error) => {
-                                warn!(%error, "failed to load daily bars");
-                                this.detail.kline_warning = None;
-                                LoadState::Failed(error.to_string())
-                            }
-                        };
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn load_kline(&mut self, cx: &mut Context<Self>) {
-        let Some(symbol) = self.detail.symbol.clone() else {
-            return;
-        };
-        // Switching tabs back and forth must not stack a second request on top
-        // of the one already in flight for this series.
-        if self.detail.kline_refresh.in_flight {
-            return;
-        }
-        let generation = self.detail.generation;
-        let source = self.data_source;
-        let client = self.client.clone();
-        let adjustment = self.requested_adjustment();
-        if !matches!(self.detail.kline, LoadState::Ready(_)) {
-            self.detail.kline = LoadState::Loading;
-        }
-        self.detail.kline_warning = None;
-        let token = self.detail.kline_refresh.begin();
-        cx.spawn(async move |this, cx| {
-            let result = client.kline(symbol, 240, adjustment, Some(source)).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.detail.generation != generation || this.data_source != source {
-                    return;
-                }
-                let now = now_ms();
-                let success = matches!(&result, Ok(batch) if batch.source == source);
-                if !this.detail.kline_refresh.settle(token, now, success) {
-                    return;
-                }
-                match result {
-                    Ok(batch) if batch.source == source => {
-                        this.detail.kline_warning = batch.warning;
-                        this.detail.kline = LoadState::Ready(batch.data);
-                        this.detail.kline_loaded_at = Some(now);
-                    }
-                    Ok(_) => {
-                        this.detail.kline_warning = Some("daemon 返回了其他数据源的日K数据".into());
-                    }
-                    Err(error) => {
-                        warn!(%error, "failed to refresh daily bars");
-                        if let Some(data) = this.detail.kline.ready().cloned() {
-                            this.detail.kline_warning = Some(format!("日K刷新失败：{error}"));
-                            this.detail.kline = LoadState::Ready(data);
-                        } else {
-                            this.detail.kline = LoadState::Failed(error.to_string());
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(crate) fn refresh_kline_if_open(&mut self, force: bool, cx: &mut Context<Self>) {
-        if self.shell.detail().is_none()
-            || self.detail.tab != DetailTab::Kline
-            || self.detail.symbol.is_none()
-        {
+        if self.shell.detail().is_none() {
+            return;
+        }
+        self.refresh_kline(force, cx);
+    }
+
+    fn refresh_kline(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.detail.tab != DetailTab::Kline || self.detail.symbol.is_none() {
             return;
         }
         if self.detail.kline_refresh.in_flight {
@@ -398,9 +274,6 @@ impl PanBanApp {
             // is rejected by the token check.
             self.detail.kline_refresh.cancel();
         }
-        if !force && matches!(self.detail.kline, LoadState::Loading | LoadState::Idle) {
-            return;
-        }
         let now = now_ms();
         if !force && !self.detail.kline_refresh.due(now, KLINE_REFRESH) {
             return;
@@ -409,9 +282,13 @@ impl PanBanApp {
             return;
         };
         let generation = self.detail.generation;
-        let source = self.data_source;
+        let source = self.shared.source;
         let client = self.client.clone();
         let adjustment = self.requested_adjustment();
+        if !matches!(self.detail.kline, LoadState::Ready(_)) {
+            self.detail.kline = LoadState::Loading;
+        }
+        self.detail.kline_warning = None;
         let token = self.detail.kline_refresh.begin();
         cx.spawn(async move |this, cx| {
             let result = client.kline(symbol, 240, adjustment, Some(source)).await;
@@ -419,7 +296,7 @@ impl PanBanApp {
                 // Do not check the active tab here: the data is still valid for
                 // this symbol, and returning before settle() would leave the
                 // gate in flight forever after a tab switch.
-                if this.detail.generation != generation || this.data_source != source {
+                if this.detail.generation != generation || this.shared.source != source {
                     return;
                 }
                 let now = now_ms();
@@ -427,20 +304,16 @@ impl PanBanApp {
                 if !this.detail.kline_refresh.settle(token, now, success) {
                     return;
                 }
-                match result {
-                    Ok(batch) if batch.source == source => {
-                        this.detail.kline_warning = batch.warning;
-                        this.detail.kline = LoadState::Ready(batch.data);
-                        this.detail.kline_loaded_at = Some(now);
-                    }
-                    Ok(_) => {
-                        this.detail.kline_warning = Some("daemon 返回了其他数据源的日K数据".into());
-                    }
-                    Err(error) => {
-                        warn!(%error, "failed to refresh the daily chart");
-                        this.detail.kline_warning = Some(format!("日K刷新失败：{error}"));
-                    }
+                if let Err(error) = &result {
+                    warn!(%error, "failed to refresh the daily chart");
                 }
+                apply_series_result(
+                    &mut this.detail.kline,
+                    &mut this.detail.kline_warning,
+                    result,
+                    source,
+                    "日K",
+                );
                 cx.notify();
             });
         })
@@ -448,10 +321,14 @@ impl PanBanApp {
     }
 
     pub(crate) fn refresh_intraday_if_open(&mut self, force: bool, cx: &mut Context<Self>) {
-        if self.shell.detail().is_none()
-            || self.detail.tab != DetailTab::Intraday
-            || self.detail.symbol.is_none()
-        {
+        if self.shell.detail().is_none() {
+            return;
+        }
+        self.refresh_intraday(force, cx);
+    }
+
+    fn refresh_intraday(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.detail.tab != DetailTab::Intraday || self.detail.symbol.is_none() {
             return;
         }
         if self.detail.intraday_refresh.in_flight {
@@ -459,9 +336,6 @@ impl PanBanApp {
                 return;
             }
             self.detail.intraday_refresh.cancel();
-        }
-        if !force && self.detail.intraday.is_loading() {
-            return;
         }
         let now = now_ms();
         if !force
@@ -476,14 +350,18 @@ impl PanBanApp {
             return;
         };
         let generation = self.detail.generation;
-        let source = self.data_source;
+        let source = self.shared.source;
         let client = self.client.clone();
+        if !matches!(self.detail.intraday, LoadState::Ready(_)) {
+            self.detail.intraday = LoadState::Loading;
+        }
+        self.detail.intraday_warning = None;
         let token = self.detail.intraday_refresh.begin();
         cx.spawn(async move |this, cx| {
             let result = client.intraday(symbol, Some(source)).await;
             let _ = this.update(cx, |this, cx| {
                 // See the K-line handler: a tab switch must not strand the gate.
-                if this.detail.generation != generation || this.data_source != source {
+                if this.detail.generation != generation || this.shared.source != source {
                     return;
                 }
                 let now = now_ms();
@@ -491,20 +369,16 @@ impl PanBanApp {
                 if !this.detail.intraday_refresh.settle(token, now, success) {
                     return;
                 }
-                match result {
-                    Ok(batch) if batch.source == source => {
-                        this.detail.intraday_warning = batch.warning;
-                        this.detail.intraday = LoadState::Ready(batch.data);
-                    }
-                    Ok(_) => {
-                        this.detail.intraday_warning =
-                            Some("daemon 返回了其他数据源的分时数据".into());
-                    }
-                    Err(error) => {
-                        warn!(%error, "background intraday refresh failed");
-                        this.detail.intraday_warning = Some(format!("分时刷新失败：{error}"));
-                    }
+                if let Err(error) = &result {
+                    warn!(%error, "failed to refresh intraday data");
                 }
+                apply_series_result(
+                    &mut this.detail.intraday,
+                    &mut this.detail.intraday_warning,
+                    result,
+                    source,
+                    "分时",
+                );
                 cx.notify();
             });
         })
@@ -515,7 +389,7 @@ impl PanBanApp {
 #[cfg(test)]
 mod tests {
     use super::{LoadState, RefreshGate, refresh_due};
-    use crate::quotes::poll_interval;
+    use panban_core::backoff_interval;
     use std::time::Duration;
 
     #[test]
@@ -537,8 +411,8 @@ mod tests {
         // Further failures are capped at the quote-poll ceiling of 300s.
         assert!(!refresh_due(309_999, Some(10_000), 4, period));
         assert!(refresh_due(310_000, Some(10_000), 4, period));
-        assert_eq!(poll_interval(period, false, 4), Duration::from_secs(300));
-        assert_eq!(poll_interval(period, false, 3), Duration::from_secs(90));
+        assert_eq!(backoff_interval(period, 4), Duration::from_secs(300));
+        assert_eq!(backoff_interval(period, 3), Duration::from_secs(90));
     }
 
     #[test]
@@ -585,6 +459,45 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_refresh_keeps_ready_data_but_a_failed_first_load_is_an_error() {
+        use super::apply_series_result;
+        use panban_chart::{Adjustment, KlineData};
+        use panban_client::ClientError;
+        use panban_protocol::ErrorCode;
+        use panban_watchlist::{Market, Symbol};
+
+        let data = KlineData {
+            symbol: Symbol::new("600519", Market::Shanghai),
+            adjustment: Adjustment::None,
+            bars: Vec::new(),
+        };
+        let error = || ClientError::new(ErrorCode::Unavailable, "offline");
+        let mut state = LoadState::Ready(data.clone());
+        let mut warning = None;
+        apply_series_result(
+            &mut state,
+            &mut warning,
+            Err(error()),
+            panban_core::DataSource::Sina,
+            "日K",
+        );
+        assert_eq!(state.ready(), Some(&data));
+        assert!(warning.is_some_and(|message| message.contains("offline")));
+
+        let mut state: LoadState<KlineData> = LoadState::Idle;
+        let mut warning = None;
+        apply_series_result(
+            &mut state,
+            &mut warning,
+            Err(error()),
+            panban_core::DataSource::Sina,
+            "日K",
+        );
+        assert!(matches!(state, LoadState::Failed(_)));
+        assert!(warning.is_none());
+    }
+
+    #[test]
     fn opening_detail_without_a_window_defers_the_load_until_the_view_asks() {
         use super::PanBanApp;
         use gpui_kit::{AppContext as _, TestAppContext};
@@ -602,6 +515,26 @@ mod tests {
             // A view calls this only after its detail window attached itself.
             app.ensure_detail_loaded(cx);
             assert!(matches!(app.detail.intraday, LoadState::Loading));
+        });
+    }
+
+    #[test]
+    fn the_daily_tab_loads_only_the_daily_series() {
+        use super::{DetailTab, PanBanApp};
+        use gpui_kit::{AppContext as _, TestAppContext};
+        use panban_watchlist::{Market, Symbol};
+
+        let mut cx = TestAppContext::single();
+        let directory = tempfile::tempdir().expect("profile directory");
+        let profile = panban_ipc::Profile::new(directory.path()).expect("profile");
+        let app = cx.new(|cx| PanBanApp::assemble(panban_client::Client::new(profile), None, cx));
+        app.update(&mut cx, |app, cx| {
+            app.open_detail(Symbol::new("600519", Market::Shanghai), cx);
+            app.select_detail_tab(DetailTab::Kline, cx);
+            assert!(matches!(app.detail.intraday, LoadState::Idle));
+            assert!(matches!(app.detail.kline, LoadState::Loading));
+            assert!(app.detail.kline_refresh.in_flight);
+            assert!(!app.detail.intraday_refresh.in_flight);
         });
     }
 }

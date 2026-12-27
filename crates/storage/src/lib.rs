@@ -1,9 +1,7 @@
 //! Daemon-owned SQLite persistence: watchlist, shared settings and chart caches.
 //!
-//! Migrations are explicit and versioned with `PRAGMA user_version` so a
-//! schema change is a numbered step instead of a best-effort `CREATE TABLE IF
-//! NOT EXISTS` soup. The database is a local file in the platform config
-//! directory; there is no database service.
+//! The current schema is installed in one transaction. Older schemas are
+//! rejected without modifying the file; reset the local profile to start fresh.
 
 use std::path::Path;
 
@@ -11,11 +9,8 @@ use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_watchlist::{Market, Symbol, WatchItem};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
-use tracing::debug;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 3;
-/// Bump when cached payloads change shape; old rows are then ignored.
-pub const CACHE_PAYLOAD_VERSION: i64 = 1;
+pub const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -27,25 +22,14 @@ pub enum StorageError {
     Corrupt(String),
     #[error("数据已在其他客户端变化，请重新加载后重试")]
     Conflict,
-    #[error("数据库版本 {0} 高于当前应用支持的版本")]
+    #[error("数据库版本 {0} 与当前应用不兼容；原文件未被修改，请重置本地数据")]
     UnsupportedVersion(i64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSettings {
     pub refresh_secs: u64,
-    pub profile_initialized: bool,
     pub data_source: String,
-}
-
-impl Default for StoredSettings {
-    fn default() -> Self {
-        Self {
-            refresh_secs: 3,
-            profile_initialized: false,
-            data_source: "sina".to_string(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -99,43 +83,27 @@ impl Store {
         Self::from_connection(conn)
     }
 
-    pub fn open_readonly(path: impl AsRef<Path>) -> Result<Self, StorageError> {
-        let conn = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.busy_timeout(std::time::Duration::from_secs(2))?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version > CURRENT_SCHEMA_VERSION {
-            return Err(StorageError::UnsupportedVersion(version));
-        }
-        Ok(Self { conn })
-    }
-
-    pub fn copy_for_migration(&self, target: &Path) -> Result<(), StorageError> {
-        let target = target.to_string_lossy().into_owned();
-        self.conn.execute("VACUUM INTO ?", params![target])?;
-        Ok(())
-    }
-
+    #[cfg(test)]
     pub fn open_in_memory() -> Result<Self, StorageError> {
         Self::from_connection(Connection::open_in_memory()?)
     }
 
     fn from_connection(conn: Connection) -> Result<Self, StorageError> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version != 0 && version != CURRENT_SCHEMA_VERSION {
+            return Err(StorageError::UnsupportedVersion(version));
+        }
         // Two instances (or a backup tool) can hold the write lock for a moment.
         // Set the timeout before WAL setup, which also takes the write lock.
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
         retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL"))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self { conn };
-        store.migrate()?;
+        store.initialize()?;
         Ok(store)
     }
 
-    /// Applies every migration while holding SQLite's write lock. Reading the
-    /// version before that lock would let two first-run processes migrate twice.
-    pub fn migrate(&mut self) -> Result<(), StorageError> {
+    fn initialize(&mut self) -> Result<(), StorageError> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let tx = loop {
             match self
@@ -150,10 +118,7 @@ impl Store {
             }
         };
         let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version > CURRENT_SCHEMA_VERSION {
-            return Err(StorageError::UnsupportedVersion(version));
-        }
-        if version < 1 {
+        if version == 0 {
             tx.execute_batch(
                 r#"
                 CREATE TABLE watchlist (
@@ -168,61 +133,20 @@ impl Store {
                     key   TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
-                CREATE TABLE window_state (
-                    name       TEXT PRIMARY KEY,
-                    x          INTEGER NOT NULL,
-                    y          INTEGER NOT NULL,
-                    width      INTEGER NOT NULL,
-                    height     INTEGER NOT NULL
-                );
-                "#,
-            )?;
-        }
-        if version < 2 {
-            tx.execute_batch(
-                r#"
-                CREATE TABLE kline_cache (
-                    symbol      TEXT    NOT NULL,
-                    adjustment  INTEGER NOT NULL,
-                    payload     TEXT    NOT NULL,
-                    fetched_at  INTEGER NOT NULL,
-                    version     INTEGER NOT NULL,
-                    PRIMARY KEY (symbol, adjustment)
-                );
-                CREATE TABLE intraday_cache (
-                    symbol      TEXT    PRIMARY KEY,
-                    payload     TEXT    NOT NULL,
-                    fetched_at  INTEGER NOT NULL,
-                    version     INTEGER NOT NULL
-                );
-                "#,
-            )?;
-        }
-        if version < 3 {
-            tx.execute_batch(
-                r#"
                 CREATE TABLE domain_state (
-                    name        TEXT    PRIMARY KEY,
-                    revision    INTEGER NOT NULL
+                    name      TEXT PRIMARY KEY,
+                    revision  INTEGER NOT NULL
                 );
-                INSERT INTO domain_state(name, revision) VALUES
-                    ('watchlist', 0), ('settings', 0);
-                DROP TABLE kline_cache;
-                DROP TABLE intraday_cache;
                 CREATE TABLE kline_cache (
                     source                  TEXT    NOT NULL,
                     symbol                  TEXT    NOT NULL,
-                    timeframe               TEXT    NOT NULL,
                     requested_adjustment    INTEGER NOT NULL,
-                    actual_adjustment       INTEGER NOT NULL,
                     coverage_start          INTEGER,
-                    coverage_end            INTEGER,
                     latest_bar_at           INTEGER,
                     bar_count               INTEGER NOT NULL,
                     payload                 TEXT    NOT NULL,
                     fetched_at              INTEGER NOT NULL,
-                    version                 INTEGER NOT NULL,
-                    PRIMARY KEY (source, symbol, timeframe, requested_adjustment)
+                    PRIMARY KEY (source, symbol, requested_adjustment)
                 );
                 CREATE TABLE intraday_cache (
                     source          TEXT    NOT NULL,
@@ -232,13 +156,24 @@ impl Store {
                     point_count     INTEGER NOT NULL,
                     payload         TEXT    NOT NULL,
                     fetched_at      INTEGER NOT NULL,
-                    version         INTEGER NOT NULL,
                     PRIMARY KEY (source, symbol, trade_date)
                 );
+                INSERT INTO domain_state(name, revision) VALUES
+                    ('watchlist', 0), ('settings', 0);
                 "#,
             )?;
+            tx.execute(
+                "INSERT INTO settings(key, value) VALUES
+                 ('data_source', ?1), ('refresh_secs', ?2)",
+                params![
+                    panban_core::DataSource::default().id(),
+                    panban_core::DEFAULT_REFRESH_SECS.to_string()
+                ],
+            )?;
+            tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+        } else if version != CURRENT_SCHEMA_VERSION {
+            return Err(StorageError::UnsupportedVersion(version));
         }
-        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(())
     }
@@ -251,33 +186,10 @@ impl Store {
 
     // ---- watchlist -------------------------------------------------------
 
-    pub fn load_watchlist(&self) -> Result<Vec<WatchItem>, StorageError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT code, market, name, added_at FROM watchlist ORDER BY position ASC")?;
-        let rows = statement.query_map([], |row| {
-            let code: String = row.get(0)?;
-            let market: String = row.get(1)?;
-            let name: String = row.get(2)?;
-            let added_at: i64 = row.get(3)?;
-            Ok((code, market, name, added_at))
-        })?;
-
-        let mut items = Vec::new();
-        for row in rows {
-            let (code, market, name, added_at) = row?;
-            let market = market_from_key(&market).ok_or_else(|| {
-                StorageError::Corrupt(format!("watchlist {code} has unknown market {market}"))
-            })?;
-            items.push(WatchItem::new(Symbol::new(code, market), name, added_at));
-        }
-        Ok(items)
-    }
-
     pub fn load_watchlist_state(&self) -> Result<WatchlistState, StorageError> {
         Ok(WatchlistState {
             revision: domain_revision(&self.conn, "watchlist")?,
-            items: self.load_watchlist()?,
+            items: watchlist_items(&self.conn)?,
         })
     }
 
@@ -419,7 +331,8 @@ impl Store {
     // ---- settings --------------------------------------------------------
 
     pub fn load_settings(&self) -> Result<StoredSettings, StorageError> {
-        let mut settings = StoredSettings::default();
+        let mut refresh_secs = None;
+        let mut data_source = None;
         let mut statement = self.conn.prepare("SELECT key, value FROM settings")?;
         let rows = statement.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -431,34 +344,34 @@ impl Store {
                     let secs = value.parse::<u64>().map_err(|error| {
                         StorageError::Corrupt(format!("refresh_secs is invalid: {error}"))
                     })?;
-                    if !(1..=60).contains(&secs) {
+                    if !(panban_core::MIN_REFRESH_SECS..=panban_core::MAX_REFRESH_SECS)
+                        .contains(&secs)
+                    {
                         return Err(StorageError::Corrupt(format!(
                             "refresh_secs is out of range: {secs}"
                         )));
                     }
-                    settings.refresh_secs = secs;
-                }
-                "profile_initialized" => {
-                    settings.profile_initialized = match value.as_str() {
-                        "true" => true,
-                        "false" => false,
-                        _ => {
-                            return Err(StorageError::Corrupt(
-                                "profile_initialized is not a boolean".into(),
-                            ));
-                        }
-                    };
+                    refresh_secs = Some(secs);
                 }
                 "data_source" => {
                     if value.trim().is_empty() {
                         return Err(StorageError::Corrupt("data_source is empty".into()));
                     }
-                    settings.data_source = value;
+                    data_source = Some(value);
                 }
-                other => debug!(key = other, "ignoring non-shared setting"),
+                other => {
+                    return Err(StorageError::Corrupt(format!(
+                        "unknown shared setting: {other}"
+                    )));
+                }
             }
         }
-        Ok(settings)
+        Ok(StoredSettings {
+            refresh_secs: refresh_secs
+                .ok_or_else(|| StorageError::Corrupt("refresh_secs is missing".into()))?,
+            data_source: data_source
+                .ok_or_else(|| StorageError::Corrupt("data_source is missing".into()))?,
+        })
     }
 
     pub fn settings_revision(&self) -> Result<u64, StorageError> {
@@ -469,15 +382,16 @@ impl Store {
         &mut self,
         source: panban_core::DataSource,
         refresh_secs: u64,
-        profile_initialized: bool,
     ) -> Result<u64, StorageError> {
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (key, value) in [
             ("data_source", source.id().to_string()),
-            ("refresh_secs", refresh_secs.clamp(1, 60).to_string()),
-            ("profile_initialized", profile_initialized.to_string()),
+            (
+                "refresh_secs",
+                panban_core::clamp_refresh_secs(refresh_secs).to_string(),
+            ),
         ] {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES(?, ?)
@@ -507,14 +421,13 @@ impl Store {
             .ok_or_else(|| StorageError::Corrupt("intraday timestamp is out of range".into()))?;
         self.conn.execute(
             "INSERT INTO intraday_cache
-             (source, symbol, trade_date, latest_point_at, point_count, payload, fetched_at, version)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             (source, symbol, trade_date, latest_point_at, point_count, payload, fetched_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(source, symbol, trade_date) DO UPDATE SET
              latest_point_at = excluded.latest_point_at,
              point_count = excluded.point_count,
              payload = excluded.payload,
-             fetched_at = excluded.fetched_at,
-             version = excluded.version
+             fetched_at = excluded.fetched_at
              WHERE (intraday_cache.latest_point_at IS NULL
                     OR excluded.latest_point_at >= intraday_cache.latest_point_at)
                AND excluded.point_count >= intraday_cache.point_count",
@@ -526,7 +439,6 @@ impl Store {
                 data.points.len() as i64,
                 payload,
                 fetched_at,
-                CACHE_PAYLOAD_VERSION
             ],
         )?;
         Ok(())
@@ -540,19 +452,19 @@ impl Store {
         max_age_ms: i64,
         now_ms: i64,
     ) -> Result<Option<CachedSeries<IntradayData>>, StorageError> {
-        let row: Option<(String, i64, i64)> = self
+        let row: Option<(String, i64)> = self
             .conn
             .query_row(
-                "SELECT payload, fetched_at, version FROM intraday_cache
+                "SELECT payload, fetched_at FROM intraday_cache
                  WHERE source = ? AND symbol = ? ORDER BY trade_date DESC LIMIT 1",
                 params![source.id(), symbol_key(symbol)],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some((payload, fetched_at, version)) = row else {
+        let Some((payload, fetched_at)) = row else {
             return Ok(None);
         };
-        if version != CACHE_PAYLOAD_VERSION || now_ms.saturating_sub(fetched_at) > max_age_ms {
+        if now_ms.saturating_sub(fetched_at) > max_age_ms {
             return Ok(None);
         }
         let data: IntradayData = serde_json::from_str(&payload)
@@ -560,8 +472,7 @@ impl Store {
         Ok(Some(CachedSeries { data, fetched_at }))
     }
 
-    /// Caches a daily series under the requested adjustment. The actual value
-    /// is recorded for diagnostics; Service rejects mismatched provider data.
+    /// Caches a daily series under its source, symbol and adjustment.
     pub fn save_kline(
         &mut self,
         source: panban_core::DataSource,
@@ -572,38 +483,30 @@ impl Store {
         let payload = serde_json::to_string(data)
             .map_err(|error| StorageError::Corrupt(format!("serialising kline cache: {error}")))?;
         let coverage_start = data.bars.first().map(|bar| bar.timestamp);
-        let coverage_end = data.bars.last().map(|bar| bar.timestamp);
         let latest_bar_at = data.bars.last().map(|bar| bar.timestamp);
         self.conn.execute(
             "INSERT INTO kline_cache
-             (source, symbol, timeframe, requested_adjustment, actual_adjustment,
-              coverage_start, coverage_end, latest_bar_at, bar_count, payload, fetched_at, version)
-             VALUES (?1, ?2, 'day', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(source, symbol, timeframe, requested_adjustment) DO UPDATE SET
-             actual_adjustment = excluded.actual_adjustment,
+             (source, symbol, requested_adjustment, coverage_start,
+              latest_bar_at, bar_count, payload, fetched_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(source, symbol, requested_adjustment) DO UPDATE SET
              coverage_start = excluded.coverage_start,
-             coverage_end = excluded.coverage_end,
              latest_bar_at = excluded.latest_bar_at,
              bar_count = excluded.bar_count,
              payload = excluded.payload,
-             fetched_at = excluded.fetched_at,
-             version = excluded.version
+             fetched_at = excluded.fetched_at
              WHERE (kline_cache.latest_bar_at IS NULL OR excluded.latest_bar_at >= kline_cache.latest_bar_at)
                AND (excluded.bar_count >= kline_cache.bar_count
-                    OR (excluded.coverage_start <= kline_cache.coverage_start
-                        AND excluded.coverage_end >= kline_cache.coverage_end))",
+                    OR excluded.coverage_start <= kline_cache.coverage_start)",
             params![
                 source.id(),
                 symbol_key(&data.symbol),
                 adjustment_key(requested),
-                adjustment_key(data.adjustment),
                 coverage_start,
-                coverage_end,
                 latest_bar_at,
                 data.bars.len() as i64,
                 payload,
                 fetched_at,
-                CACHE_PAYLOAD_VERSION
             ],
         )?;
         Ok(())
@@ -617,19 +520,19 @@ impl Store {
         max_age_ms: i64,
         now_ms: i64,
     ) -> Result<Option<CachedSeries<KlineData>>, StorageError> {
-        let row: Option<(String, i64, i64)> = self
+        let row: Option<(String, i64)> = self
             .conn
             .query_row(
-                "SELECT payload, fetched_at, version FROM kline_cache
+                "SELECT payload, fetched_at FROM kline_cache
                  WHERE source = ? AND symbol = ? AND requested_adjustment = ?",
                 params![source.id(), symbol_key(symbol), adjustment_key(adjustment)],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some((payload, fetched_at, version)) = row else {
+        let Some((payload, fetched_at)) = row else {
             return Ok(None);
         };
-        if version != CACHE_PAYLOAD_VERSION || now_ms.saturating_sub(fetched_at) > max_age_ms {
+        if now_ms.saturating_sub(fetched_at) > max_age_ms {
             return Ok(None);
         }
         let data: KlineData = serde_json::from_str(&payload)
@@ -668,8 +571,8 @@ fn bump_domain_revision(tx: &rusqlite::Transaction<'_>, name: &str) -> Result<u6
     Ok(revision.max(0) as u64)
 }
 
-fn watchlist_state(tx: &rusqlite::Transaction<'_>) -> Result<WatchlistState, StorageError> {
-    let mut statement = tx.prepare(
+fn watchlist_items(conn: &Connection) -> Result<Vec<WatchItem>, StorageError> {
+    let mut statement = conn.prepare(
         "SELECT code, market, name, added_at FROM watchlist ORDER BY position ASC, code, market",
     )?;
     let rows = statement.query_map([], |row| {
@@ -690,9 +593,13 @@ fn watchlist_state(tx: &rusqlite::Transaction<'_>) -> Result<WatchlistState, Sto
         })?;
         items.push(WatchItem::new(Symbol::new(code, market), name, added_at));
     }
+    Ok(items)
+}
+
+fn watchlist_state(tx: &rusqlite::Transaction<'_>) -> Result<WatchlistState, StorageError> {
     Ok(WatchlistState {
         revision: domain_revision(tx, "watchlist")?,
-        items,
+        items: watchlist_items(tx)?,
     })
 }
 
@@ -741,24 +648,86 @@ mod tests {
     }
 
     #[test]
-    fn migrations_are_idempotent_and_versioned() {
+    fn the_current_schema_reopens_without_changes() {
         let mut store = store();
         assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-        store.migrate().unwrap();
+        store.initialize().unwrap();
         assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
     }
 
     #[test]
-    fn a_future_schema_is_not_written_by_an_older_app() {
+    fn an_incompatible_schema_is_rejected_without_advancing_it() {
         let mut store = store();
-        store
-            .conn
-            .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
-            .unwrap();
+        for version in [CURRENT_SCHEMA_VERSION - 1, CURRENT_SCHEMA_VERSION + 1] {
+            store
+                .conn
+                .pragma_update(None, "user_version", version)
+                .unwrap();
+            assert!(matches!(
+                store.initialize(),
+                Err(StorageError::UnsupportedVersion(rejected)) if rejected == version
+            ));
+            assert_eq!(store.schema_version().unwrap(), version);
+        }
+    }
+
+    #[test]
+    fn opening_an_incompatible_file_does_not_modify_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("panban.sqlite3");
+        {
+            let store = Store::open(&path).unwrap();
+            store
+                .conn
+                .pragma_update(None, "journal_mode", "DELETE")
+                .unwrap();
+            store
+                .conn
+                .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION - 1)
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+
         assert!(matches!(
-            store.migrate(),
-            Err(StorageError::UnsupportedVersion(version)) if version == CURRENT_SCHEMA_VERSION + 1
+            Store::open(&path),
+            Err(StorageError::UnsupportedVersion(version)) if version == CURRENT_SCHEMA_VERSION - 1
         ));
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn the_current_schema_has_no_legacy_objects() {
+        let store = store();
+        let legacy_tables: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'window_state'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy_tables, 0);
+        let columns = store
+            .conn
+            .prepare("PRAGMA table_info(kline_cache)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            columns,
+            [
+                "source",
+                "symbol",
+                "requested_adjustment",
+                "coverage_start",
+                "latest_bar_at",
+                "bar_count",
+                "payload",
+                "fetched_at",
+            ]
+        );
     }
 
     #[test]
@@ -770,11 +739,11 @@ mod tests {
             item("920799", Market::Beijing, "艾融软件", 300),
         ];
         store.save_watchlist(&items).unwrap();
-        assert_eq!(store.load_watchlist().unwrap(), items);
+        assert_eq!(store.load_watchlist_state().unwrap().items, items);
 
         // Saving a shorter list replaces the old one (delete semantics).
         store.save_watchlist(&items[..1]).unwrap();
-        assert_eq!(store.load_watchlist().unwrap().len(), 1);
+        assert_eq!(store.load_watchlist_state().unwrap().items.len(), 1);
     }
 
     #[test]
@@ -788,7 +757,7 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            store.load_watchlist(),
+            store.load_watchlist_state(),
             Err(StorageError::Corrupt(_))
         ));
     }
@@ -796,25 +765,30 @@ mod tests {
     #[test]
     fn shared_settings_round_trip() {
         let mut store = store();
-        assert_eq!(store.load_settings().unwrap(), StoredSettings::default());
+        assert_eq!(
+            store.load_settings().unwrap(),
+            StoredSettings {
+                refresh_secs: panban_core::DEFAULT_REFRESH_SECS,
+                data_source: "sina".into(),
+            }
+        );
         store
-            .save_shared_settings(DataSource::Eastmoney, 10, true)
+            .save_shared_settings(DataSource::Eastmoney, 10)
             .unwrap();
         let loaded = store.load_settings().unwrap();
         assert_eq!(loaded.data_source, "eastmoney");
         assert_eq!(loaded.refresh_secs, 10);
-        assert!(loaded.profile_initialized);
     }
 
     #[test]
     fn invalid_shared_settings_are_corruption() {
-        let store = store();
         for (key, value) in [
             ("refresh_secs", "0"),
             ("refresh_secs", "not-a-number"),
-            ("profile_initialized", "yes"),
+            ("unknown_setting", "yes"),
             ("data_source", ""),
         ] {
+            let store = store();
             store
                 .conn
                 .execute(
@@ -827,10 +801,6 @@ mod tests {
                 store.load_settings(),
                 Err(StorageError::Corrupt(_))
             ));
-            store
-                .conn
-                .execute("DELETE FROM settings WHERE key = ?", params![key])
-                .unwrap();
         }
     }
 
@@ -925,25 +895,6 @@ mod tests {
     }
 
     #[test]
-    fn stale_payload_versions_are_ignored() {
-        let mut store = store();
-        let now = 1_000_000i64;
-        store
-            .save_intraday(DataSource::Sina, &sample_intraday(), now)
-            .unwrap();
-        store
-            .conn
-            .execute("UPDATE intraday_cache SET version = version + 100", [])
-            .unwrap();
-        assert!(
-            store
-                .load_intraday(DataSource::Sina, &sample_intraday().symbol, i64::MAX, now)
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
     fn pruning_removes_old_rows_only() {
         let mut store = store();
         store
@@ -1023,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_first_open_migrates_only_once() {
+    fn concurrent_first_open_initializes_only_once() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("shared.sqlite3");
         std::thread::scope(|scope| {

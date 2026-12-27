@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use panban_platform::{NativeWindow, WindowController};
+use panban_platform::NativeWindow;
 use tracing::{error, warn};
 
 use crate::{AppSettings, Frame, PanBanApp, PanelKind, StoredWindow, UiRequest};

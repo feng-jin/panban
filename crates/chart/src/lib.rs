@@ -8,8 +8,7 @@
 use panban_watchlist::Symbol;
 use serde::{Deserialize, Serialize};
 
-/// Should a K-line request return raw, forward-adjusted or back-adjusted
-/// prices? V1 defaults to forward adjustment.
+/// Should a K-line request return raw, forward-adjusted or back-adjusted prices?
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Adjustment {
     None,
@@ -19,15 +18,6 @@ pub enum Adjustment {
 }
 
 impl Adjustment {
-    /// Eastmoney `fqt` parameter value.
-    pub fn eastmoney_fqt(self) -> u8 {
-        match self {
-            Adjustment::None => 0,
-            Adjustment::Forward => 1,
-            Adjustment::Backward => 2,
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Adjustment::None => "不复权",
@@ -531,13 +521,6 @@ mod tests {
         let averages = moving_averages(&bars);
         assert_eq!(averages[0][9], Some(8.0));
         assert_eq!(averages[1][9], Some(5.5));
-    }
-
-    #[test]
-    fn adjustments_map_to_eastmoney_parameters() {
-        assert_eq!(Adjustment::None.eastmoney_fqt(), 0);
-        assert_eq!(Adjustment::Forward.eastmoney_fqt(), 1);
-        assert_eq!(Adjustment::Backward.eastmoney_fqt(), 2);
     }
 
     #[test]

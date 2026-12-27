@@ -6,7 +6,6 @@ use panban_watchlist::{Symbol, WatchItem};
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u16 = 2;
-pub const OUTPUT_VERSION: u16 = 3;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

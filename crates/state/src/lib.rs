@@ -17,7 +17,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::clock::{self, SessionState, now_ms};
-use panban_core::{DataSource, FeedHealth, QuoteBook, SearchHit};
+use panban_core::{DEFAULT_REFRESH_SECS, DataSource, FeedHealth, QuoteBook, SearchHit};
 use panban_platform::events::{self, PlatformEvent};
 use panban_platform::hotkey::{Hotkey, HotkeyHandle};
 use panban_platform::tray::TrayHandle;
@@ -38,8 +38,6 @@ pub use desktop::{DesktopSettings, DesktopStore, MAX_OPACITY, MIN_OPACITY, Store
 pub use detail::{DetailState, DetailTab, LoadState};
 pub use update::UpdateStatus;
 
-/// Default quote polling cadence while the window is visible.
-const DEFAULT_REFRESH_SECS: u64 = 3;
 /// Cadence the user can pick in settings.
 pub const REFRESH_CHOICES: [u64; 4] = [3, 5, 10, 30];
 /// A hidden widget polls at most this slowly, whatever the chosen cadence.
@@ -169,19 +167,57 @@ pub struct SearchState {
     pub generation: u64,
 }
 
+#[derive(Default)]
+struct SharedState {
+    source: DataSource,
+    capabilities: panban_protocol::SourceCapabilities,
+    mock: bool,
+    revision: u64,
+}
+
+#[derive(Default)]
+struct ConnectionState {
+    watchlist_loaded: bool,
+    error: Option<String>,
+    instance_id: Option<String>,
+    sequence: u64,
+}
+
+struct QuoteState {
+    book: QuoteBook,
+    missing: std::collections::HashSet<panban_watchlist::Symbol>,
+    health: FeedHealth,
+    fetched_at: Option<i64>,
+    stale: bool,
+    last_update_label: String,
+    session: SessionState,
+}
+
+impl QuoteState {
+    fn new(now: i64) -> Self {
+        Self {
+            book: QuoteBook::default(),
+            missing: Default::default(),
+            health: FeedHealth {
+                market_open: clock::is_market_open(now),
+                ..Default::default()
+            },
+            fetched_at: None,
+            stale: false,
+            last_update_label: "--:--:--".into(),
+            session: clock::session_state(now),
+        }
+    }
+}
+
 pub struct PanBanApp {
-    pub data_source: DataSource,
-    source_capabilities: panban_protocol::SourceCapabilities,
-    mock_mode: bool,
+    shared: SharedState,
+    connection: ConnectionState,
+    quote: QuoteState,
     /// Last failed attempt to switch sources, shown in settings.
     pub source_error: Option<String>,
     pub window_error: Option<String>,
-    pub watchlist_loaded: bool,
-    pub connection_error: Option<String>,
-    missing_quotes: std::collections::HashSet<panban_watchlist::Symbol>,
     pub watchlist: Watchlist,
-    pub quotes: QuoteBook,
-    pub health: FeedHealth,
     pub settings: AppSettings,
     /// Independent opacity for the detail window.
     pub detail_opacity: f32,
@@ -212,18 +248,11 @@ pub struct PanBanApp {
     pub autostart_error: Option<String>,
     pub cli_registration: Option<panban_platform::cli_install::CliRegistration>,
     pub cli_message: Option<String>,
-    pub last_update_label: String,
-    pub session: SessionState,
     pub stored_main_window: Option<StoredWindow>,
     pub stored_detail_window: Option<StoredWindow>,
     pub(crate) client: panban_client::Client,
     pub(crate) desktop: Option<DesktopStore>,
     pub(crate) watchlist_revision: u64,
-    settings_revision: u64,
-    daemon_instance_id: Option<String>,
-    daemon_sequence: u64,
-    quotes_fetched_at: Option<i64>,
-    quote_stale: bool,
     quote_subscription_task: Option<Task<()>>,
     window_save_task: Option<Task<()>>,
     _hotkey: Option<HotkeyHandle>,
@@ -234,6 +263,30 @@ pub struct PanBanApp {
 }
 
 impl PanBanApp {
+    pub fn data_source(&self) -> DataSource {
+        self.shared.source
+    }
+
+    pub fn quotes(&self) -> &QuoteBook {
+        &self.quote.book
+    }
+
+    pub fn connection_error(&self) -> Option<&str> {
+        self.connection.error.as_deref()
+    }
+
+    pub fn watchlist_loaded(&self) -> bool {
+        self.connection.watchlist_loaded
+    }
+
+    pub fn last_update_label(&self) -> &str {
+        &self.quote.last_update_label
+    }
+
+    pub fn session(&self) -> SessionState {
+        self.quote.session
+    }
+
     /// Builds the single daemon-backed state, then installs native entry points
     /// and starts the subscription loops.
     pub fn new(
@@ -326,20 +379,12 @@ impl PanBanApp {
 
         let now = now_ms();
         let mut app = Self {
-            data_source: DataSource::default(),
-            source_capabilities: Default::default(),
-            mock_mode: false,
+            shared: SharedState::default(),
+            connection: ConnectionState::default(),
+            quote: QuoteState::new(now),
             source_error: None,
             window_error: None,
-            watchlist_loaded: false,
-            connection_error: None,
-            missing_quotes: Default::default(),
             watchlist: Watchlist::default(),
-            quotes: QuoteBook::default(),
-            health: FeedHealth {
-                market_open: clock::is_market_open(now),
-                ..Default::default()
-            },
             settings: AppSettings::default(),
             update: UpdateStatus::Idle,
             detail_opacity: 1.0,
@@ -356,18 +401,11 @@ impl PanBanApp {
             autostart_error: None,
             cli_registration: None,
             cli_message: None,
-            last_update_label: "--:--:--".to_string(),
-            session: clock::session_state(now),
             stored_main_window: None,
             stored_detail_window: None,
             client,
             desktop,
             watchlist_revision: 0,
-            settings_revision: 0,
-            daemon_instance_id: None,
-            daemon_sequence: 0,
-            quotes_fetched_at: None,
-            quote_stale: false,
             quote_subscription_task: None,
             window_save_task: None,
             storage_error,

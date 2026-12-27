@@ -7,33 +7,18 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use panban_core::clock::{self, now_ms};
-use panban_core::{DataSource, FeedHealth, FeedStatus, QuoteBook};
+use panban_core::{DataSource, FeedHealth, FeedStatus, QuoteBook, backoff_interval};
 use panban_watchlist::Symbol;
 use tracing::{debug, warn};
 
 use crate::{DEFAULT_REFRESH_SECS, DetailState, HIDDEN_REFRESH_SECS, PanBanApp};
 
-/// Even a failing provider is retried this often, so recovery is quick.
-const MAX_BACKOFF_SECS: u64 = 300;
-
-/// How long between polls while a trading window is open.
-///
-/// A hidden window has nothing to repaint, so it keeps a floor; repeated
-/// failures back off instead of hammering a provider that is already unhappy.
-/// Outside a trading window this is not used at all - the loop sleeps to the
-/// next session edge and sends nothing.
-pub fn poll_interval(chosen: Duration, hidden: bool, failures: u32) -> Duration {
-    let interval = if hidden {
+pub fn subscription_interval(chosen: Duration, hidden: bool) -> Duration {
+    if hidden {
         chosen.max(Duration::from_secs(HIDDEN_REFRESH_SECS))
     } else {
         chosen
-    };
-    let factor = match failures {
-        0..=1 => 1,
-        2..=3 => 3,
-        _ => 10,
-    };
-    (interval * factor).min(Duration::from_secs(MAX_BACKOFF_SECS))
+    }
 }
 
 /// How often the chart loop re-checks while a trading window is open.
@@ -96,10 +81,10 @@ pub(crate) fn chart_tick(now: i64) -> ChartTick {
 
 impl PanBanApp {
     fn lost_connection(&mut self, message: String, cx: &mut Context<Self>) {
-        if self.connection_error.as_ref() != Some(&message) {
+        if self.connection.error.as_ref() != Some(&message) {
             warn!("desktop quote subscription unavailable");
         }
-        self.connection_error = Some(message);
+        self.connection.error = Some(message);
         self.sync_menu();
         cx.notify();
     }
@@ -108,8 +93,8 @@ impl PanBanApp {
     pub fn quote_warning(&self, symbol: &Symbol) -> Option<&'static str> {
         match self.feed_status() {
             FeedStatus::Offline => Some("旧价"),
-            FeedStatus::Stale | FeedStatus::Delayed if !self.quotes.is_empty() => Some("延迟"),
-            _ if self.missing_quotes.contains(symbol) => Some("延迟"),
+            FeedStatus::Stale | FeedStatus::Delayed if !self.quote.book.is_empty() => Some("延迟"),
+            _ if self.quote.missing.contains(symbol) => Some("延迟"),
             _ => None,
         }
     }
@@ -125,8 +110,8 @@ impl PanBanApp {
     /// Short status for the tray menu and feed settings. No stock names or prices.
     pub fn feed_summary(&self) -> String {
         let status = self.feed_status();
-        if !self.watchlist_loaded {
-            return if self.connection_error.is_some() {
+        if !self.connection.watchlist_loaded {
+            return if self.connection.error.is_some() {
                 "自选加载失败"
             } else {
                 "读取自选…"
@@ -143,30 +128,32 @@ impl PanBanApp {
         if delayed > 0 {
             return format!("{delayed} 只延迟");
         }
-        if self.quotes.is_empty() {
+        if self.quote.book.is_empty() {
             return "连接中…".into();
         }
         if self.is_mock() {
             return "模拟行情".into();
         }
         if status == FeedStatus::Closed {
-            self.session.label().into()
+            self.quote.session.label().into()
         } else {
             status.label().into()
         }
     }
 
     pub fn feed_status(&self) -> FeedStatus {
-        if self.connection_error.is_some() {
+        if self.connection.error.is_some() {
             return FeedStatus::Offline;
         }
-        let interval = poll_interval(
-            self.refresh_interval(),
-            self.shell.is_hidden(),
-            self.health.consecutive_failures,
+        let interval = backoff_interval(
+            subscription_interval(self.refresh_interval(), self.shell.is_hidden()),
+            self.quote.health.consecutive_failures,
         );
-        let status = self.health.status(now_ms(), interval.as_millis() as i64);
-        if self.quote_stale && matches!(status, FeedStatus::Live | FeedStatus::Delayed) {
+        let status = self
+            .quote
+            .health
+            .status(now_ms(), interval.as_millis() as i64);
+        if self.quote.stale && matches!(status, FeedStatus::Live | FeedStatus::Delayed) {
             FeedStatus::Stale
         } else {
             status
@@ -176,38 +163,11 @@ impl PanBanApp {
     /// Quote cadence chosen in settings, clamped so a bad config cannot make
     /// the app hammer a public endpoint.
     pub fn refresh_interval(&self) -> Duration {
-        Duration::from_secs(self.settings.refresh_secs.clamp(1, 60))
-    }
-
-    /// Request an immediate refresh after the watchlist or source changes.
-    pub(crate) fn request_quotes_now(&mut self, cx: &mut Context<Self>) {
-        let symbols = self.symbols();
-        if symbols.is_empty() {
-            return;
-        }
-        let client = self.client.clone();
-        cx.spawn(async move |this, cx| {
-            let result = client.quotes(symbols, None, None, false).await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(batch) => this.apply_quote_batch(batch, cx),
-                Err(error) => {
-                    let now = now_ms();
-                    this.session = clock::session_state(now);
-                    this.health.market_open = this.session.is_open();
-                    this.health.record_failure();
-                    this.source_error = Some(error.message);
-                    warn!("quote refresh failed");
-                    this.sync_menu();
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        Duration::from_secs(panban_core::clamp_refresh_secs(self.settings.refresh_secs))
     }
 
     pub fn retry_quotes(&mut self, cx: &mut Context<Self>) {
         self.source_error = None;
-        self.request_quotes_now(cx);
         self.restart_quote_subscription(cx);
         cx.notify();
     }
@@ -243,7 +203,7 @@ impl PanBanApp {
                 let requested_symbols = symbols.clone();
                 let interval = this
                     .update(cx, |app, _| {
-                        poll_interval(app.refresh_interval(), app.shell.is_hidden(), 0)
+                        subscription_interval(app.refresh_interval(), app.shell.is_hidden())
                     })
                     .unwrap_or(Duration::from_secs(DEFAULT_REFRESH_SECS));
                 let subscription = client
@@ -275,27 +235,40 @@ impl PanBanApp {
                     let event = subscription.next_event().await;
                     match event {
                         Ok(event) => {
+                            let reset_snapshot =
+                                if matches!(&event.kind, panban_protocol::EventKind::Reset) {
+                                    subscription.initial()
+                                } else {
+                                    None
+                                };
                             let restart = this
                                 .update(cx, |app, cx| {
                                     if matches!(&event.kind, panban_protocol::EventKind::Reset) {
-                                        return true;
+                                        let Some(snapshot) = reset_snapshot else {
+                                            return true;
+                                        };
+                                        app.apply_daemon_snapshot(snapshot, cx);
+                                        return !same_symbol_set(
+                                            &requested_symbols,
+                                            &app.symbols(),
+                                        );
                                     }
-                                    if app.daemon_instance_id.as_deref()
+                                    if app.connection.instance_id.as_deref()
                                         != Some(event.instance_id.as_str())
                                     {
                                         return true;
                                     }
-                                    if event.sequence <= app.daemon_sequence {
+                                    if event.sequence <= app.connection.sequence {
                                         return false;
                                     }
-                                    app.daemon_sequence = event.sequence;
+                                    app.connection.sequence = event.sequence;
                                     match event.kind {
                                         panban_protocol::EventKind::Quotes(batch) => {
                                             app.apply_quote_batch(batch, cx);
                                             false
                                         }
                                         panban_protocol::EventKind::Health(health) => {
-                                            app.health = health;
+                                            app.quote.health = health;
                                             app.sync_menu();
                                             cx.notify();
                                             false
@@ -343,22 +316,22 @@ impl PanBanApp {
         cx: &mut Context<Self>,
     ) {
         let new_instance =
-            self.daemon_instance_id.as_deref() != Some(snapshot.instance_id.as_str());
-        if !new_instance && snapshot.sequence < self.daemon_sequence {
+            self.connection.instance_id.as_deref() != Some(snapshot.instance_id.as_str());
+        if !new_instance && snapshot.sequence < self.connection.sequence {
             return;
         }
         if new_instance {
             self.watchlist_revision = 0;
-            self.settings_revision = 0;
+            self.shared.revision = 0;
         }
-        self.connection_error = None;
-        self.daemon_instance_id = Some(snapshot.instance_id);
-        self.daemon_sequence = snapshot.sequence;
-        self.source_capabilities = snapshot.capabilities;
+        self.connection.error = None;
+        self.connection.instance_id = Some(snapshot.instance_id);
+        self.connection.sequence = snapshot.sequence;
+        self.shared.capabilities = snapshot.capabilities;
         self.apply_shared_settings(snapshot.settings, cx);
         self.apply_watchlist_snapshot(snapshot.watchlist, cx);
         self.apply_quote_batch(snapshot.quotes, cx);
-        self.health = snapshot.health;
+        self.quote.health = snapshot.health;
         self.source_error = None;
         self.sync_menu();
         cx.notify();
@@ -369,25 +342,29 @@ impl PanBanApp {
         settings: panban_protocol::SharedSettings,
         cx: &mut Context<Self>,
     ) -> bool {
-        if settings.revision < self.settings_revision {
+        if settings.revision < self.shared.revision {
             return false;
         }
-        let source_changed = self.data_source != settings.source;
+        let source_changed = self.shared.source != settings.source;
         let cadence_changed = self.settings.refresh_secs != settings.refresh_secs;
-        self.settings_revision = settings.revision;
-        self.data_source = settings.source;
+        self.shared.revision = settings.revision;
+        self.shared.source = settings.source;
         self.settings.refresh_secs = settings.refresh_secs;
         if source_changed {
-            self.quotes = QuoteBook::default();
-            self.quotes_fetched_at = None;
-            self.quote_stale = false;
-            self.missing_quotes.clear();
-            self.detail = DetailState::default();
-            self.health = FeedHealth {
+            self.quote.book = QuoteBook::default();
+            self.quote.fetched_at = None;
+            self.quote.stale = false;
+            self.quote.missing.clear();
+            let generation = self.detail.generation.wrapping_add(1);
+            self.detail = DetailState {
+                generation,
+                ..DetailState::default()
+            };
+            self.quote.health = FeedHealth {
                 market_open: clock::is_market_open(now_ms()),
                 ..Default::default()
             };
-            self.last_update_label = "--:--:--".into();
+            self.quote.last_update_label = "--:--:--".into();
         }
         self.source_error = None;
         cx.notify();
@@ -423,9 +400,10 @@ impl PanBanApp {
         batch: panban_protocol::QuoteBatch,
         cx: &mut Context<Self>,
     ) {
-        if batch.source != self.data_source
+        if batch.source != self.shared.source
             || self
-                .quotes_fetched_at
+                .quote
+                .fetched_at
                 .is_some_and(|current| batch.fetched_at < current)
         {
             debug!("ignored an older or foreign-source quote batch");
@@ -438,43 +416,42 @@ impl PanBanApp {
                 .filter(|q| !q.delayed_at(batch.fetched_at))
                 .map(|q| &q.symbol)
                 .collect();
-            self.missing_quotes
+            self.quote
+                .missing
                 .retain(|symbol| self.watchlist.contains(symbol));
             for item in self.watchlist.items() {
                 let symbol = &item.symbol;
                 if !fresh.contains(symbol) {
-                    self.missing_quotes.insert(symbol.clone());
+                    self.quote.missing.insert(symbol.clone());
                 } else if !batch.cached {
-                    self.missing_quotes.remove(symbol);
+                    self.quote.missing.remove(symbol);
                 }
             }
         }
         for quote in &batch.quotes {
             self.watchlist.update_name(&quote.symbol, &quote.name);
         }
-        self.quotes.apply(batch.quotes);
-        self.data_source = batch.source;
-        self.mock_mode = batch.mock;
-        self.quote_stale = batch.stale;
+        self.quote.book.apply(batch.quotes);
+        self.shared.source = batch.source;
+        self.shared.mock = batch.mock;
+        self.quote.stale = batch.stale;
         if batch.fetched_at > 0 {
-            self.quotes_fetched_at = Some(batch.fetched_at);
-            self.session = clock::session_state(batch.fetched_at);
-            self.health.market_open = self.session.is_open();
-            self.health.record_success(batch.fetched_at);
-            self.last_update_label = clock::format_clock(batch.fetched_at);
+            self.quote.fetched_at = Some(batch.fetched_at);
+            self.quote.session = clock::session_state(batch.fetched_at);
+            self.quote.last_update_label = clock::format_clock(batch.fetched_at);
         }
         self.sync_menu();
         cx.notify();
     }
 
     pub fn is_mock(&self) -> bool {
-        self.mock_mode
+        self.shared.mock
     }
 
     /// Switches the daemon's shared source. The daemon publishes the resulting
     /// settings and a fresh subscription replaces data from the previous source.
     pub fn set_data_source(&mut self, source: DataSource, cx: &mut Context<Self>) {
-        if source == self.data_source && !self.mock_mode {
+        if source == self.shared.source && !self.shared.mock {
             return;
         }
         let client = self.client.clone();
@@ -483,7 +460,6 @@ impl PanBanApp {
             let _ = this.update(cx, |app, cx| match result {
                 Ok(settings) => {
                     app.apply_shared_settings(settings, cx);
-                    app.request_quotes_now(cx);
                     app.restart_quote_subscription(cx);
                     cx.notify();
                 }
@@ -504,7 +480,7 @@ fn same_symbol_set(left: &[Symbol], right: &[Symbol]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{chart_tick, poll_interval};
+    use super::{chart_tick, subscription_interval};
     use std::time::Duration;
 
     /// Wednesday 2026-12-02 00:00 Asia/Shanghai.
@@ -522,7 +498,7 @@ mod tests {
     fn a_visible_window_uses_the_chosen_cadence() {
         for chosen in [3u64, 5, 10, 30] {
             assert_eq!(
-                secs(poll_interval(Duration::from_secs(chosen), false, 0)),
+                secs(subscription_interval(Duration::from_secs(chosen), false)),
                 chosen
             );
         }
@@ -530,21 +506,15 @@ mod tests {
 
     #[test]
     fn a_hidden_window_keeps_its_floor() {
-        assert_eq!(secs(poll_interval(Duration::from_secs(3), true, 0)), 15);
+        assert_eq!(
+            secs(subscription_interval(Duration::from_secs(3), true)),
+            15
+        );
         // Already slower than the floor.
-        assert_eq!(secs(poll_interval(Duration::from_secs(30), true, 0)), 30);
-    }
-
-    #[test]
-    fn repeated_failures_back_off_and_recover() {
-        let chosen = Duration::from_secs(3);
-        assert_eq!(secs(poll_interval(chosen, false, 1)), 3);
-        assert_eq!(secs(poll_interval(chosen, false, 2)), 9);
-        assert_eq!(secs(poll_interval(chosen, false, 5)), 30);
-        // Capped, so a provider that comes back is noticed within minutes.
-        assert_eq!(secs(poll_interval(Duration::from_secs(60), false, 9)), 300);
-        // Backing off does not outlast the cap.
-        assert_eq!(secs(poll_interval(Duration::from_secs(30), false, 9)), 300);
+        assert_eq!(
+            secs(subscription_interval(Duration::from_secs(30), true)),
+            30
+        );
     }
 
     #[test]

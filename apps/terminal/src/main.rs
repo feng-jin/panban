@@ -9,15 +9,26 @@ use panban_service::{Provider, ProviderFactory};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     let json = cli.json
         || matches!(
             cli.command.as_ref(),
             Some(Command::Quote { jsonl: true, .. })
         );
+    if cli.command.is_none() {
+        let mut command = Cli::command();
+        let _ = command.print_help();
+        println!();
+        return ExitCode::SUCCESS;
+    }
+    if cli.command.as_ref().is_some_and(Command::is_local) {
+        init_tracing(None);
+        let command = cli.command.take().expect("command was checked above");
+        return finish(panban_cli::execute_local(command, json), json);
+    }
     let client = match cli.client() {
         Ok(client) => client,
-        Err(error) => return report(error, cli.json),
+        Err(error) => return report(error, json),
     };
     let log_path = if std::env::var_os("PANBAN_DAEMON_DEBUG").is_some()
         && matches!(
@@ -31,12 +42,7 @@ async fn main() -> ExitCode {
         None
     };
     init_tracing(log_path);
-    let Some(command) = cli.command else {
-        let mut command = Cli::command();
-        let _ = command.print_help();
-        println!();
-        return ExitCode::SUCCESS;
-    };
+    let command = cli.command.take().expect("command was checked above");
     let result = match command {
         Command::Daemon {
             command: DaemonCommand::Run,
@@ -65,38 +71,12 @@ async fn main() -> ExitCode {
                 })
         }
         Command::Daemon { command } => panban_cli::daemon_command(command, client, json).await,
-        Command::Migrate { dry_run } => panban_daemon::migrate(client.profile(), dry_run)
-            .map(|report| {
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({
-                            "output_version": panban_protocol::OUTPUT_VERSION,
-                            "data": {"from": report.from, "to": report.to, "dry_run": report.dry_run}
-                        })
-                    );
-                } else {
-                    println!(
-                        "schema {} -> {}{}",
-                        report.from,
-                        report.to,
-                        if dry_run { " (dry-run)" } else { "" }
-                    );
-                }
-            })
-            .map_err(|error| {
-                panban_client::ClientError::new(
-                    panban_protocol::ErrorCode::Storage,
-                    error.to_string(),
-                )
-            }),
-        Command::Completions { shell } => {
-            panban_cli::write_completions(shell, &mut std::io::stdout().lock());
-            Ok(())
-        }
-        Command::Manpage => panban_cli::write_manpage(&mut std::io::stdout().lock()),
         command => panban_cli::execute(command, client, json).await,
     };
+    finish(result, json)
+}
+
+fn finish(result: Result<(), panban_client::ClientError>, json: bool) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => report(error, json),
@@ -159,7 +139,7 @@ fn provider_factory() -> ProviderFactory {
 fn report(error: panban_client::ClientError, json: bool) -> ExitCode {
     if json {
         let value = serde_json::json!({
-            "output_version": panban_protocol::OUTPUT_VERSION,
+            "output_version": panban_cli::OUTPUT_VERSION,
             "error": {
                 "code": error.code,
                 "message": error.message,

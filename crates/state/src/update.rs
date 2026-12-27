@@ -76,19 +76,8 @@ impl PanBanApp {
         .detach();
     }
 
-    /// Whether this build can replace itself in place. The settings window
-    /// asks before offering an install button it cannot honour.
-    pub fn can_self_update() -> bool {
-        panban_updater::installer::current().supports_in_place_install()
-    }
-
     /// Downloads and validates an update without changing the running app.
     pub fn download_and_stage(&mut self, cx: &mut Context<Self>) {
-        if !Self::can_self_update() {
-            self.update = UpdateStatus::Failed("当前平台暂不支持应用内安装".to_string());
-            cx.notify();
-            return;
-        }
         let UpdateStatus::Available { version, asset, .. } = self.update.clone() else {
             return;
         };

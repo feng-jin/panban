@@ -12,3 +12,6 @@ reqwest = { workspace = true, features = ["json", "query"] }
 tokio = { version = "1.54", features = ["time", "sync"] }
 serde_json.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

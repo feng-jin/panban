@@ -6,10 +6,10 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use panban_chart::Adjustment;
 use panban_client::{Client, ClientError};
 use panban_core::{DataSource, clock};
-use panban_protocol::{
-    ErrorCode, EventKind, OUTPUT_VERSION, Operation, PROTOCOL_VERSION, ResponseData,
-};
+use panban_protocol::{ErrorCode, EventKind, Operation, PROTOCOL_VERSION, ResponseData};
 use panban_watchlist::{Symbol, WatchItem, Watchlist};
+
+pub const OUTPUT_VERSION: u16 = 3;
 
 const SOURCE_HELP: &str = "本次请求使用指定数据源，不修改持久化设置";
 const ROOT_EXAMPLES: &str = "常用示例：
@@ -259,14 +259,6 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
     Version,
     #[command(about = "打印供 Agent 读取的 Markdown 使用说明（始终为 Markdown）")]
     Skill,
-    #[command(
-        about = "检查或执行当前 profile 的数据库迁移",
-        after_help = "示例：\n  panban migrate --dry-run --json\n\n--dry-run 在数据库副本上验证，不修改当前数据库。正式迁移前请停止对应 daemon。"
-    )]
-    Migrate {
-        #[arg(long, help = "在数据库副本上验证迁移，不修改当前数据库")]
-        dry_run: bool,
-    },
     #[command(about = "生成 Shell 自动补全脚本并写入 stdout")]
     Completions {
         #[arg(value_name = "SHELL", help = "目标 Shell")]
@@ -282,6 +274,15 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
         #[command(subcommand)]
         command: DaemonCommand,
     },
+}
+
+impl Command {
+    pub fn is_local(&self) -> bool {
+        matches!(
+            self,
+            Self::Version | Self::Skill | Self::Completions { .. } | Self::Manpage
+        )
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -315,6 +316,35 @@ pub enum DaemonCommand {
     Status,
     #[command(about = "协调停止并重启 daemon，使用当前 CLI 对应的版本")]
     Restart,
+}
+
+pub fn execute_local(command: Command, json: bool) -> Result<(), ClientError> {
+    match command {
+        Command::Version => version(json),
+        Command::Skill => write_skill(&mut std::io::stdout().lock()),
+        Command::Completions { shell } => {
+            write_completions(shell, &mut std::io::stdout().lock());
+            Ok(())
+        }
+        Command::Manpage => write_manpage(&mut std::io::stdout().lock()),
+        _ => Err(ClientError::new(
+            ErrorCode::InvalidRequest,
+            "该命令需要本地 profile",
+        )),
+    }
+}
+
+fn version(json: bool) -> Result<(), ClientError> {
+    if json {
+        print_json(&serde_json::json!({
+            "application_version": env!("CARGO_PKG_VERSION"),
+            "protocol_version": PROTOCOL_VERSION,
+            "output_version": OUTPUT_VERSION,
+        }))
+    } else {
+        println!("panban {}", env!("CARGO_PKG_VERSION"));
+        Ok(())
+    }
 }
 
 pub async fn execute(command: Command, client: Client, json: bool) -> Result<(), ClientError> {
@@ -516,21 +546,10 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
                 }
             }
         }
-        Command::Version => {
-            if json {
-                print_json(&serde_json::json!({
-                    "application_version": env!("CARGO_PKG_VERSION"),
-                    "protocol_version": PROTOCOL_VERSION,
-                    "output_version": OUTPUT_VERSION,
-                }))?;
-            } else {
-                println!("panban {}", env!("CARGO_PKG_VERSION"));
-            }
-        }
-        Command::Skill => write_skill(&mut std::io::stdout().lock())?,
-        Command::Migrate { .. }
-        | Command::Completions { .. }
+        Command::Completions { .. }
         | Command::Manpage
+        | Command::Version
+        | Command::Skill
         | Command::Daemon { .. } => {
             return Err(ClientError::new(
                 ErrorCode::InvalidRequest,

@@ -1,6 +1,5 @@
-//! Deterministic mock market data for UI work before the Eastmoney provider
-//! is wired in. Mock data is always labelled as such in the window; it must
-//! never be mistaken for a real quote.
+//! Deterministic mock market data for UI work and automated tests. Mock data is
+//! always labelled as such in the window and must never be mistaken for a real quote.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

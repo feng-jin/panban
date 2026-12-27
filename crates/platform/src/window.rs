@@ -35,19 +35,6 @@ impl From<HandleError> for WindowError {
     }
 }
 
-/// Native window operations used by PanBan's shell. Callers are the UI layer on
-/// the main thread; implementations must not be sent across threads.
-pub trait WindowController {
-    fn set_always_on_top(&self, enabled: bool) -> Result<(), WindowError>;
-    /// `opacity` is clamped to a legible range by the implementation.
-    fn set_opacity(&self, opacity: f32) -> Result<(), WindowError>;
-    /// The window keeps rendering but the system routes pointer events to
-    /// whatever is underneath it.
-    fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError>;
-    fn show(&self) -> Result<(), WindowError>;
-    fn hide(&self) -> Result<(), WindowError>;
-}
-
 /// Adopts the native window behind a live GPUI window.
 ///
 /// The handle borrows no GPUI memory: it is the operating system's own window
@@ -77,24 +64,24 @@ impl NativeWindow {
     }
 }
 
-impl WindowController for NativeWindow {
-    fn set_always_on_top(&self, enabled: bool) -> Result<(), WindowError> {
+impl NativeWindow {
+    pub fn set_always_on_top(&self, enabled: bool) -> Result<(), WindowError> {
         self.inner.set_always_on_top(enabled)
     }
 
-    fn set_opacity(&self, opacity: f32) -> Result<(), WindowError> {
+    pub fn set_opacity(&self, opacity: f32) -> Result<(), WindowError> {
         self.inner.set_opacity(opacity)
     }
 
-    fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError> {
+    pub fn set_mouse_passthrough(&self, enabled: bool) -> Result<(), WindowError> {
         self.inner.set_mouse_passthrough(enabled)
     }
 
-    fn show(&self) -> Result<(), WindowError> {
+    pub fn show(&self) -> Result<(), WindowError> {
         self.inner.show()
     }
 
-    fn hide(&self) -> Result<(), WindowError> {
+    pub fn hide(&self) -> Result<(), WindowError> {
         self.inner.hide()
     }
 }

@@ -85,4 +85,4 @@ than replaying events. `--watch` cannot be combined with `--fresh`,
 
 Use `--profile /absolute/path` for a separate watchlist, daemon, and database. This is recommended for tests and UI development. `PANBAN_MOCK=1` explicitly selects deterministic mock data.
 
-Use `panban daemon start` after a manual stop, and `panban daemon restart` for a coordinated restart. Use `panban migrate --dry-run --json` to validate migration on a copy; migration never needs to run while another daemon holds the profile lock. Do not repeatedly restart the daemon to work around a provider error; inspect the structured error and `panban health --json` first.
+Use `panban daemon start` after a manual stop, and `panban daemon restart` for a coordinated restart. Do not repeatedly restart the daemon to work around a provider error; inspect the structured error and `panban health --json` first.

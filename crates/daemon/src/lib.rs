@@ -10,66 +10,6 @@ use panban_service::{ProviderFactory, ServiceHandle};
 use panban_watchlist::Symbol;
 use tokio::{sync::watch, task::JoinSet};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MigrationReport {
-    pub from: i64,
-    pub to: i64,
-    pub dry_run: bool,
-}
-
-pub fn migrate(profile: &Profile, dry_run: bool) -> io::Result<MigrationReport> {
-    let database = profile.database_path();
-    if !dry_run {
-        let _lock = profile.acquire_lock()?;
-        let from = if database.exists() {
-            panban_storage::Store::open_readonly(&database)
-                .and_then(|store| store.schema_version())
-                .map_err(|error| io::Error::other(error.to_string()))?
-        } else {
-            0
-        };
-        let store = panban_storage::Store::open(&database)
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        drop(store);
-        return Ok(MigrationReport {
-            from,
-            to: panban_storage::CURRENT_SCHEMA_VERSION,
-            dry_run,
-        });
-    }
-    if !database.exists() {
-        return Ok(MigrationReport {
-            from: 0,
-            to: panban_storage::CURRENT_SCHEMA_VERSION,
-            dry_run,
-        });
-    }
-    let source = panban_storage::Store::open_readonly(&database)
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let from = source
-        .schema_version()
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let copy = profile
-        .run_dir()
-        .join(format!("migration-dry-run-{}.sqlite3", std::process::id()));
-    match std::fs::remove_file(&copy) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    source
-        .copy_for_migration(&copy)
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let migrated =
-        panban_storage::Store::open(&copy).map_err(|error| io::Error::other(error.to_string()))?;
-    let to = migrated
-        .schema_version()
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    drop(migrated);
-    std::fs::remove_file(copy)?;
-    Ok(MigrationReport { from, to, dry_run })
-}
-
 pub async fn run(profile: Profile, provider_factory: ProviderFactory) -> io::Result<()> {
     let _lock = profile.acquire_lock()?;
     run_locked(profile, provider_factory, _lock).await
@@ -143,7 +83,7 @@ async fn run_locked(
 async fn handle_connection(
     mut connection: Connection,
     service: ServiceHandle,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let request: Request = match connection.receive().await {
         Ok(Some(request)) => request,
@@ -201,7 +141,6 @@ async fn handle_connection(
                         Ok(()) => {
                             stream_events(
                                 connection,
-                                service.clone(),
                                 subscription_id.clone(),
                                 subscription.events,
                                 symbols,
@@ -216,22 +155,13 @@ async fn handle_connection(
                     result?;
                 }
                 Err(error) => {
-                    connection
-                        .send(&Response::error(request_id, ProtocolError::from(error)))
-                        .await?;
+                    connection.send(&Response::error(request_id, error)).await?;
                 }
             }
             Ok(())
         }
         operation => {
-            let result = if matches!(&operation, Operation::Shutdown | Operation::ShutdownIfIdle) {
-                dispatch(operation, service.clone()).await
-            } else {
-                tokio::select! {
-                    result = dispatch(operation, service.clone()) => result,
-                    _ = shutdown.changed() => Err(ProtocolError::new(ErrorCode::Closed, "daemon 正在停止")),
-                }
-            };
+            let result = dispatch(operation, service.clone()).await;
             let response = match result {
                 Ok(data) => Response::ok(request_id, data),
                 Err(error) => Response::error(request_id, error),
@@ -247,23 +177,21 @@ async fn dispatch(
 ) -> Result<ResponseData, ProtocolError> {
     match operation {
         Operation::Ping => {
-            let status = service.status().await.map_err(ProtocolError::from)?;
+            let status = service.status().await?;
             Ok(ResponseData::Pong {
                 instance_id: status.instance_id,
                 daemon_version: status.daemon_version,
                 protocol_version: status.protocol_version,
             })
         }
-        Operation::Status => Ok(ResponseData::Status(
-            service.status().await.map_err(ProtocolError::from)?,
-        )),
+        Operation::Status => Ok(ResponseData::Status(service.status().await?)),
         Operation::Snapshot => Ok(ResponseData::Snapshot(service.snapshot().await)),
         Operation::Shutdown => {
             service.stop();
             Ok(ResponseData::Shutdown)
         }
         Operation::ShutdownIfIdle => {
-            service.stop_if_idle().await.map_err(ProtocolError::from)?;
+            service.stop_if_idle().await?;
             Ok(ResponseData::Shutdown)
         }
         Operation::Capabilities => Ok(ResponseData::Capabilities(
@@ -288,32 +216,20 @@ async fn dispatch(
             .collect(),
         )),
         Operation::WatchlistList => Ok(ResponseData::Watchlist(service.watchlist().await)),
-        Operation::WatchlistAdd { item } => Ok(ResponseData::Watchlist(
-            service
-                .add_watchlist(item)
-                .await
-                .map_err(ProtocolError::from)?,
-        )),
+        Operation::WatchlistAdd { item } => {
+            Ok(ResponseData::Watchlist(service.add_watchlist(item).await?))
+        }
         Operation::WatchlistRemove { symbol } => Ok(ResponseData::Watchlist(
-            service
-                .remove_watchlist(&symbol)
-                .await
-                .map_err(ProtocolError::from)?,
+            service.remove_watchlist(&symbol).await?,
         )),
         Operation::WatchlistRestore { item, position } => Ok(ResponseData::Watchlist(
-            service
-                .restore_watchlist(item, position)
-                .await
-                .map_err(ProtocolError::from)?,
+            service.restore_watchlist(item, position).await?,
         )),
         Operation::WatchlistReorder {
             symbols,
             base_revision,
         } => Ok(ResponseData::Watchlist(
-            service
-                .reorder_watchlist(&symbols, base_revision)
-                .await
-                .map_err(ProtocolError::from)?,
+            service.reorder_watchlist(&symbols, base_revision).await?,
         )),
         Operation::Quotes {
             symbols,
@@ -321,22 +237,13 @@ async fn dispatch(
             max_age_ms,
             fresh,
         } => Ok(ResponseData::Quotes(
-            service
-                .quotes(&symbols, source, max_age_ms, fresh)
-                .await
-                .map_err(ProtocolError::from)?,
+            service.quotes(&symbols, source, max_age_ms, fresh).await?,
         )),
-        Operation::Search { query, source } => Ok(ResponseData::Search(
-            service
-                .search(&query, source)
-                .await
-                .map_err(ProtocolError::from)?,
-        )),
+        Operation::Search { query, source } => {
+            Ok(ResponseData::Search(service.search(&query, source).await?))
+        }
         Operation::Intraday { symbol, source } => Ok(ResponseData::Intraday(
-            service
-                .intraday(&symbol, source)
-                .await
-                .map_err(ProtocolError::from)?,
+            service.intraday(&symbol, source).await?,
         )),
         Operation::Kline {
             symbol,
@@ -344,23 +251,14 @@ async fn dispatch(
             adjustment,
             source,
         } => Ok(ResponseData::Kline(
-            service
-                .kline(&symbol, limit, adjustment, source)
-                .await
-                .map_err(ProtocolError::from)?,
+            service.kline(&symbol, limit, adjustment, source).await?,
         )),
         Operation::SettingsGet => Ok(ResponseData::Settings(service.settings().await)),
-        Operation::SettingsSetSource { source } => Ok(ResponseData::Settings(
-            service
-                .set_source(source)
-                .await
-                .map_err(ProtocolError::from)?,
-        )),
+        Operation::SettingsSetSource { source } => {
+            Ok(ResponseData::Settings(service.set_source(source).await?))
+        }
         Operation::SettingsSetRefresh { seconds } => Ok(ResponseData::Settings(
-            service
-                .set_refresh_secs(seconds)
-                .await
-                .map_err(ProtocolError::from)?,
+            service.set_refresh_secs(seconds).await?,
         )),
         Operation::HealthGet => Ok(ResponseData::Health(service.health().await)),
         Operation::SubscribeQuotes { .. } => Err(ProtocolError::new(
@@ -372,7 +270,6 @@ async fn dispatch(
 
 async fn stream_events(
     mut connection: Connection,
-    service: ServiceHandle,
     subscription_id: String,
     mut events: tokio::sync::broadcast::Receiver<Event>,
     symbols: Vec<Symbol>,
@@ -395,14 +292,9 @@ async fn stream_events(
                         event.subscription_id = subscription_id.clone();
                         connection.send(&event).await?;
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        let status = service.status().await.map_err(|error| io::Error::other(error.message))?;
-                        connection.send(&Event {
-                            instance_id: status.instance_id,
-                            sequence: 0,
-                            subscription_id: subscription_id.clone(),
-                            kind: EventKind::Reset,
-                        }).await?;
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(%subscription_id, skipped, "subscription lagged; reconnecting with a full snapshot");
+                        break;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -438,27 +330,124 @@ mod tests {
         connection.receive().await.unwrap().unwrap()
     }
 
+    async fn wait_ready(endpoint: &Endpoint) {
+        for _ in 0..50 {
+            if let Ok(mut connection) = Connection::connect(endpoint).await {
+                connection
+                    .send(&Request::new("ready", Operation::Ping))
+                    .await
+                    .unwrap();
+                let response = connection.receive::<Response>().await.unwrap().unwrap();
+                assert!(matches!(response.result, Ok(ResponseData::Pong { .. })));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("daemon did not become ready");
+    }
+
+    struct GatedQuotes {
+        mock: MockMarketData,
+        gate: Arc<tokio::sync::Semaphore>,
+        entered: Arc<tokio::sync::Notify>,
+    }
+
+    impl panban_core::MarketData for GatedQuotes {
+        fn search<'a>(
+            &'a self,
+            query: &'a str,
+        ) -> panban_core::MarketFuture<'a, Vec<panban_core::SearchHit>> {
+            self.mock.search(query)
+        }
+
+        fn quotes<'a>(
+            &'a self,
+            symbols: &'a [Symbol],
+        ) -> panban_core::MarketFuture<'a, Vec<panban_core::Quote>> {
+            let gate = self.gate.clone();
+            let entered = self.entered.clone();
+            Box::pin(async move {
+                entered.notify_one();
+                let _permit = gate.acquire().await.expect("quote gate is open");
+                self.mock.quotes(symbols).await
+            })
+        }
+
+        fn intraday<'a>(
+            &'a self,
+            symbol: &'a Symbol,
+        ) -> panban_core::MarketFuture<'a, panban_chart::IntradayData> {
+            self.mock.intraday(symbol)
+        }
+
+        fn kline<'a>(
+            &'a self,
+            symbol: &'a Symbol,
+            limit: usize,
+            adjustment: panban_chart::Adjustment,
+        ) -> panban_core::MarketFuture<'a, panban_chart::KlineData> {
+            self.mock.kline(symbol, limit, adjustment)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepted_request_finishes_during_shutdown_drain() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let endpoint = Endpoint::new(profile.clone());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let factory: ProviderFactory = {
+            let gate = gate.clone();
+            let entered = entered.clone();
+            Arc::new(move |_| {
+                Ok(Provider {
+                    market: Arc::new(GatedQuotes {
+                        mock: MockMarketData::new(),
+                        gate: gate.clone(),
+                        entered: entered.clone(),
+                    }),
+                    mock: true,
+                })
+            })
+        };
+        let daemon = tokio::spawn(run(profile, factory));
+        wait_ready(&endpoint).await;
+        let quote_endpoint = endpoint.clone();
+        let quote = tokio::spawn(async move {
+            request(
+                &quote_endpoint,
+                Operation::Quotes {
+                    symbols: vec![Symbol::new("600519", panban_watchlist::Market::Shanghai)],
+                    source: None,
+                    max_age_ms: None,
+                    fresh: true,
+                },
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .expect("quote request should reach the provider");
+
+        let stopped = request(&endpoint, Operation::Shutdown).await;
+        assert!(matches!(stopped.result, Ok(ResponseData::Shutdown)));
+        gate.add_permits(1);
+        let quote = tokio::time::timeout(Duration::from_secs(2), quote)
+            .await
+            .expect("accepted quote request should drain")
+            .unwrap();
+        assert!(matches!(quote.result, Ok(ResponseData::Quotes(_))));
+        daemon.await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn daemon_serves_real_requests_and_stops() {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::new(directory.path()).unwrap();
         let endpoint = Endpoint::new(profile.clone());
         let daemon = tokio::spawn(run(profile.clone(), mock_factory()));
-        let mut ready = None;
-        for _ in 0..50 {
-            match Connection::connect(&endpoint).await {
-                Ok(mut connection) => {
-                    connection
-                        .send(&Request::new("ready", Operation::Ping))
-                        .await
-                        .unwrap();
-                    ready = connection.receive::<Response>().await.unwrap();
-                    break;
-                }
-                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
-            }
-        }
-        assert!(ready.is_some());
+        wait_ready(&endpoint).await;
         let response = request(&endpoint, Operation::WatchlistList).await;
         assert!(matches!(response.result, Ok(ResponseData::Watchlist(_))));
         let response = request(&endpoint, Operation::Shutdown).await;
@@ -467,21 +456,38 @@ mod tests {
         assert!(profile.acquire_lock().is_ok());
     }
 
-    #[test]
-    fn migration_dry_run_uses_a_consistent_copy() {
+    #[tokio::test]
+    async fn a_lagged_subscription_closes_so_the_client_reconnects() {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::new(directory.path()).unwrap();
-        let store = panban_storage::Store::open(profile.database_path()).unwrap();
-        drop(store);
-        let _lock = profile.acquire_lock().unwrap();
-        let report = migrate(&profile, true).unwrap();
-        assert_eq!(report.from, panban_storage::CURRENT_SCHEMA_VERSION);
-        assert_eq!(report.to, panban_storage::CURRENT_SCHEMA_VERSION);
-        let store = panban_storage::Store::open_readonly(profile.database_path()).unwrap();
-        assert_eq!(
-            store.schema_version().unwrap(),
-            panban_storage::CURRENT_SCHEMA_VERSION
-        );
+        let endpoint = Endpoint::new(profile);
+        let mut listener = Listener::bind(&endpoint).unwrap();
+        let mut client = Connection::connect(&endpoint).await.unwrap();
+        let server = listener.accept().await.unwrap();
+        let (events, receiver) = tokio::sync::broadcast::channel(1);
+        let event = |sequence| Event {
+            instance_id: "daemon".into(),
+            sequence,
+            subscription_id: String::new(),
+            kind: EventKind::Health(panban_core::FeedHealth::default()),
+        };
+        events.send(event(1)).unwrap();
+        events.send(event(2)).unwrap();
+        let (_shutdown, shutdown_rx) = watch::channel(false);
+        let stream = tokio::spawn(stream_events(
+            server,
+            "subscription".into(),
+            receiver,
+            Vec::new(),
+            shutdown_rx,
+        ));
+
+        let received = tokio::time::timeout(Duration::from_secs(1), client.receive::<Event>())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(received.is_none());
+        stream.await.unwrap().unwrap();
     }
 
     #[tokio::test]

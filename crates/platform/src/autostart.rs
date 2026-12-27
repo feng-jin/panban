@@ -20,11 +20,6 @@ pub fn registration_state() -> RegistrationState {
     imp::registration_state()
 }
 
-/// Whether PanBan is currently registered to start at login.
-pub fn is_enabled() -> bool {
-    registration_state() != RegistrationState::Disabled
-}
-
 /// Registers or removes the login item. `Err` is a message meant for the UI.
 pub fn set_enabled(enabled: bool) -> Result<(), String> {
     imp::set_enabled(enabled)
@@ -35,6 +30,7 @@ mod imp {
     use super::{PathBuf, RegistrationState};
     use std::fs;
     use std::path::Path;
+    use std::process::Command;
 
     const LABEL: &str = "app.panban.desktop";
 
@@ -66,28 +62,8 @@ mod imp {
             .replace('>', "&gt;")
     }
 
-    pub fn registration_state() -> RegistrationState {
-        if plist_path().map(|path| path.exists()).unwrap_or(false) {
-            RegistrationState::Current
-        } else {
-            RegistrationState::Disabled
-        }
-    }
-
-    pub fn set_enabled(enabled: bool) -> Result<(), String> {
-        let path = plist_path()?;
-        if !enabled {
-            return match fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(format!("无法删除登录项：{error}")),
-            };
-        }
-
-        let target = launch_target()?;
-        // Opening the bundle through LaunchServices keeps the app's identity
-        // (icon, bundle id) instead of launching the inner binary.
-        let arguments: Vec<String> = if target.extension().is_some_and(|ext| ext == "app") {
+    fn launch_arguments(target: &Path) -> Vec<String> {
+        if target.extension().is_some_and(|ext| ext == "app") {
             vec![
                 "/usr/bin/open".to_string(),
                 "-a".to_string(),
@@ -95,13 +71,60 @@ mod imp {
             ]
         } else {
             vec![target.display().to_string()]
+        }
+    }
+
+    fn registered_arguments(path: &Path) -> Option<Vec<String>> {
+        let output = Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :ProgramArguments"])
+            .arg(path)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8(output.stdout).ok()?;
+        Some(
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && *line != "Array {" && *line != "}")
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
+    fn registration_state_at(path: &Path, target: &Path) -> RegistrationState {
+        if !path.exists() {
+            return RegistrationState::Disabled;
+        }
+        match registered_arguments(path) {
+            Some(arguments) if arguments == launch_arguments(target) => RegistrationState::Current,
+            _ => RegistrationState::Other,
+        }
+    }
+
+    pub fn registration_state() -> RegistrationState {
+        let Ok(path) = plist_path() else {
+            return RegistrationState::Disabled;
         };
-        let program = arguments
+        if !path.exists() {
+            return RegistrationState::Disabled;
+        }
+        let Ok(target) = launch_target() else {
+            return RegistrationState::Other;
+        };
+        registration_state_at(&path, &target)
+    }
+
+    fn render_plist(target: &Path) -> String {
+        // Opening the bundle through LaunchServices keeps the app's identity
+        // (icon, bundle id) instead of launching the inner binary.
+        let program = launch_arguments(target)
             .iter()
             .map(|argument| format!("        <string>{}</string>", escape(argument)))
             .collect::<Vec<_>>()
             .join("\n");
-        let plist = format!(
+        format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -119,13 +142,65 @@ mod imp {
 </dict>
 </plist>
 "#
-        );
+        )
+    }
 
+    pub fn set_enabled(enabled: bool) -> Result<(), String> {
+        let path = plist_path()?;
+        if !enabled {
+            return match fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(format!("无法删除登录项：{error}")),
+            };
+        }
+
+        let plist = render_plist(&launch_target()?);
         if let Some(parent) = Path::new(&path).parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("无法创建 LaunchAgents：{error}"))?;
         }
-        fs::write(&path, plist).map_err(|error| format!("无法写入登录项：{error}"))
+        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        let result = fs::write(&temporary, plist)
+            .and_then(|()| fs::rename(&temporary, &path))
+            .map_err(|error| format!("无法写入登录项：{error}"));
+        if result.is_err() {
+            let _ = fs::remove_file(temporary);
+        }
+        result
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn registration_checks_the_complete_launch_arguments() {
+            let root =
+                std::env::temp_dir().join(format!("panban-autostart-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let path = root.join("agent.plist");
+            let current = Path::new("/Applications/Pan Ban.app");
+            fs::write(&path, render_plist(current)).unwrap();
+            assert_eq!(
+                registration_state_at(&path, current),
+                RegistrationState::Current
+            );
+
+            fs::write(&path, render_plist(Path::new("/old/PanBan.app"))).unwrap();
+            assert_eq!(
+                registration_state_at(&path, current),
+                RegistrationState::Other
+            );
+
+            fs::remove_file(&path).unwrap();
+            assert_eq!(
+                registration_state_at(&path, current),
+                RegistrationState::Disabled
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 }
 
@@ -242,8 +317,10 @@ mod imp {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod imp {
-    pub fn is_enabled() -> bool {
-        false
+    use super::RegistrationState;
+
+    pub fn registration_state() -> RegistrationState {
+        RegistrationState::Disabled
     }
 
     pub fn set_enabled(_enabled: bool) -> Result<(), String> {

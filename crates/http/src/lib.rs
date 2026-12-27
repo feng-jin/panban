@@ -159,6 +159,37 @@ mod tests {
         assert!(format!("{clone:?}").contains("HttpClient"));
     }
 
+    #[tokio::test]
+    async fn cloned_clients_share_the_request_throttle() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/quote", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut received = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request).await.unwrap();
+                received.push(Instant::now());
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+            received
+        });
+        let client = HttpClient::new("PanBan/test").unwrap();
+        let clone = client.clone();
+        let (first, second) =
+            tokio::join!(client.get_bytes(&url, &[]), clone.get_bytes(&url, &[]),);
+        first.unwrap();
+        second.unwrap();
+        let received = server.await.unwrap();
+        assert_eq!(received.len(), 2);
+        assert!(received[1].duration_since(received[0]) >= MIN_REQUEST_INTERVAL);
+    }
+
     #[test]
     fn errors_keep_the_user_facing_message() {
         assert_eq!(HttpError::Http(429).to_string(), "行情接口返回 HTTP 429");

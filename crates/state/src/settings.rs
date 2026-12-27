@@ -196,7 +196,7 @@ impl PanBanApp {
     }
 
     pub fn set_refresh_secs(&mut self, secs: u64, cx: &mut Context<Self>) {
-        let seconds = secs.clamp(1, 60);
+        let seconds = panban_core::clamp_refresh_secs(secs);
         if self.settings.refresh_secs == seconds {
             return;
         }
