@@ -12,6 +12,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
+const DATABASE_FILE_NAME: &str = "panban.sqlite3";
+const DESKTOP_FILE_NAME: &str = "desktop.json";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     root: PathBuf,
@@ -55,7 +58,11 @@ impl Profile {
     }
 
     pub fn database_path(&self) -> PathBuf {
-        self.root.join("panban.sqlite3")
+        self.root.join(DATABASE_FILE_NAME)
+    }
+
+    pub fn desktop_path(&self) -> PathBuf {
+        self.root.join(DESKTOP_FILE_NAME)
     }
 
     pub fn lock_path(&self) -> PathBuf {
@@ -74,6 +81,26 @@ impl Profile {
         let file = File::create(self.lock_path())?;
         file.try_lock()?;
         Ok(ProfileLock { _file: file })
+    }
+
+    /// Removes only resettable user data. The caller stops the daemon first;
+    /// this lock excludes another daemon while files are being removed.
+    pub fn reset_local_data(&self) -> io::Result<()> {
+        let _lock = self.acquire_lock()?;
+        for path in [
+            self.database_path(),
+            self.root.join(format!("{DATABASE_FILE_NAME}-wal")),
+            self.root.join(format!("{DATABASE_FILE_NAME}-shm")),
+            self.root.join(format!("{DATABASE_FILE_NAME}-journal")),
+            self.desktop_path(),
+        ] {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -274,6 +301,39 @@ mod tests {
         let lock = profile.acquire_lock().unwrap();
         assert!(profile.acquire_lock().is_err());
         drop(lock);
+        assert!(profile.acquire_lock().is_ok());
+    }
+
+    #[test]
+    fn reset_removes_only_local_data_while_holding_the_profile_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let database = profile.database_path();
+        let desktop = profile.desktop_path();
+        let log = profile.root().join("panban.log");
+        for path in [
+            database.clone(),
+            profile.root().join("panban.sqlite3-wal"),
+            profile.root().join("panban.sqlite3-shm"),
+            profile.root().join("panban.sqlite3-journal"),
+            desktop.clone(),
+            log.clone(),
+        ] {
+            std::fs::write(path, b"data").unwrap();
+        }
+
+        let lock = profile.acquire_lock().unwrap();
+        assert!(profile.reset_local_data().is_err());
+        assert!(database.exists());
+        drop(lock);
+
+        profile.reset_local_data().unwrap();
+        assert!(!database.exists());
+        assert!(!desktop.exists());
+        assert!(!profile.root().join("panban.sqlite3-wal").exists());
+        assert!(!profile.root().join("panban.sqlite3-shm").exists());
+        assert!(!profile.root().join("panban.sqlite3-journal").exists());
+        assert!(log.exists());
         assert!(profile.acquire_lock().is_ok());
     }
 

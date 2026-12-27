@@ -234,6 +234,53 @@ impl PanBanApp {
         cx.notify();
     }
 
+    pub fn reset_error(&self) -> Option<&str> {
+        self.reset_error.as_deref()
+    }
+
+    pub fn is_resetting(&self) -> bool {
+        self.resetting
+    }
+
+    pub fn dismiss_reset_error(&mut self, cx: &mut Context<Self>) {
+        self.reset_error = None;
+        cx.notify();
+    }
+
+    pub fn reset_local_data(&mut self, cx: &mut Context<Self>) {
+        if self.resetting {
+            return;
+        }
+        self.resetting = true;
+        self.reset_error = None;
+        self.quote_subscription_task.take();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let result = client.reset_profile().await;
+            let _ = this.update(cx, |app, cx| {
+                app.resetting = false;
+                match result {
+                    Ok(()) => {
+                        app.quote_subscription_task.take();
+                        app.window_save_task.take();
+                        app.desktop = None;
+                        cx.quit();
+                    }
+                    Err(error) => {
+                        warn!(%error, "failed to reset local data");
+                        app.reset_error = Some(format!(
+                            "{}；daemon 已保持停止，可重试重置或执行 panban daemon start",
+                            error.message
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn reset_general_settings(&mut self, cx: &mut Context<Self>) {
         let defaults = AppSettings::default();
         self.set_always_on_top(defaults.always_on_top, cx);

@@ -223,6 +223,22 @@ impl Client {
         }
     }
 
+    pub async fn reset_profile(&self) -> Result<(), ClientError> {
+        self.mark_stopped()?;
+        self.stop().await?;
+        self.wait_until_daemon_stopped().await?;
+        let profile = self.profile().clone();
+        tokio::task::spawn_blocking(move || profile.reset_local_data())
+            .await
+            .map_err(|error| {
+                ClientError::new(ErrorCode::Storage, format!("重置本地数据任务失败：{error}"))
+            })?
+            .map_err(|error| {
+                ClientError::new(ErrorCode::Storage, format!("重置本地数据失败：{error}"))
+            })?;
+        self.clear_stop_marker()
+    }
+
     pub async fn stop_for_update(&self) -> Result<DaemonUpdatePreparation, ClientError> {
         let marker_existed = self.profile().stop_marker_path().exists();
         self.mark_stopped()?;
@@ -701,6 +717,48 @@ mod tests {
         })
         .await
         .unwrap();
+        client.stop().await.unwrap();
+        daemon.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn reset_stops_the_daemon_and_recreates_an_empty_profile_on_next_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let client = Client::new(profile.clone()).without_autostart();
+        let daemon = tokio::spawn(panban_daemon::run(profile.clone(), mock_factory()));
+        for _ in 0..50 {
+            if client.watchlist().await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        client
+            .add_watchlist(WatchItem::new(
+                Symbol::new("600519", panban_watchlist::Market::Shanghai),
+                "贵州茅台",
+                1,
+            ))
+            .await
+            .unwrap();
+        std::fs::write(profile.desktop_path(), b"desktop").unwrap();
+
+        client.reset_profile().await.unwrap();
+        daemon.await.unwrap().unwrap();
+        assert!(!profile.database_path().exists());
+        assert!(!profile.desktop_path().exists());
+        assert!(!profile.stop_marker_path().exists());
+
+        let daemon = tokio::spawn(panban_daemon::run(profile.clone(), mock_factory()));
+        let mut restored = None;
+        for _ in 0..50 {
+            if let Ok(snapshot) = client.watchlist().await {
+                restored = Some(snapshot);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(restored.expect("reopened profile").items.is_empty());
         client.stop().await.unwrap();
         daemon.await.unwrap().unwrap();
     }

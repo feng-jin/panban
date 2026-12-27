@@ -127,6 +127,13 @@ checked before WAL or any other write PRAGMA and checked again inside that
 transaction. Older and future schemas are rejected without modifying the file;
 resetting local data is explicit. Protocol mismatches are refused at handshake.
 
+An explicit reset writes the stop marker, stops and drains the daemon, then waits
+for the profile lock. `Profile::reset_local_data` removes the SQLite main file and
+sidecars plus `desktop.json` without opening the old schema. The client clears the
+stop marker after success; the next open initializes an empty current database.
+Desktop disables its own persistence before quitting so shutdown cannot recreate
+`desktop.json`. Reset requires confirmation and never runs as an error fallback.
+
 ## GPUI view invariants
 
 | Invariant | Enforced by |

@@ -86,3 +86,5 @@ than replaying events. `--watch` cannot be combined with `--fresh`,
 Use `--profile /absolute/path` for a separate watchlist, daemon, and database. This is recommended for tests and UI development. `PANBAN_MOCK=1` explicitly selects deterministic mock data.
 
 Use `panban daemon start` after a manual stop, and `panban daemon restart` for a coordinated restart. Do not repeatedly restart the daemon to work around a provider error; inspect the structured error and `panban health --json` first.
+
+To permanently clear the current profile, stop other clients and run `panban reset --yes --json`. This deletes the watchlist, shared settings, chart caches, and `desktop.json` without reading the database schema; logs are retained. The next data command initializes an empty current-schema database. Reset is never automatic and `--yes` is required.

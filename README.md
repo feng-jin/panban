@@ -69,6 +69,12 @@ panban --help
 
 盘伴不连接券商、不提供交易功能。行情来自第三方公开接口，可能存在延迟或错误，请以券商数据为准；本项目不构成投资建议。
 
+## 本地数据与重置
+
+自选股、设置和行情缓存只保存在本机。当前数据库 schema 为 4，不自动迁移旧版本；版本不兼容时原文件保持不变。
+
+需要清空时，在「设置 → 通用 → 重置本地数据」确认，或运行 `panban reset --yes`。重置会停止 daemon，删除当前 profile 的自选股、共享设置、行情缓存和 Desktop 配置；日志会保留。Desktop 完成重置后退出，下次打开时使用空的当前 schema。
+
 ## 反馈与许可
 
 欢迎通过 [GitHub Issues](https://github.com/feng-jin/panban/issues) 反馈问题或建议。项目采用 [MIT](LICENSE) 许可。

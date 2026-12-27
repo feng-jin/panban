@@ -246,6 +246,14 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
         #[arg(value_name = "INDEX", help = "目标位置，从 0 开始")]
         to: usize,
     },
+    #[command(
+        about = "停止 daemon 并清空当前 profile 的全部本地数据",
+        after_help = "删除自选股、共享设置、行情缓存和 Desktop 配置，不删除日志。\n执行前必须显式指定 --yes。重置后下次数据命令会启动新的空 daemon。"
+    )]
+    Reset {
+        #[arg(long, help = "确认永久删除当前 profile 的本地数据")]
+        yes: bool,
+    },
     #[command(about = "查看或修改 daemon 共享的数据源与刷新周期")]
     Settings {
         #[command(subcommand)]
@@ -503,6 +511,20 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
                 print_mutation(snapshot, json)?;
             } else if json {
                 print_json(&current)?;
+            }
+        }
+        Command::Reset { yes } => {
+            if !yes {
+                return Err(ClientError::new(
+                    ErrorCode::InvalidRequest,
+                    "重置会永久删除当前 profile 的本地数据；确认请使用 panban reset --yes",
+                ));
+            }
+            client.reset_profile().await?;
+            if json {
+                print_json(&serde_json::json!({"state":"reset"}))?;
+            } else {
+                println!("本地数据已重置");
             }
         }
         Command::Settings { command } => {

@@ -242,6 +242,8 @@ pub struct PanBanApp {
     /// Last local-storage failure. Kept visible because later successful writes
     /// cannot prove that earlier user changes were not lost.
     pub storage_error: Option<String>,
+    reset_error: Option<String>,
+    resetting: bool,
     pub hotkey_label: String,
     pub hotkey_error: Option<String>,
     /// Last launch-at-login failure, surfaced in settings.
@@ -409,6 +411,8 @@ impl PanBanApp {
             quote_subscription_task: None,
             window_save_task: None,
             storage_error,
+            reset_error: None,
+            resetting: false,
             _hotkey: None,
             _tray: None,
             _window_closed: window_closed,

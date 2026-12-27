@@ -108,6 +108,7 @@ pub struct SettingsWindow {
     cli_expanded: bool,
     cli_restore_height: Option<Pixels>,
     cli_applied_height: Option<Pixels>,
+    reset_confirm: bool,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -209,6 +210,7 @@ impl SettingsWindow {
             cli_expanded: false,
             cli_restore_height: None,
             cli_applied_height: None,
+            reset_confirm: false,
             _observe: observe,
             _subscriptions: vec![subscription, detail_subscription, keys],
         }
@@ -219,6 +221,7 @@ impl SettingsWindow {
             return;
         }
         self.tab = tab;
+        self.reset_confirm = false;
         // Reset the viewport including the top inset, even on short displays.
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
@@ -473,12 +476,21 @@ impl SettingsWindow {
         let hotkey = app.hotkey_label.clone();
         let hotkey_error = app.hotkey_error.clone();
         let autostart_error = app.autostart_error.clone();
+        let reset_error = app.reset_error().map(str::to_owned);
+        let resetting = app.is_resetting();
         let hotkey = if hotkey_error.is_some() {
             "不可用".to_owned()
         } else {
             hotkey
         };
-        let (color, note) = if let Some(error) = autostart_error.or(hotkey_error) {
+        let (color, note) = if let Some(error) = reset_error {
+            (cx.theme().warning_foreground, error)
+        } else if self.reset_confirm {
+            (
+                cx.theme().warning_foreground,
+                "将删除自选股、设置和缓存；完成后应用退出".into(),
+            )
+        } else if let Some(error) = autostart_error.or(hotkey_error) {
             (cx.theme().warning_foreground, error)
         } else {
             let note = if settings.passthrough {
@@ -525,9 +537,58 @@ impl SettingsWindow {
                     })),
             ),
         ];
+        let reset_control: AnyElement = if self.reset_confirm {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    Button::new("cancel-local-reset")
+                        .ghost()
+                        .small()
+                        .compact()
+                        .label("取消")
+                        .disabled(resetting)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reset_confirm = false;
+                            this.app.update(cx, |app, cx| app.dismiss_reset_error(cx));
+                        })),
+                )
+                .child(
+                    Button::new("confirm-local-reset")
+                        .ghost()
+                        .small()
+                        .compact()
+                        .label(if resetting {
+                            "正在重置…"
+                        } else {
+                            "确认重置"
+                        })
+                        .text_color(cx.theme().warning_foreground)
+                        .disabled(resetting)
+                        .loading(resetting)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.app.update(cx, |app, cx| app.reset_local_data(cx));
+                        })),
+                )
+                .into_any_element()
+        } else {
+            Button::new("reset-local-data")
+                .ghost()
+                .small()
+                .compact()
+                .label("重置…")
+                .text_color(cx.theme().warning_foreground)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reset_confirm = true;
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
         Self::page()
             .child(Self::group(cx, behavior))
             .child(Self::group(cx, startup))
+            .child(Self::group(cx, [Self::row("重置本地数据", reset_control)]))
             .child(Self::footer(
                 color,
                 note,

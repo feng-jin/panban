@@ -113,6 +113,42 @@ fn profile_env_is_used_without_initializing_the_daemon() {
 }
 
 #[test]
+fn reset_requires_confirmation_and_recreates_an_empty_profile() {
+    let profile = DaemonProfile::new();
+    json(&profile.run(&["add", "000001", "--name", "平安银行", "--json"]));
+    std::fs::write(profile.path().join("desktop.json"), b"desktop").unwrap();
+    let refused = profile.run(&["reset", "--json"]);
+    assert!(!refused.status.success());
+    assert!(profile.path().join("panban.sqlite3").exists());
+
+    let reset = json(&profile.run(&["reset", "--yes", "--json"]));
+    assert_eq!(reset["data"]["state"], "reset");
+    assert!(!profile.path().join("panban.sqlite3").exists());
+    assert!(!profile.path().join("desktop.json").exists());
+    assert!(!profile.path().join("daemon.stopped").exists());
+
+    let listed = json(&profile.run(&["list", "--json"]));
+    assert_eq!(listed["data"]["items"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn reset_does_not_need_to_open_an_incompatible_database() {
+    let profile = DaemonProfile::new();
+    std::fs::write(
+        profile.path().join("panban.sqlite3"),
+        b"incompatible old data",
+    )
+    .unwrap();
+
+    let reset = json(&profile.run(&["reset", "--yes", "--json"]));
+    assert_eq!(reset["data"]["state"], "reset");
+    assert!(!profile.path().join("panban.sqlite3").exists());
+
+    let listed = json(&profile.run(&["list", "--json"]));
+    assert!(listed["data"]["items"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn jsonl_errors_remain_structured() {
     let profile = DaemonProfile::new();
     std::fs::write(profile.path().join("daemon.stopped"), b"stopped\n").unwrap();

@@ -3,13 +3,13 @@
 > Reader: whoever changes `platform`, the tray, the hotkey or the installer.
 > Read it before: claiming a platform capability, or shipping a release that
 > touches platform code.
-> Last updated: 2026-12-27. Evidence recorded: 8 of 32 rows.
+> Last updated: 2026-12-27. Evidence recorded: 8 of 33 rows.
 
 AGENTS.md says a platform capability is *supported* only after it runs on real
 hardware. This file turns that rule into something a tester can execute.
 
-Only 8 of the 32 rows below have a dated Result with a Windows build and
-environment (rows 19, 21, 22, 24, 26, 27, 28, 29; 2026-12-19/20). The other 24
+Only 8 of the 33 rows below have a dated Result with a Windows build and
+environment (rows 19, 21, 22, 24, 26, 27, 28, 29; 2026-12-19/20/27). The other 25
 rows are blank and unverified — including the highest-risk rows: whole-window
 opacity (5), click-through (6), recovery from click-through (7), tray menu (8)
 and the global hotkey (11).
@@ -75,6 +75,7 @@ that has never been run stays blank, not "looks fine".
 | 30 | **Native-style settings** | Press `Ctrl+1` through `Ctrl+4`, including rapid repeated changes, then manually shrink Settings | The 400×320 settings toolbar selects 通用, 外观, 行情 and 关于 in that order. Switching keeps the frame fixed. Content stays scrollable after manual shrinking | GPUI owns resizing. Each tab resets the shared scroll handle on selection | |
 | 31 | **Search and undo** | Open Search with `Ctrl+K`; add a stock, confirm an existing stock, remove one and undo | Search opens beside Main at 320×272 and keeps a fixed frame while results scroll; Enter adds or opens without toggling removal; undo restores the original position through the daemon | Window activation dismisses Search on outside clicks; restore is a separate typed daemon operation | |
 | 32 | **Auxiliary dismissal** | Use Esc and `Ctrl+W` in Search, Detail and Settings | Only the current panel closes; another open PanBan window receives focus | Explicit close defers teardown and refocuses; outside-click dismissal does not steal focus | |
+| 33 | **Local data reset** | Add a stock and change a Desktop setting, then confirm 设置 → 通用 → 重置本地数据; repeat with `panban reset --yes` | daemon stops, database and Desktop config are removed, logs remain, and the next launch opens an empty current-schema profile | Stop marker and profile lock block auto-start during deletion; reset must also work with an unreadable old schema | |
 
 ## Update installation
 
