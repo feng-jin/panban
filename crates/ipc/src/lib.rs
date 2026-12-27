@@ -20,6 +20,7 @@ pub struct Profile {
 impl Profile {
     pub fn new(root: impl Into<PathBuf>) -> io::Result<Self> {
         let profile = Self { root: root.into() };
+        #[cfg(unix)]
         let root_existed = profile.root.try_exists()?;
         std::fs::create_dir_all(profile.run_dir())?;
         #[cfg(unix)]

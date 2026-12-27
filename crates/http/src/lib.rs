@@ -166,28 +166,38 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/quote", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
-            let mut received = Vec::new();
             for _ in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = [0u8; 1024];
                 let _ = stream.read(&mut request).await.unwrap();
-                received.push(Instant::now());
                 stream
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     .await
                     .unwrap();
             }
-            received
         });
         let client = HttpClient::new("PanBan/test").unwrap();
         let clone = client.clone();
-        let (first, second) =
-            tokio::join!(client.get_bytes(&url, &[]), clone.get_bytes(&url, &[]),);
+        let started = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let first_started = started.clone();
+        let second_started = started.clone();
+        let (first, second) = tokio::join!(
+            client.send(|| {
+                first_started.lock().unwrap().push(Instant::now());
+                client.inner.http.get(&url)
+            }),
+            clone.send(|| {
+                second_started.lock().unwrap().push(Instant::now());
+                clone.inner.http.get(&url)
+            }),
+        );
         first.unwrap();
         second.unwrap();
-        let received = server.await.unwrap();
-        assert_eq!(received.len(), 2);
-        assert!(received[1].duration_since(received[0]) >= MIN_REQUEST_INTERVAL);
+        server.await.unwrap();
+        let mut started = started.lock().unwrap();
+        started.sort();
+        assert_eq!(started.len(), 2);
+        assert!(started[1].duration_since(started[0]) >= MIN_REQUEST_INTERVAL);
     }
 
     #[test]
