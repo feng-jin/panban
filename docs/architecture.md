@@ -71,10 +71,13 @@ full edge.
   and uses the shortest allowed interval. All clients see the same QuoteBook and
   FeedHealth. A one-shot query may reuse data satisfying its freshness policy.
 - Shutdown rejects new work and drains accepted work with a five-second bound.
-  Client lifecycle does not own the daemon. Before an update replaces a running
-  Windows helper, Desktop drops its own subscription and the daemon atomically
-  refuses to stop while another subscription remains. A refusal or failed
-  installer handoff restores the Desktop subscription.
+  Client lifecycle does not own the daemon. Both platforms stage an update
+  without changing the running app. Before applying it, Desktop drops its own
+  subscription, writes the stop marker to block a concurrent auto-start, and the
+  daemon atomically refuses to stop while another subscription remains. A
+  refusal or failed installer handoff restores the previous daemon state and
+  Desktop subscription. macOS swaps its bundle only after this handoff begins;
+  a successful handoff removes the old bundle and staging directory.
 
 ## CLI registration
 

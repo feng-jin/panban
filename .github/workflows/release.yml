@@ -249,9 +249,11 @@ jobs:
           $exe = Get-ChildItem dist/PanBan-*-setup.exe | Select-Object -First 1
           if (-not $exe) { throw "no installer was produced" }
           if ($exe.Length -lt 1MB) { throw ("installer is only {0:N0} KB" -f ($exe.Length / 1KB)) }
-          $info = (Get-Item dist/PanBanDesktop.exe).VersionInfo
+          $info = $exe.VersionInfo
           if ($info.ProductName -ne "PanBan") { throw "missing version resource: '$($info.ProductName)'" }
-          Write-Host ("ok: {0} ({1:N1} MB)" -f $exe.Name, ($exe.Length / 1MB))
+          $expected = "${{ env.RELEASE_TAG }}".TrimStart("v")
+          if ([version]$info.ProductVersion -ne [version]$expected) { throw "installer version $($info.ProductVersion) does not match $expected" }
+          Write-Host ("ok: {0} ({1:N1} MB, version {2})" -f $exe.Name, ($exe.Length / 1MB), $info.ProductVersion)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-setup
@@ -289,6 +291,10 @@ jobs:
       - name: Tag matches Cargo.toml
         run: |
           VERSION="${RELEASE_TAG#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::only stable MAJOR.MINOR.PATCH releases are supported: $VERSION"
+            exit 1
+          fi
           CARGO_VERSION="$(python3 -c "import re;print(re.search(r'^version = \"([^\"]+)\"', open('Cargo.toml').read(), re.M).group(1))")"
           if [ "$VERSION" != "$CARGO_VERSION" ]; then
             echo "::error::tag $VERSION does not match Cargo.toml $CARGO_VERSION"
@@ -401,9 +407,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          PRERELEASE=""
-          case "$RELEASE_TAG" in *-*) PRERELEASE="--prerelease" ;; esac
-
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             if [ "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft')" != "true" ]; then
               echo "::error::release is already published and immutable; cut a new version instead"
@@ -419,4 +422,4 @@ jobs:
           gh release upload "$RELEASE_TAG" release-assets/* --clobber
           # Draft first, publish last. A published release is immutable; only
           # draft retries may replace assets.
-          gh release edit "$RELEASE_TAG" --draft=false $PRERELEASE
+          gh release edit "$RELEASE_TAG" --draft=false

@@ -913,7 +913,7 @@ impl SettingsWindow {
                         panban_state::UpdateStatus::Available { .. }
                             if PanBanApp::can_self_update() =>
                         {
-                            app.download_and_apply(cx)
+                            app.download_and_stage(cx)
                         }
                         panban_state::UpdateStatus::ReadyToRestart { .. } => {
                             app.relaunch_after_update(cx)

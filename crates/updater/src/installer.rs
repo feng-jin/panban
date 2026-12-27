@@ -2,20 +2,14 @@
 
 use crate::UpdateError;
 
-/// Installs the archive that was downloaded and verified, then relaunches.
+/// Stages a verified archive, then applies it during the restart handoff.
 pub trait Installer {
-    /// Stages or installs `archive`, a verified payload for `version`.
-    fn install(&self, archive: &[u8], version: &str) -> Result<(), UpdateError>;
-    /// Starts the platform installer or the freshly installed build; the caller
-    /// should exit only after this handoff succeeds.
-    fn relaunch(&self) -> Result<(), UpdateError>;
+    fn stage(&self, archive: &[u8], version: &str) -> Result<(), UpdateError>;
+    fn apply_and_relaunch(&self) -> Result<(), UpdateError>;
     /// Whether this platform can replace the running app in place. The UI asks
     /// before offering an install button it cannot honour.
     fn supports_in_place_install(&self) -> bool {
         true
-    }
-    fn requires_daemon_stop(&self) -> bool {
-        false
     }
 }
 
@@ -51,11 +45,21 @@ mod macos {
         fn current_bundle() -> Result<PathBuf, UpdateError> {
             let exe =
                 std::env::current_exe().map_err(|error| UpdateError::Install(error.to_string()))?;
-            // .../PanBan.app/Contents/MacOS/panban-desktop -> .../PanBan.app
             exe.ancestors()
                 .find(|path| path.extension().is_some_and(|ext| ext == "app"))
                 .map(Path::to_path_buf)
                 .ok_or_else(|| UpdateError::Install("当前不是从 .app 内运行".into()))
+        }
+
+        fn staging() -> PathBuf {
+            std::env::temp_dir().join("panban-update")
+        }
+
+        fn staged_bundle(bundle: &Path) -> Result<PathBuf, UpdateError> {
+            let name = bundle
+                .file_name()
+                .ok_or_else(|| UpdateError::Install("无法确定 bundle 名称".into()))?;
+            Ok(Self::staging().join(name))
         }
 
         fn relaunch_command(bundle: &Path, pid: u32, custom_profile: bool) -> String {
@@ -71,21 +75,42 @@ mod macos {
             )
         }
 
-        fn validate_bundle(bundle: &Path, version: &str) -> Result<(), UpdateError> {
-            let executable = bundle.join("Contents/MacOS/panban-desktop");
+        fn validate_executable(executable: &Path, architecture: &str) -> Result<(), UpdateError> {
             if !executable.is_file() {
-                return Err(UpdateError::Install(
-                    "更新包缺少 Contents/MacOS/panban-desktop".into(),
-                ));
+                return Err(UpdateError::Install(format!(
+                    "更新包缺少 {}",
+                    executable.display()
+                )));
             }
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&executable)
+            let mode = std::fs::metadata(executable)
                 .map_err(|error| UpdateError::Install(error.to_string()))?
                 .permissions()
                 .mode();
             if mode & 0o111 == 0 {
-                return Err(UpdateError::Install("更新包内的程序不可执行".into()));
+                return Err(UpdateError::Install(format!(
+                    "更新包内的程序不可执行：{}",
+                    executable.display()
+                )));
             }
+            let info = run_output("lipo", &["-info", executable.to_str().unwrap_or_default()])?;
+            if !info.contains(architecture) {
+                return Err(UpdateError::Install(format!(
+                    "{} 不包含当前架构 {architecture}",
+                    executable.display()
+                )));
+            }
+            Ok(())
+        }
+
+        fn validate_bundle(bundle: &Path, version: &str) -> Result<(), UpdateError> {
+            let architecture = if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x86_64"
+            };
+            Self::validate_executable(&bundle.join("Contents/MacOS/panban-desktop"), architecture)?;
+            Self::validate_executable(&bundle.join("Contents/MacOS/panban"), architecture)?;
             let plist = bundle.join("Contents/Info.plist");
             let actual = run_output(
                 "/usr/libexec/PlistBuddy",
@@ -100,17 +125,6 @@ mod macos {
                     "更新包版本为 {actual}，预期为 {version}"
                 )));
             }
-            let architecture = if cfg!(target_arch = "aarch64") {
-                "arm64"
-            } else {
-                "x86_64"
-            };
-            let info = run_output("lipo", &["-info", executable.to_str().unwrap_or_default()])?;
-            if !info.contains(architecture) {
-                return Err(UpdateError::Install(format!(
-                    "更新包不包含当前架构 {architecture}"
-                )));
-            }
             run(
                 "codesign",
                 &[
@@ -121,23 +135,17 @@ mod macos {
                 ],
             )
         }
-    }
 
-    impl Installer for MacInstaller {
-        fn install(&self, archive: &[u8], version: &str) -> Result<(), UpdateError> {
-            let bundle = Self::current_bundle()?;
-            let staging =
-                std::env::temp_dir().join(format!("panban-update-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&staging);
+        fn stage_archive(bundle: &Path, archive: &[u8], version: &str) -> Result<(), UpdateError> {
+            let staging = Self::staging();
+            remove_directory(&staging).map_err(|error| UpdateError::Install(error.to_string()))?;
             std::fs::create_dir_all(&staging).map_err(|e| UpdateError::Install(e.to_string()))?;
-
             let zip_path = staging.join("update.zip");
             let mut file = std::fs::File::create(&zip_path)
                 .map_err(|e| UpdateError::Install(e.to_string()))?;
             file.write_all(archive)
+                .and_then(|()| file.sync_all())
                 .map_err(|e| UpdateError::Install(e.to_string()))?;
-            drop(file);
-
             run(
                 "ditto",
                 &[
@@ -147,51 +155,46 @@ mod macos {
                     staging.to_str().unwrap_or_default(),
                 ],
             )?;
-            let new_bundle = staging.join(
-                bundle
-                    .file_name()
-                    .ok_or_else(|| UpdateError::Install("无法确定 bundle 名称".into()))?,
-            );
-            if !new_bundle.exists() {
+            let staged = Self::staged_bundle(bundle)?;
+            if !staged.is_dir() {
                 return Err(UpdateError::Install("更新包内没有 .app".into()));
             }
-            Self::validate_bundle(&new_bundle, version)?;
-            // Clear quarantine before the new bundle is launched.
+            Self::validate_bundle(&staged, version)?;
             match Command::new("xattr")
                 .args(["-dr", "com.apple.quarantine"])
-                .arg(&new_bundle)
+                .arg(&staged)
                 .status()
             {
                 Ok(status) if status.success() => {}
-                Ok(status) => {
-                    warn!(%status, "failed to clear the updated bundle's quarantine")
-                }
-                Err(error) => {
-                    warn!(%error, "failed to run xattr for the updated bundle")
-                }
+                Ok(status) => warn!(%status, "failed to clear the updated bundle's quarantine"),
+                Err(error) => warn!(%error, "failed to run xattr for the updated bundle"),
             }
+            Ok(())
+        }
 
+        fn replace_bundle(bundle: &Path, staged: &Path) -> Result<PathBuf, UpdateError> {
             let backup = bundle.with_extension("app.old");
-            let _ = std::fs::remove_dir_all(&backup);
-            std::fs::rename(&bundle, &backup).map_err(|e| UpdateError::Install(e.to_string()))?;
-            if let Err(error) = std::fs::rename(&new_bundle, &bundle) {
-                if let Err(rollback_error) = std::fs::rename(&backup, &bundle) {
+            remove_directory(&backup).map_err(|error| UpdateError::Install(error.to_string()))?;
+            std::fs::rename(bundle, &backup).map_err(|e| UpdateError::Install(e.to_string()))?;
+            if let Err(error) = std::fs::rename(staged, bundle) {
+                if let Err(rollback_error) = std::fs::rename(&backup, bundle) {
                     return Err(UpdateError::Install(format!(
                         "更新替换失败：{error}；恢复原应用也失败：{rollback_error}"
                     )));
                 }
                 return Err(UpdateError::Install(error.to_string()));
             }
-            let _ = std::fs::remove_dir_all(&staging);
-            Ok(())
+            Ok(backup)
         }
 
-        fn relaunch(&self) -> Result<(), UpdateError> {
-            let bundle = Self::current_bundle()?;
-            // A custom profile stays on the executable path so LaunchServices
-            // cannot discard its environment. Normal launches still use `open -n`.
+        fn rollback_bundle(bundle: &Path, staged: &Path, backup: &Path) -> Result<(), UpdateError> {
+            std::fs::rename(bundle, staged).map_err(|e| UpdateError::Install(e.to_string()))?;
+            std::fs::rename(backup, bundle).map_err(|e| UpdateError::Install(e.to_string()))
+        }
+
+        fn spawn_relaunch(bundle: &Path) -> Result<(), UpdateError> {
             let command = Self::relaunch_command(
-                &bundle,
+                bundle,
                 std::process::id(),
                 std::env::var_os("PANBAN_PROFILE").is_some(),
             );
@@ -204,6 +207,48 @@ mod macos {
                 .spawn()
                 .map_err(|error| UpdateError::Install(error.to_string()))?;
             Ok(())
+        }
+
+        fn finish_replacement(backup: &Path) {
+            if let Err(error) = remove_directory(backup) {
+                warn!(%error, path = %backup.display(), "failed to remove the previous app bundle");
+            }
+            if let Err(error) = remove_directory(&Self::staging()) {
+                warn!(%error, "failed to remove the macOS update staging directory");
+            }
+        }
+    }
+
+    impl Installer for MacInstaller {
+        fn stage(&self, archive: &[u8], version: &str) -> Result<(), UpdateError> {
+            Self::stage_archive(&Self::current_bundle()?, archive, version)
+        }
+
+        fn apply_and_relaunch(&self) -> Result<(), UpdateError> {
+            let bundle = Self::current_bundle()?;
+            let staged = Self::staged_bundle(&bundle)?;
+            if !staged.is_dir() {
+                return Err(UpdateError::Install("更新包不存在，请重新下载".into()));
+            }
+            let backup = Self::replace_bundle(&bundle, &staged)?;
+            if let Err(error) = Self::spawn_relaunch(&bundle) {
+                return match Self::rollback_bundle(&bundle, &staged, &backup) {
+                    Ok(()) => Err(error),
+                    Err(rollback) => Err(UpdateError::Install(format!(
+                        "{error}；恢复原应用失败：{rollback}"
+                    ))),
+                };
+            }
+            Self::finish_replacement(&backup);
+            Ok(())
+        }
+    }
+
+    fn remove_directory(path: &Path) -> std::io::Result<()> {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
         }
     }
 
@@ -239,24 +284,17 @@ mod macos {
     mod tests {
         use super::*;
 
-        #[test]
-        fn custom_profile_relaunch_uses_the_executable_path() {
-            let command = MacInstaller::relaunch_command(Path::new("/tmp/PanBan.app"), 42, true);
-            assert!(command.contains("exec '/tmp/PanBan.app/Contents/MacOS/panban-desktop'"));
-            assert!(!command.contains("open -n"));
-            let normal = MacInstaller::relaunch_command(Path::new("/tmp/PanBan.app"), 42, false);
-            assert!(normal.contains("exec open -n '/tmp/PanBan.app'"));
+        fn test_root(name: &str) -> PathBuf {
+            std::env::temp_dir().join(format!("panban-mac-{name}-{}", std::process::id()))
         }
 
-        #[test]
-        fn validates_a_real_bundle_before_replacing_the_current_one() {
-            let root = std::env::temp_dir()
-                .join(format!("panban-mac-installer-test-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
+        fn test_bundle(root: &Path, version: &str) -> PathBuf {
             let bundle = root.join("PanBan.app");
             let executable = bundle.join("Contents/MacOS/panban-desktop");
             std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
-            std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+            let current_exe = std::env::current_exe().unwrap();
+            std::fs::copy(&current_exe, &executable).unwrap();
+            std::fs::copy(current_exe, bundle.join("Contents/MacOS/panban")).unwrap();
             let plist = bundle.join("Contents/Info.plist");
             std::fs::write(
                 &plist,
@@ -273,7 +311,7 @@ mod macos {
                 "/usr/libexec/PlistBuddy",
                 &[
                     "-c",
-                    "Add :CFBundleShortVersionString string 9.9.9",
+                    &format!("Add :CFBundleShortVersionString string {version}"),
                     plist.to_str().unwrap(),
                 ],
             )
@@ -283,9 +321,74 @@ mod macos {
                 &["--force", "--deep", "--sign", "-", bundle.to_str().unwrap()],
             )
             .unwrap();
+            bundle
+        }
 
+        #[test]
+        fn custom_profile_relaunch_uses_the_executable_path() {
+            let command = MacInstaller::relaunch_command(Path::new("/tmp/PanBan.app"), 42, true);
+            assert!(command.contains("exec '/tmp/PanBan.app/Contents/MacOS/panban-desktop'"));
+            assert!(!command.contains("open -n"));
+            let normal = MacInstaller::relaunch_command(Path::new("/tmp/PanBan.app"), 42, false);
+            assert!(normal.contains("exec open -n '/tmp/PanBan.app'"));
+        }
+
+        #[test]
+        fn validates_a_real_bundle_before_replacing_the_current_one() {
+            let root = test_root("validate");
+            let _ = std::fs::remove_dir_all(&root);
+            let bundle = test_bundle(&root, "9.9.9");
             MacInstaller::validate_bundle(&bundle, "9.9.9").unwrap();
             assert!(MacInstaller::validate_bundle(&bundle, "9.9.8").is_err());
+            std::fs::remove_file(bundle.join("Contents/MacOS/panban")).unwrap();
+            assert!(MacInstaller::validate_bundle(&bundle, "9.9.9").is_err());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn staging_leaves_the_running_bundle_untouched() {
+            let root = test_root("stage");
+            let _ = std::fs::remove_dir_all(&root);
+            let source = test_bundle(&root.join("source"), "9.9.9");
+            let archive = root.join("update.zip");
+            run(
+                "ditto",
+                &[
+                    "-c",
+                    "-k",
+                    "--keepParent",
+                    source.to_str().unwrap(),
+                    archive.to_str().unwrap(),
+                ],
+            )
+            .unwrap();
+            let current = root.join("current/PanBan.app");
+            std::fs::create_dir_all(&current).unwrap();
+            std::fs::write(current.join("running"), b"old").unwrap();
+            MacInstaller::stage_archive(&current, &std::fs::read(archive).unwrap(), "9.9.9")
+                .unwrap();
+            assert_eq!(std::fs::read(current.join("running")).unwrap(), b"old");
+            assert!(MacInstaller::staged_bundle(&current).unwrap().is_dir());
+            std::fs::remove_dir_all(MacInstaller::staging()).unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn replacement_rolls_back_and_commits_cleanly() {
+            let root = test_root("swap");
+            let bundle = root.join("current/PanBan.app");
+            let staged = root.join("staged/PanBan.app");
+            std::fs::create_dir_all(&bundle).unwrap();
+            std::fs::create_dir_all(&staged).unwrap();
+            std::fs::write(bundle.join("version"), b"old").unwrap();
+            std::fs::write(staged.join("version"), b"new").unwrap();
+            let backup = MacInstaller::replace_bundle(&bundle, &staged).unwrap();
+            assert_eq!(std::fs::read(bundle.join("version")).unwrap(), b"new");
+            MacInstaller::rollback_bundle(&bundle, &staged, &backup).unwrap();
+            assert_eq!(std::fs::read(bundle.join("version")).unwrap(), b"old");
+            let backup = MacInstaller::replace_bundle(&bundle, &staged).unwrap();
+            remove_directory(&backup).unwrap();
+            assert!(!backup.exists());
             std::fs::remove_dir_all(root).unwrap();
         }
     }
@@ -301,13 +404,13 @@ mod windows {
     use super::Installer;
     use crate::UpdateError;
 
+    const VALIDATE_SETUP_SCRIPT: &str = r#"& { $info = (Get-Item -LiteralPath $args[0]).VersionInfo; if ($info.ProductName -ne 'PanBan') { throw "unexpected setup product: $($info.ProductName)" }; if ([version]$info.ProductVersion -ne [version]$args[1]) { throw "setup version $($info.ProductVersion) does not match manifest $($args[1])" } }"#;
+
     pub struct WindowsInstaller;
 
     impl WindowsInstaller {
         fn staging() -> Result<PathBuf, UpdateError> {
-            let directory =
-                std::env::temp_dir().join(format!("panban-update-{}", std::process::id()));
-            Ok(directory)
+            Ok(std::env::temp_dir().join("panban-update"))
         }
 
         fn staged_setup() -> Result<PathBuf, UpdateError> {
@@ -343,7 +446,8 @@ mod windows {
             setup: &Path,
             arguments: Vec<OsString>,
             pid: u32,
-            relaunch: Option<&Path>,
+            current_exe: &Path,
+            custom_profile: bool,
         ) -> String {
             let arguments = arguments
                 .iter()
@@ -351,9 +455,12 @@ mod windows {
                 .collect::<Vec<_>>()
                 .join(" ");
             let setup = Self::quote_command_part(setup.as_os_str());
-            let relaunch = relaunch
-                .map(|path| format!("start \"\" {}", Self::quote_command_part(path.as_os_str())))
-                .unwrap_or_default();
+            let current_exe = Self::quote_command_part(current_exe.as_os_str());
+            let success_relaunch = if custom_profile {
+                format!("start \"\" {current_exe}\n")
+            } else {
+                String::new()
+            };
             format!(
                 r#"@echo off
 setlocal
@@ -363,27 +470,28 @@ tasklist /FI "PID eq {pid}" /FO CSV /NH | findstr /C:"\"{pid}\"" >nul
 if errorlevel 1 goto install
 timeout /t 1 /nobreak >nul
 )
+start "" {current_exe}
 exit /b 1
 :install
 start "" /wait {setup} {arguments}
-	if errorlevel 1 exit /b 1
-	{relaunch}"#
+if errorlevel 1 goto install_failed
+{success_relaunch}del /q {setup}
+exit /b 0
+:install_failed
+set "update_error=%errorlevel%"
+start "" {current_exe}
+del /q {setup}
+exit /b %update_error%"#
             )
         }
-    }
 
-    impl Installer for WindowsInstaller {
-        fn supports_in_place_install(&self) -> bool {
-            true
-        }
-
-        fn requires_daemon_stop(&self) -> bool {
-            true
-        }
-
-        fn install(&self, archive: &[u8], _version: &str) -> Result<(), UpdateError> {
+        fn stage_setup(archive: &[u8]) -> Result<PathBuf, UpdateError> {
             let staging = Self::staging()?;
-            let _ = std::fs::remove_dir_all(&staging);
+            match std::fs::remove_dir_all(&staging) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(UpdateError::Install(error.to_string())),
+            }
             std::fs::create_dir_all(&staging)
                 .map_err(|error| UpdateError::Install(error.to_string()))?;
             let setup = Self::staged_setup()?;
@@ -392,10 +500,41 @@ start "" /wait {setup} {arguments}
             file.write_all(archive)
                 .and_then(|()| file.sync_all())
                 .map_err(|error| UpdateError::Install(error.to_string()))?;
-            Ok(())
+            Ok(setup)
         }
 
-        fn relaunch(&self) -> Result<(), UpdateError> {
+        fn validate_setup(setup: &Path, version: &str) -> Result<(), UpdateError> {
+            let output = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    VALIDATE_SETUP_SCRIPT,
+                ])
+                .arg(setup)
+                .arg(version)
+                .output()
+                .map_err(|error| UpdateError::Install(error.to_string()))?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(UpdateError::Install(format!(
+                    "安装包版本校验失败：{}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )))
+            }
+        }
+    }
+
+    impl Installer for WindowsInstaller {
+        fn stage(&self, archive: &[u8], version: &str) -> Result<(), UpdateError> {
+            let setup = Self::stage_setup(archive)?;
+            Self::validate_setup(&setup, version)
+        }
+
+        fn apply_and_relaunch(&self) -> Result<(), UpdateError> {
             let setup = Self::staged_setup()?;
             if !setup.is_file() {
                 return Err(UpdateError::Install("更新安装包不存在，请重新下载".into()));
@@ -415,7 +554,8 @@ start "" /wait {setup} {arguments}
                     &setup,
                     arguments,
                     std::process::id(),
-                    custom_profile.then_some(current_exe.as_path()),
+                    &current_exe,
+                    custom_profile,
                 ),
             )
             .map_err(|error| UpdateError::Install(error.to_string()))?;
@@ -468,13 +608,16 @@ start "" /wait {setup} {arguments}
                 Path::new(r"C:\Temp\PanBan setup.exe"),
                 arguments,
                 1234,
-                None,
+                Path::new(r"C:\Program Files\PanBan\PanBanDesktop.exe"),
+                false,
             );
             assert!(command.contains("PID eq 1234"));
             assert!(command.contains("tasklist"));
             assert!(command.contains("start \"\" /wait"));
             assert!(command.contains(r#""C:\Temp\PanBan setup.exe""#));
             assert!(command.contains(r#""/DIR=C:\Program Files\PanBan""#));
+            assert!(command.contains(":install_failed"));
+            assert!(command.contains("del /q"));
         }
 
         #[test]
@@ -489,20 +632,31 @@ start "" /wait {setup} {arguments}
                 Path::new(r"C:\Temp\PanBan setup.exe"),
                 arguments,
                 1234,
-                Some(Path::new(r"C:\Temp\PanBanDesktop.exe")),
+                Path::new(r"C:\Temp\PanBanDesktop.exe"),
+                true,
             );
             assert!(command.contains("\"/AUTORUN=0\""));
-            assert!(command.contains(r#"start "" "C:\Temp\PanBanDesktop.exe""#));
-            assert!(command.contains("if errorlevel 1 exit /b 1"));
+            assert_eq!(
+                command
+                    .matches(r#"start "" "C:\Temp\PanBanDesktop.exe""#)
+                    .count(),
+                2
+            );
+            assert!(command.contains("if errorlevel 1 goto install_failed"));
         }
 
         #[test]
         fn stages_the_verified_installer_before_relaunch() {
-            let installer = WindowsInstaller;
-            installer.install(b"verified installer", "9.9.9").unwrap();
-            let setup = WindowsInstaller::staged_setup().unwrap();
+            let setup = WindowsInstaller::stage_setup(b"verified installer").unwrap();
             assert_eq!(std::fs::read(&setup).unwrap(), b"verified installer");
             std::fs::remove_dir_all(setup.parent().unwrap()).unwrap();
+        }
+
+        #[test]
+        fn setup_validation_checks_product_and_manifest_version() {
+            assert!(VALIDATE_SETUP_SCRIPT.contains("ProductName -ne 'PanBan'"));
+            assert!(VALIDATE_SETUP_SCRIPT.contains("ProductVersion"));
+            assert!(VALIDATE_SETUP_SCRIPT.contains("$args[1]"));
         }
     }
 }

@@ -9,9 +9,9 @@ workflow. There is no local "build and upload by hand" step.
   `[workspace.package].version` in `Cargo.toml`; the tag is `vX.Y.Z`.
 - The workflow fails if the tag and `Cargo.toml` disagree, so a release cannot
   be built from a half-bumped tree.
-- Pre-release: `vX.Y.Z-rc.1`. Tags containing `-` are published as pre-releases,
-  and `releases/latest` (what the in-app updater reads) keeps pointing at the
-  last stable version.
+- Only stable releases are supported. Tags with a pre-release or build suffix
+  are rejected; the updater and the release workflow use the same three-part
+  numeric version format.
 
 ## Commit convention
 
@@ -156,9 +156,10 @@ curl -fsSL https://github.com/feng-jin/panban/releases/latest/download/install.s
 
 ## Rollback
 
-- To make clients see the previous version again:
+- To stop additional clients installing a bad release:
   `gh release edit v0.2.0 --prerelease`. `releases/latest` then serves the
-  previous stable release, which is what the updater reads.
+  previous stable release. Clients already on the bad version do not downgrade;
+  publish a fixed patch version for them.
 - To withdraw a build entirely: delete the release and the tag, fix, and cut a
   new patch version. Do not reuse a tag — clients compare versions, not tags.
 

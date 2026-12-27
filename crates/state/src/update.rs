@@ -82,8 +82,8 @@ impl PanBanApp {
         panban_updater::installer::current().supports_in_place_install()
     }
 
-    /// Downloads the staged update and swaps it in; the caller restarts after.
-    pub fn download_and_apply(&mut self, cx: &mut Context<Self>) {
+    /// Downloads and validates an update without changing the running app.
+    pub fn download_and_stage(&mut self, cx: &mut Context<Self>) {
         if !Self::can_self_update() {
             self.update = UpdateStatus::Failed("当前平台暂不支持应用内安装".to_string());
             cx.notify();
@@ -101,7 +101,7 @@ impl PanBanApp {
                 panban_updater::client::UpdateClient::new().map_err(|error| error.to_string())?;
             let bytes = client.download(&asset).map_err(|error| error.to_string())?;
             panban_updater::installer::current()
-                .install(&bytes, &version)
+                .stage(&bytes, &version)
                 .map_err(|error| error.to_string())?;
             Ok::<String, String>(version)
         });
@@ -118,27 +118,19 @@ impl PanBanApp {
         .detach();
     }
 
-    /// Starts the platform installer or freshly installed build and exits only
-    /// after that handoff succeeds.
+    /// Applies the staged update only after the daemon cannot be restarted by
+    /// another client, then exits after the platform handoff succeeds.
     pub fn relaunch_after_update(&mut self, cx: &mut Context<Self>) {
         let UpdateStatus::ReadyToRestart { version } = self.update.clone() else {
             return;
         };
         self.update = UpdateStatus::Restarting { version };
         cx.notify();
-        if !panban_updater::installer::current().requires_daemon_stop() {
-            match panban_updater::installer::current().relaunch() {
-                Ok(()) => cx.quit(),
-                Err(error) => self.update_failed(error, cx),
-            }
-            return;
-        }
         let client = self.client.clone();
         let had_subscription = self.quote_subscription_task.take().is_some();
         cx.spawn(async move |this, cx| {
-            let stopped = match client.stop_for_update().await {
-                Ok(()) => true,
-                Err(error) if error.code == panban_protocol::ErrorCode::Unavailable => false,
+            let preparation = match client.stop_for_update().await {
+                Ok(preparation) => preparation,
                 Err(error) => {
                     let _ = this.update(cx, |app, cx| {
                         app.update = UpdateStatus::Failed(error.message);
@@ -151,23 +143,23 @@ impl PanBanApp {
                 }
             };
             let _ = this.update(cx, |app, cx| {
-                match panban_updater::installer::current().relaunch() {
+                match panban_updater::installer::current().apply_and_relaunch() {
                     Ok(()) => cx.quit(),
                     Err(error) => {
                         app.update_failed(error, cx);
-                        if had_subscription {
-                            cx.spawn(async move |this, cx| {
-                                if stopped && let Err(error) = client.start_daemon().await {
-                                    let _ = this.update(cx, |app, cx| {
-                                        app.source_error = Some(error.message);
-                                        cx.notify();
-                                    });
-                                }
+                        cx.spawn(async move |this, cx| {
+                            if let Err(error) = client.restore_after_update(preparation).await {
+                                let _ = this.update(cx, |app, cx| {
+                                    app.source_error = Some(error.message);
+                                    cx.notify();
+                                });
+                            }
+                            if had_subscription {
                                 let _ =
                                     this.update(cx, |app, cx| app.restart_quote_subscription(cx));
-                            })
-                            .detach();
-                        }
+                            }
+                        })
+                        .detach();
                     }
                 }
             });

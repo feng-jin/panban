@@ -67,6 +67,12 @@ pub struct Client {
     daemon_executable: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct DaemonUpdatePreparation {
+    was_running: bool,
+    remove_marker_on_restore: bool,
+}
+
 impl Client {
     pub fn new(profile: Profile) -> Self {
         Self {
@@ -248,16 +254,39 @@ impl Client {
         }
     }
 
-    pub async fn stop_for_update(&self) -> Result<(), ClientError> {
+    pub async fn stop_for_update(&self) -> Result<DaemonUpdatePreparation, ClientError> {
+        let marker_existed = self.profile().stop_marker_path().exists();
+        self.mark_stopped()?;
+        let was_running = match self.stop_existing_daemon_for_update().await {
+            Ok(was_running) => was_running,
+            Err(error) => return Err(self.rollback_update_marker(marker_existed, error)),
+        };
+        if was_running && let Err(error) = self.wait_until_daemon_stopped().await {
+            return Err(self.rollback_update_marker(marker_existed, error));
+        }
+        Ok(DaemonUpdatePreparation {
+            was_running,
+            remove_marker_on_restore: !marker_existed,
+        })
+    }
+
+    async fn stop_existing_daemon_for_update(&self) -> Result<bool, ClientError> {
+        let mut status = match self.status().await {
+            Ok(status) => status,
+            Err(error) if error.code == ErrorCode::Unavailable => return Ok(false),
+            Err(error) => return Err(error),
+        };
         let started = std::time::Instant::now();
         loop {
-            if self.status().await?.subscriptions == 0 {
+            if status.subscriptions == 0 {
                 return match self
                     .request_with_policy(Operation::ShutdownIfIdle, false)
-                    .await?
+                    .await
                 {
-                    ResponseData::Shutdown => self.mark_stopped(),
-                    _ => Err(unexpected_response()),
+                    Ok(ResponseData::Shutdown) => Ok(true),
+                    Ok(_) => Err(unexpected_response()),
+                    Err(error) if error.code == ErrorCode::Unavailable => Ok(true),
+                    Err(error) => Err(error),
                 };
             }
             if started.elapsed() >= Duration::from_secs(2) {
@@ -267,6 +296,40 @@ impl Client {
                 ));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+            status = match self.status().await {
+                Ok(status) => status,
+                Err(error) if error.code == ErrorCode::Unavailable => return Ok(true),
+                Err(error) => return Err(error),
+            };
+        }
+    }
+
+    pub async fn restore_after_update(
+        &self,
+        preparation: DaemonUpdatePreparation,
+    ) -> Result<(), ClientError> {
+        if preparation.was_running {
+            self.start_daemon().await
+        } else if preparation.remove_marker_on_restore {
+            self.clear_stop_marker()
+        } else {
+            Ok(())
+        }
+    }
+
+    fn rollback_update_marker(&self, marker_existed: bool, error: ClientError) -> ClientError {
+        if marker_existed {
+            return error;
+        }
+        match self.clear_stop_marker() {
+            Ok(()) => error,
+            Err(cleanup) => ClientError::new(
+                error.code,
+                format!(
+                    "{}；清理更新停止标记失败：{}",
+                    error.message, cleanup.message
+                ),
+            ),
         }
     }
 
@@ -275,44 +338,51 @@ impl Client {
             .map_err(ClientError::unavailable)
     }
 
-    pub async fn start_daemon(&self) -> Result<(), ClientError> {
+    fn clear_stop_marker(&self) -> Result<(), ClientError> {
         match std::fs::remove_file(self.profile().stop_marker_path()) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(ClientError::unavailable(error)),
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(ClientError::unavailable(error)),
         }
+    }
+
+    pub async fn start_daemon(&self) -> Result<(), ClientError> {
+        self.clear_stop_marker()?;
         self.request(Operation::Ping).await.map(|_| ())
     }
 
+    async fn wait_until_daemon_stopped(&self) -> Result<(), ClientError> {
+        let started = std::time::Instant::now();
+        loop {
+            if Connection::connect(&self.endpoint).await.is_err() {
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(10) {
+                return Err(ClientError::new(
+                    ErrorCode::Timeout,
+                    "旧 daemon 未在重启期限内释放端点",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        loop {
+            match self.profile().acquire_lock() {
+                Ok(lock) => {
+                    drop(lock);
+                    return Ok(());
+                }
+                Err(_) if started.elapsed() < Duration::from_secs(10) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(error) => return Err(ClientError::unavailable(error)),
+            }
+        }
+    }
+
     pub async fn restart_daemon(&self) -> Result<(), ClientError> {
-        let was_running = self.status().await.is_ok();
-        if was_running {
+        if self.status().await.is_ok() {
             self.stop().await?;
-            let started = std::time::Instant::now();
-            loop {
-                if Connection::connect(&self.endpoint).await.is_err() {
-                    break;
-                }
-                if started.elapsed() >= Duration::from_secs(10) {
-                    return Err(ClientError::new(
-                        ErrorCode::Timeout,
-                        "旧 daemon 未在重启期限内释放端点",
-                    ));
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            loop {
-                match self.profile().acquire_lock() {
-                    Ok(lock) => {
-                        drop(lock);
-                        break;
-                    }
-                    Err(_) if started.elapsed() < Duration::from_secs(10) => {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                    Err(error) => return Err(ClientError::unavailable(error)),
-                }
-            }
+            self.wait_until_daemon_stopped().await?;
         }
         self.start_daemon().await
     }
@@ -696,8 +766,37 @@ mod tests {
         assert_eq!(client.status().await.unwrap().subscriptions, 1);
         assert!(!profile.stop_marker_path().exists());
         drop(subscription);
-        client.stop_for_update().await.unwrap();
+        let preparation = client.stop_for_update().await.unwrap();
+        assert!(preparation.was_running);
+        assert!(preparation.remove_marker_on_restore);
+        assert!(profile.stop_marker_path().exists());
         daemon.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_update_with_no_daemon_blocks_then_restores_auto_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let client = Client::new(profile.clone()).without_autostart();
+        let preparation = client.stop_for_update().await.unwrap();
+        assert!(!preparation.was_running);
+        assert!(preparation.remove_marker_on_restore);
+        assert!(profile.stop_marker_path().exists());
+        client.restore_after_update(preparation).await.unwrap();
+        assert!(!profile.stop_marker_path().exists());
+    }
+
+    #[tokio::test]
+    async fn a_manual_daemon_stop_survives_an_update_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let client = Client::new(profile.clone()).without_autostart();
+        client.stop().await.unwrap();
+        let preparation = client.stop_for_update().await.unwrap();
+        assert!(!preparation.was_running);
+        assert!(!preparation.remove_marker_on_restore);
+        client.restore_after_update(preparation).await.unwrap();
+        assert!(profile.stop_marker_path().exists());
     }
 
     #[tokio::test]

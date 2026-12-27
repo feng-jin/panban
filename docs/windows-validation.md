@@ -3,7 +3,7 @@
 > Reader: whoever changes `platform`, the tray, the hotkey or the installer.
 > Read it before: claiming a platform capability, or shipping a release that
 > touches platform code.
-> Last updated: 2026-12-21. Evidence recorded: 8 of 32 rows.
+> Last updated: 2026-12-27. Evidence recorded: 8 of 32 rows.
 
 AGENTS.md says a platform capability is *supported* only after it runs on real
 hardware. This file turns that rule into something a tester can execute.
@@ -79,18 +79,23 @@ that has never been run stays blank, not "looks fine".
 ## Update installation
 
 Windows stages the verified per-user installer and invokes it when the user
-chooses “重启并更新”. A temporary hidden `cmd` script waits for the old PID
-before starting Setup, so the mutex does not interrupt the normal update with a
-“close and click OK” prompt. `CloseApplications=yes` and the existing
-`Local\PanBanSingleInstance` mutex remain the final protection. `RestartApplications=no` deliberately avoids a dependency on
+chooses “重启并更新”. Staging checks the setup product and version resource
+against the signed manifest. A temporary hidden `cmd` script waits for the old
+PID before starting Setup, so the mutex does not interrupt the normal update
+with a “close and click OK” prompt. `CloseApplications=yes` and the existing
+`Local\PanBanSingleInstance` mutex remain the final protection.
+`RestartApplications=no` deliberately avoids a dependency on
 `RegisterApplicationRestart`; the `[Run]` entry with `skipifnotsilent` starts the
-new build after a successful silent install. If the helper is running, the
-Desktop update first drains and stops it, and the stop marker prevents a client
-from restarting it while `panban.exe` is being replaced. The explicit Desktop
-launch clears that marker after installation.
+new build after a successful silent install. Before the handoff, Desktop writes
+the stop marker even when the helper is already absent, then drains and stops a
+running helper. A failed handoff restores the prior daemon state; a failed setup
+relaunches the old Desktop, whose startup clears that marker. The fixed staging
+directory is reused, and setup deletes its installer payload on both success
+and failure while retaining the small log and command script.
 
-A compile check is not an update test. Run rows 19 and 21 on Windows hardware
-before changing the installer, the staging path or the relaunch arguments.
+The dated results above predate the 2026-12-27 transaction, staging and version
+validation changes. A compile check is not an update test. Run rows 19, 21 and
+27 on Windows hardware before releasing these changes.
 
 ## Re-running it
 
