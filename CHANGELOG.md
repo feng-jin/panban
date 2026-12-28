@@ -3,6 +3,17 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.10.2] - 2026-12-28
+
+### Added
+
+- **storage**: Migrate schema 3 databases to schema 4
+
+### Fixed
+
+- **ui**: Color flat candles by previous close
+- **client**: Replace a stale daemon on version mismatch
+
 ## [0.10.1] - 2026-12-27
 
 ### Added
