@@ -206,6 +206,38 @@ fn tick_color(price: f64, previous: f64, theme: &Theme) -> Hsla {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CandleTone {
+    Rising,
+    Falling,
+    Flat,
+}
+
+/// Direction of one candle. The body decides a normal candle; a doji
+/// (`open == close`) falls back to the move from the previous close, so a
+/// limit-down open and close stays green instead of defaulting to red.
+fn candle_tone(open: f64, close: f64, previous_close: Option<f64>) -> CandleTone {
+    if close > open {
+        return CandleTone::Rising;
+    }
+    if close < open {
+        return CandleTone::Falling;
+    }
+    match previous_close {
+        Some(previous) if close > previous => CandleTone::Rising,
+        Some(previous) if close < previous => CandleTone::Falling,
+        _ => CandleTone::Flat,
+    }
+}
+
+fn candle_color(tone: CandleTone, theme: &Theme) -> Hsla {
+    match tone {
+        CandleTone::Rising => theme.chart_bullish,
+        CandleTone::Falling => theme.chart_bearish,
+        CandleTone::Flat => theme.muted_foreground,
+    }
+}
+
 fn paint_grid(window: &mut Window, layout: &ChartLayout, theme: &Theme) {
     for step in 0..=4 {
         let fraction = step as f32 / 4.0;
@@ -508,10 +540,20 @@ pub fn kline_chart(
     let start = visible.start.min(data.bars.len());
     let end = visible.end.clamp(start, data.bars.len());
     let bars: Vec<Bar> = data.bars[start..end].to_vec();
+    let tones: Vec<CandleTone> = (start..end)
+        .map(|index| {
+            let bar = &data.bars[index];
+            let previous_close = index
+                .checked_sub(1)
+                .map(|previous| data.bars[previous].close);
+            candle_tone(bar.open, bar.close, previous_close)
+        })
+        .collect();
     let max_volume = max_volume(&bars);
     let count = bars.len();
 
     let paint_bars = bars;
+    let paint_tones = tones;
     let paint_averages = moving_averages(&data.bars);
 
     canvas(
@@ -547,13 +589,9 @@ pub fn kline_chart(
             }
 
             let body_width = layout.bar_width();
-            for (index, bar) in paint_bars.iter().enumerate() {
-                let rising = bar.close >= bar.open;
-                let color = if rising {
-                    theme.chart_bullish
-                } else {
-                    theme.chart_bearish
-                };
+            for (index, (bar, tone)) in paint_bars.iter().zip(paint_tones.iter()).enumerate() {
+                let color = candle_color(*tone, theme);
+                let hollow = matches!(tone, CandleTone::Rising);
                 let x = layout.bar_x(index);
 
                 // Wick
@@ -574,7 +612,7 @@ pub fn kline_chart(
                     point(x - body_width * 0.5, top),
                     size(body_width, (bottom - top).max(px(1.0))),
                 );
-                if rising {
+                if hollow {
                     paint_outlined_quad(window, body, color, theme);
                 } else {
                     paint_quad(window, body, color);
@@ -588,7 +626,7 @@ pub fn kline_chart(
                         layout.volume.origin.y + layout.volume.size.height - volume_top,
                     ),
                 );
-                if rising {
+                if hollow {
                     paint_outlined_quad(window, volume, fade(color), theme);
                 } else {
                     paint_quad(window, volume, fade(color));
@@ -735,9 +773,9 @@ pub fn kline_index_at(
 #[cfg(test)]
 mod tests {
     use super::{
-        AXIS_WIDTH, ChartLayout, SESSION_SLOTS, VOLUME_FRACTION, VOLUME_READOUT_HEIGHT,
-        intraday_crosshair_x, intraday_slot, intraday_slot_at, kline_crosshair_x, kline_index_at,
-        pointer_in_chart, pointer_price, tick_color,
+        AXIS_WIDTH, CandleTone, ChartLayout, SESSION_SLOTS, VOLUME_FRACTION, VOLUME_READOUT_HEIGHT,
+        candle_color, candle_tone, intraday_crosshair_x, intraday_slot, intraday_slot_at,
+        kline_crosshair_x, kline_index_at, pointer_in_chart, pointer_price, tick_color,
     };
     use gpui_kit::{Bounds, point, px, size};
     use panban_chart::PriceRange;
@@ -749,6 +787,29 @@ mod tests {
         assert_eq!(tick_color(10.1, 10.0, &theme), theme.chart_bullish);
         assert_eq!(tick_color(9.9, 10.0, &theme), theme.chart_bearish);
         assert_eq!(tick_color(10.0, 10.0, &theme), theme.muted_foreground);
+    }
+
+    #[test]
+    fn flat_candles_follow_the_previous_close() {
+        let theme = gpui_kit::component::Theme::default();
+
+        // Normal candles keep the body direction.
+        assert_eq!(candle_tone(10.0, 10.5, Some(10.0)), CandleTone::Rising);
+        assert_eq!(candle_tone(10.0, 9.5, Some(10.0)), CandleTone::Falling);
+
+        // Limit-down open and close: a doji below yesterday's close is green.
+        let limit_down = candle_tone(9.0, 9.0, Some(10.0));
+        assert_eq!(limit_down, CandleTone::Falling);
+        assert_eq!(candle_color(limit_down, &theme), theme.chart_bearish);
+
+        // Limit-up open and close stays red.
+        let limit_up = candle_tone(11.0, 11.0, Some(10.0));
+        assert_eq!(limit_up, CandleTone::Rising);
+        assert_eq!(candle_color(limit_up, &theme), theme.chart_bullish);
+
+        // Unchanged and first-bar dojis are neutral.
+        assert_eq!(candle_tone(10.0, 10.0, Some(10.0)), CandleTone::Flat);
+        assert_eq!(candle_tone(10.0, 10.0, None), CandleTone::Flat);
     }
 
     #[test]
