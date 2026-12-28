@@ -71,10 +71,11 @@
   per pointer event. The daemon is the only writer of shared SQLite; clients
   never fall back to direct storage when IPC is unavailable. Runtime database
   work uses Tokio's blocking pool without weakening transaction or revision
-  ordering. The current schema is installed in one transaction; older and future
-  schemas are rejected before any file write and require an explicit local reset.
-  Reset must stop the daemon and hold the profile lock while deleting only the
-  current profile's data; never reset automatically after a read or schema error.
+  ordering. Schema 3 is backed up and migrated once to the current schema in one
+  transaction; other older and future schemas are rejected before any file write
+  and require an explicit local reset. Reset must stop the daemon and hold the
+  profile lock while deleting only the current profile's data; never reset
+  automatically after a read or schema error.
 - Every platform capability must be demonstrated on real hardware before it is
   called supported. macOS has been validated on real hardware. On Windows only
   the 8 rows with a dated Result in `docs/windows-validation.md` are recorded
