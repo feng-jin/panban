@@ -82,6 +82,10 @@ its layer edge is explicitly approved in `scripts/arch-guard.sh`.
   refusal or failed installer handoff restores the previous daemon state and
   Desktop subscription. macOS swaps its bundle only after this handoff begins;
   a successful handoff removes the old bundle and staging directory.
+- On its first auto-starting request, a client compares the daemon's reported
+  version with its own and replaces an idle daemon left running by an older app.
+  A daemon with active subscriptions is never stopped by this check; the caller
+  gets the same busy error as the update handoff.
 
 ## CLI registration
 
@@ -124,8 +128,12 @@ preserves business revision ordering.
 
 The current schema is installed once under `BEGIN IMMEDIATE`. `user_version` is
 checked before WAL or any other write PRAGMA and checked again inside that
-transaction. Older and future schemas are rejected without modifying the file;
-resetting local data is explicit. Protocol mismatches are refused at handshake.
+transaction. Schema 3 is migrated once to schema 4: a `VACUUM INTO` backup is
+written next to the database, then one transaction copies the watchlist, shared
+settings and revisions and replaces the cache tables; old caches and
+`window_state` are dropped. Other older and future schemas are rejected without
+modifying the file; resetting local data is explicit. Protocol mismatches are
+refused at handshake.
 
 An explicit reset writes the stop marker, stops and drains the daemon, then waits
 for the profile lock. `Profile::reset_local_data` removes the SQLite main file and

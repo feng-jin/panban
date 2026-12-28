@@ -36,6 +36,7 @@ pub struct Client {
     endpoint: Endpoint,
     auto_start: bool,
     next_id: Arc<AtomicU64>,
+    version_checked: Arc<AtomicBool>,
     timeout: Duration,
     daemon_executable: Option<PathBuf>,
 }
@@ -52,6 +53,7 @@ impl Client {
             endpoint: Endpoint::new(profile),
             auto_start: true,
             next_id: Arc::new(AtomicU64::new(1)),
+            version_checked: Arc::new(AtomicBool::new(false)),
             timeout: Duration::from_secs(30),
             daemon_executable: std::env::var_os("PANBAN_DAEMON_PATH").map(PathBuf::from),
         }
@@ -81,6 +83,17 @@ impl Client {
     }
 
     async fn request_with_policy(
+        &self,
+        operation: Operation,
+        auto_start: bool,
+    ) -> Result<ResponseData, ClientError> {
+        if auto_start {
+            self.ensure_daemon_version().await?;
+        }
+        self.request_unchecked(operation, auto_start).await
+    }
+
+    async fn request_unchecked(
         &self,
         operation: Operation,
         auto_start: bool,
@@ -176,6 +189,60 @@ impl Client {
         }
     }
 
+    /// Replaces a detached daemon left running by an older PanBan app.
+    ///
+    /// An app update can replace the bundle and relaunch Desktop while the
+    /// previous daemon keeps serving the profile. The wire protocol may not
+    /// have changed, so the handshake alone cannot catch it; compare the
+    /// daemon's reported version and restart it while it is idle. A busy
+    /// daemon keeps serving other clients and the caller gets the existing
+    /// "stop the other client" error instead of losing its subscription.
+    async fn ensure_daemon_version(&self) -> Result<(), ClientError> {
+        if !self.auto_start || self.version_checked.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let status = match self.request_unchecked(Operation::Status, false).await {
+            Ok(ResponseData::Status(status)) => status,
+            Ok(_) => {
+                self.version_checked.store(true, Ordering::Release);
+                return Ok(());
+            }
+            Err(error) if error.code == ErrorCode::Unavailable => {
+                // No daemon yet; the caller's request starts the current helper.
+                self.version_checked.store(true, Ordering::Release);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if status.daemon_version == env!("CARGO_PKG_VERSION") {
+            self.version_checked.store(true, Ordering::Release);
+            return Ok(());
+        }
+        let previous = status.daemon_version;
+        self.stop_for_update().await.map_err(|error| {
+            if error.code == ErrorCode::Busy {
+                ClientError::new(
+                    error.code,
+                    format!(
+                        "本地 daemon 版本 {previous} 与当前应用版本 {} 不一致，且无法自动重启：{}",
+                        env!("CARGO_PKG_VERSION"),
+                        error.message
+                    ),
+                )
+            } else {
+                error
+            }
+        })?;
+        // Mark checked before start_daemon so its Ping does not re-enter this
+        // check. If the replacement cannot start, retry on the next request.
+        self.version_checked.store(true, Ordering::Release);
+        if let Err(error) = self.start_daemon_unchecked().await {
+            self.version_checked.store(false, Ordering::Release);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     async fn wait_until_ready(&self) -> Result<Connection, ClientError> {
         let started = std::time::Instant::now();
         loop {
@@ -198,7 +265,7 @@ impl Client {
     }
 
     pub async fn status(&self) -> Result<DaemonStatus, ClientError> {
-        match self.request_with_policy(Operation::Status, false).await? {
+        match self.request_unchecked(Operation::Status, false).await? {
             ResponseData::Status(status) => Ok(status),
             _ => Err(unexpected_response()),
         }
@@ -212,7 +279,7 @@ impl Client {
     }
 
     pub async fn stop(&self) -> Result<(), ClientError> {
-        match self.request_with_policy(Operation::Shutdown, false).await {
+        match self.request_unchecked(Operation::Shutdown, false).await {
             Ok(ResponseData::Shutdown) => self.mark_stopped(),
             Ok(_) => Err(unexpected_response()),
             // `daemon stop` is idempotent from the user's point of view: a
@@ -265,7 +332,7 @@ impl Client {
         loop {
             if status.subscriptions == 0 {
                 return match self
-                    .request_with_policy(Operation::ShutdownIfIdle, false)
+                    .request_unchecked(Operation::ShutdownIfIdle, false)
                     .await
                 {
                     Ok(ResponseData::Shutdown) => Ok(true),
@@ -331,8 +398,17 @@ impl Client {
     }
 
     pub async fn start_daemon(&self) -> Result<(), ClientError> {
+        if self.auto_start {
+            self.ensure_daemon_version().await?;
+        }
+        self.start_daemon_unchecked().await
+    }
+
+    async fn start_daemon_unchecked(&self) -> Result<(), ClientError> {
         self.clear_stop_marker()?;
-        self.request(Operation::Ping).await.map(|_| ())
+        self.request_unchecked(Operation::Ping, true)
+            .await
+            .map(|_| ())
     }
 
     async fn wait_until_daemon_stopped(&self) -> Result<(), ClientError> {
@@ -524,6 +600,9 @@ impl Client {
         source: Option<DataSource>,
         interval_ms: u64,
     ) -> Result<Subscription, ClientError> {
+        if self.auto_start {
+            self.ensure_daemon_version().await?;
+        }
         let mut connection = match Connection::connect(&self.endpoint).await {
             Ok(connection) => connection,
             Err(_) if self.auto_start => {
@@ -669,6 +748,8 @@ fn outcome_unknown_if_sent(write: bool, sent: &AtomicBool, mut error: ClientErro
 mod tests {
     use super::*;
     use panban_core::mock::MockMarketData;
+    use panban_ipc::Listener;
+    use panban_protocol::{DaemonState, DaemonStatus, PROTOCOL_VERSION};
     use panban_service::{Provider, ProviderFactory};
 
     fn mock_factory() -> ProviderFactory {
@@ -678,6 +759,91 @@ mod tests {
                 mock: true,
             })
         })
+    }
+
+    fn fake_status(version: &str) -> ResponseData {
+        ResponseData::Status(DaemonStatus {
+            instance_id: "fake".into(),
+            daemon_version: version.into(),
+            protocol_version: PROTOCOL_VERSION,
+            schema_version: 4,
+            state: DaemonState::Running,
+            subscriptions: 0,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_stale_daemon_is_replaced_before_serving_requests() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let endpoint = Endpoint::new(profile.clone());
+        let marker = profile.stop_marker_path();
+        let mut old_listener = Listener::bind(&endpoint).unwrap();
+        let server_profile = profile.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let mut connection = old_listener.accept().await.unwrap();
+                let request: Request = connection.receive().await.unwrap().unwrap();
+                match request.operation {
+                    Operation::Status => {
+                        connection
+                            .send(&Response::ok(request.request_id, fake_status("0.0.1")))
+                            .await
+                            .unwrap();
+                    }
+                    Operation::ShutdownIfIdle => {
+                        connection
+                            .send(&Response::ok(request.request_id, ResponseData::Shutdown))
+                            .await
+                            .unwrap();
+                        break;
+                    }
+                    other => panic!("unexpected old daemon operation: {other:?}"),
+                }
+            }
+            drop(old_listener);
+
+            // start_daemon clears the stop marker before pinging; bind the
+            // replacement after the old endpoint is gone.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while marker.exists() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "stop marker was not cleared"
+                );
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let mut new_listener = Listener::bind(&Endpoint::new(server_profile)).unwrap();
+            loop {
+                let mut connection = new_listener.accept().await.unwrap();
+                let request: Request = connection.receive().await.unwrap().unwrap();
+                let data = match request.operation {
+                    Operation::Ping => ResponseData::Pong {
+                        instance_id: "new".into(),
+                        daemon_version: env!("CARGO_PKG_VERSION").into(),
+                        protocol_version: PROTOCOL_VERSION,
+                    },
+                    Operation::WatchlistList => ResponseData::Watchlist(WatchlistSnapshot {
+                        revision: 0,
+                        items: Vec::new(),
+                    }),
+                    other => panic!("unexpected new daemon operation: {other:?}"),
+                };
+                connection
+                    .send(&Response::ok(request.request_id, data))
+                    .await
+                    .unwrap();
+                if matches!(request.operation, Operation::WatchlistList) {
+                    break;
+                }
+            }
+        });
+
+        let client = Client::new(profile).with_daemon_executable(std::env::current_exe().unwrap());
+        let snapshot = client.watchlist().await.unwrap();
+        assert!(snapshot.items.is_empty());
+        server.await.unwrap();
     }
 
     #[tokio::test]
