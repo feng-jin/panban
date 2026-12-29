@@ -2,43 +2,63 @@
   <img src="assets/icon.png" alt="盘伴图标" width="88">
   <h1>盘伴 PanBan</h1>
   <p><strong>把 A 股自选股放进桌面角落。</strong></p>
-  <p>轻量悬浮盯盘：置顶、半透明、点击穿透，想看就看，不打断手头的工作。</p>
+  <p>安静、轻量、可信赖的桌面悬浮盯盘：置顶、半透明、点击穿透，想看就看，不打断手头的工作。</p>
   <p>
-    <a href="https://github.com/feng-jin/panban/releases/latest"><img src="https://img.shields.io/github/v/release/feng-jin/panban" alt="最新版本"></a>
+    <a href="https://github.com/feng-jin/panban/releases/latest"><img src="https://img.shields.io/badge/preview-unsigned-orange" alt="未签名早期预览"></a>
     <img src="https://img.shields.io/badge/macOS%2013%2B%20%7C%20Windows%20Preview-6e6e73" alt="运行平台">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT 许可"></a>
   </p>
-  <p><a href="https://github.com/feng-jin/panban/releases/latest"><strong>下载最新版</strong></a> · <a href="#快速上手">快速上手</a> · <a href="https://github.com/feng-jin/panban/issues">问题反馈</a></p>
+  <p><a href="https://github.com/feng-jin/panban/releases/latest"><strong>查看预览版</strong></a> · <a href="#快速上手">快速上手</a> · <a href="https://github.com/feng-jin/panban/issues">问题反馈</a></p>
 </div>
 
+> [!IMPORTANT]
+> 当前发布包是**未签名的早期预览版**：macOS 包尚未完成 Developer ID 签名与公证，Windows 安装包尚未完成 Authenticode 签名，Windows 部分核心交互仍在真机验证。系统首次打开时可能拦截，这是当前分发方式的已知限制。请只从本仓库的 GitHub Releases 获取发布包，并在了解这一限制后试用；Windows 的验证范围见[验证记录](docs/windows-validation.md)。
+
 <p align="center">
-  <img src="docs/images/detail-kline.png" alt="盘伴的日 K 详情窗口" width="720">
+  <img src="docs/images/watchlist.png" alt="盘伴的悬浮自选窗口" width="380">
   <br>
   <sub>截图使用内置模拟行情，仅用于展示界面。</sub>
 </p>
 
 ## 核心功能
 
-- **悬浮盯盘**：小窗常驻桌面角落，红涨绿跌一眼可见；支持置顶、透明度调节和鼠标点击穿透。
-- **分时与日 K**：点击股票即可展开详情，支持十字光标、拖动平移和滚轮缩放。
+- **悬浮盯盘**：小窗常驻桌面角落，红涨绿跌一眼可见；支持置顶、透明度调节和鼠标点击穿透。没有声音提醒，也不做价格推送。
+- **安静刷新**：行情正常时不额外显示状态；非交易时段不按盯盘频率轮询，窗口收起后自动降频。
 - **自选管理**：按名称、代码或拼音搜索，拖动排序，右键快速移除；覆盖沪深北 A 股和常见指数。
-- **简单且私密**：无需账号，自选股与设置保存在本机；亮暗主题随系统切换。
+- **本地且只读**：无需账号，自选股与设置保存在本机；不连接券商、不提供交易功能。亮暗主题跟随系统。
+
+### 需要多看一眼时
+
+点击股票打开分时或日 K，支持十字光标、拖动平移和滚轮缩放。详情窗口按需打开、不常驻桌面。
 
 <p align="center">
-  <img src="docs/images/watchlist.png" alt="盘伴的悬浮自选窗口" width="380">
+  <img src="docs/images/detail-kline.png" alt="盘伴的日 K 详情窗口" width="640">
+  <br>
+  <sub>截图使用内置模拟行情，仅用于展示界面。</sub>
 </p>
 
-## 下载安装
+## 早期预览：下载与安装
 
-从 [GitHub 发布页](https://github.com/feng-jin/panban/releases/latest) 下载对应版本：
+当前只提供早期预览包，尚未完成系统签名与公证。下载文件来自 [GitHub Releases](https://github.com/feng-jin/panban/releases/latest)，以最新 Release 为准：
 
-| 系统 | 下载文件 | 安装方式 |
+| 系统 | 下载文件 | 当前状态 |
 | --- | --- | --- |
-| macOS 13+（Apple Silicon） | `PanBan-macos-arm64.zip` | 解压后将 `PanBan.app` 拖入「应用程序」 |
-| macOS 13+（Intel） | `PanBan-macos-x64.zip` | 同上 |
-| Windows 10 / 11（64 位，Preview） | `PanBan-<version>-setup.exe` | 双击安装，无需管理员权限 |
+| macOS 13+（Apple Silicon） | `PanBan-macos-arm64.zip` | 早期预览，未签名、未公证 |
+| macOS 13+（Intel） | `PanBan-macos-x64.zip` | 早期预览，未签名、未公证 |
+| Windows 10 / 11（64 位） | `PanBan-<version>-setup.exe` | Preview，未做 Authenticode 签名；部分核心交互待真机验证 |
 
-首次打开时，macOS 13/14 可右键应用选择「打开」，macOS 15 及以上需在「系统设置 → 隐私与安全性」中点击「仍要打开」；Windows 可在 SmartScreen 提示中选择「更多信息」→「仍要运行」。当前发布包尚未完成 Apple Developer ID 签名与公证，Windows 安装包也尚未做 Authenticode 签名。Windows 版为 Preview，部分核心交互仍在真机验证，详见[验证记录](docs/windows-validation.md)。
+macOS 解压后将 `PanBan.app` 拖入「应用程序」；Windows 安装包为当前用户安装，无需管理员权限。
+
+<details>
+<summary><strong>预览版首次打开说明（仅用于自行评估）</strong></summary>
+
+以下方式会绕过系统对未签名应用的首次打开检查，只应在你确认信任本仓库源码和构建产物、并接受相应风险时使用；不建议普通用户把它作为日常使用的唯一版本，也不要为此关闭系统级安全保护。
+
+- macOS 13/14：右键 `PanBan.app`，选择「打开」，再确认一次。
+- macOS 15 及以上：在「系统设置 → 隐私与安全性」中点击「仍要打开」。
+- Windows：在 SmartScreen 提示中选择「更多信息」→「仍要运行」。
+
+</details>
 
 ## 快速上手
 
@@ -47,9 +67,9 @@
 3. **调整与收起**：标题栏右侧的齿轮、托盘菜单或 `⌘,` / `Ctrl+,` 打开设置；按 `⌥⇧Space` / `Ctrl+Shift+Space` 隐藏或恢复悬浮窗。
 
 <details>
-<summary><strong>可选：在终端中使用 panban</strong></summary>
+<summary><strong>可选扩展：在终端中使用 panban</strong></summary>
 
-已安装 Desktop 时，可在「设置 → 关于 → 命令行工具」中安装 `panban`。CLI 与 Desktop 共享本地自选股和行情，也支持 JSON 输出，方便脚本与 Agent 使用。
+命令行是桌面端之外的可选扩展，不是运行盘伴桌面端的必要条件。已安装 Desktop 时，可在「设置 → 关于 → 命令行工具」中安装 `panban`。CLI 与 Desktop 共享本地自选股和行情，也支持 JSON 输出，方便脚本与 Agent 使用。
 
 ```bash
 panban list
@@ -63,11 +83,20 @@ panban --help
 
 </details>
 
-## 行情与隐私
+## 行情与数据边界
 
-支持新浪财经和东方财富，可在设置中切换，搜索也使用所选数据源（命令行可用 `--source` 临时覆盖）。默认每 3 秒刷新；非交易时段不按该频率轮询，首次启动或新增自选会补取一次最新数据，工作日节假日根据行情时间戳自动识别为休市。查询行情时仅向所选数据源发送相关股票代码，搜索时发送搜索词。
+盘伴只读取公开行情，不连接券商，也不提供交易功能。行情来自新浪财经和东方财富的公开接口，没有可用性承诺，可能延迟、缺失或因接口变更而暂时不可用。请以券商数据为准；本项目不构成投资建议。
 
-盘伴不连接券商、不提供交易功能。行情来自第三方公开接口，可能存在延迟或错误，请以券商数据为准；本项目不构成投资建议。
+- **静默刷新**：默认每 3 秒刷新，只在交易时段按该频率轮询；非交易时段停止高频轮询，窗口收起后刷新间隔至少 15 秒。首次启动或新增自选会补取一次最新数据；工作日节假日根据行情时间戳自动识别为休市。
+- **数据源差异**：两个数据源并不等价，切换后详情页采用的复权方式和可用字段会随之改变。页面会标明当前数据源和实际复权方式，搜索也使用所选数据源；命令行可用 `--source` 临时覆盖。
+
+  | 数据源 | 日 K 口径 | 其他 |
+  | --- | --- | --- |
+  | 东方财富 | 前复权 | 有成交额，支持批量行情 |
+  | 新浪财经 | 不复权 | 日 K 无成交额 |
+
+- **异常可见**：行情延迟、陈旧、缺失或接口失败时，界面会保留最近可用数据并标明“延迟”“旧价”或“无报价”，不会把旧值显示成正常更新。
+- **查询范围**：查询行情时仅向所选数据源发送相关股票代码，搜索时仅发送搜索词；自选股与设置保存在本机。
 
 ## 本地数据与重置
 
