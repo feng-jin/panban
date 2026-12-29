@@ -159,8 +159,8 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
         source: Option<SourceArg>,
     },
     #[command(
-        about = "按名称或代码搜索 A 股和指数，默认使用东方财富",
-        after_help = "示例：\n  panban search 茅台\n  panban search 上证指数\n  panban search 600519 --json\n\n默认使用东方财富的搜索结果和排序；--source 可显式指定其他搜索数据源。"
+        about = "按名称、代码或拼音搜索 A 股和指数，默认使用当前设置的数据源",
+        after_help = "示例：\n  panban search 茅台\n  panban search 上证指数\n  panban search 600519 --json\n\n搜索跟随设置中的行情数据源；--source 可显式指定其他搜索数据源。"
     )]
     Search {
         #[arg(
@@ -350,7 +350,7 @@ fn version(json: bool) -> Result<(), ClientError> {
             "output_version": OUTPUT_VERSION,
         }))
     } else {
-        println!("panban {}", env!("CARGO_PKG_VERSION"));
+        print_text(format_args!("panban {}", env!("CARGO_PKG_VERSION")))?;
         Ok(())
     }
 }
@@ -363,10 +363,10 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
                 print_json(&snapshot)?;
             } else {
                 for item in snapshot.items {
-                    println!(
+                    print_text(format_args!(
                         "{}\t{}\t{}",
                         item.symbol.market, item.symbol.code, item.name
-                    );
+                    ))?;
                 }
             }
         }
@@ -414,7 +414,10 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
                 print_json(&hits)?;
             } else {
                 for hit in hits {
-                    println!("{}\t{}\t{}", hit.symbol.market, hit.symbol.code, hit.name);
+                    print_text(format_args!(
+                        "{}\t{}\t{}",
+                        hit.symbol.market, hit.symbol.code, hit.name
+                    ))?;
                 }
             }
         }
@@ -425,14 +428,14 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
             if json {
                 print_json(&batch)?;
             } else if let Some(last) = batch.data.last() {
-                println!(
+                print_text(format_args!(
                     "{}\t{:.2}\t{}",
                     batch.data.symbol,
                     last.price,
                     batch.data.points.len()
-                );
+                ))?;
             } else {
-                println!("{}\t--\t0", batch.data.symbol);
+                print_text(format_args!("{}\t--\t0", batch.data.symbol))?;
             }
             if let Some(warning) = &batch.warning {
                 eprintln!("panban: {warning}");
@@ -455,12 +458,12 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
             if json {
                 print_json(&batch)?;
             } else {
-                println!(
+                print_text(format_args!(
                     "{}\t{}\t{} bars",
                     batch.data.symbol,
                     batch.data.adjustment.label(),
                     batch.data.bars.len()
-                );
+                ))?;
             }
             if let Some(warning) = &batch.warning {
                 eprintln!("panban: {warning}");
@@ -524,7 +527,7 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
             if json {
                 print_json(&serde_json::json!({"state":"reset"}))?;
             } else {
-                println!("本地数据已重置");
+                print_text(format_args!("本地数据已重置"))?;
             }
         }
         Command::Settings { command } => {
@@ -536,11 +539,11 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
             if json {
                 print_json(&settings)?;
             } else {
-                println!(
+                print_text(format_args!(
                     "source={} refresh_secs={}",
                     settings.source.id(),
                     settings.refresh_secs
-                );
+                ))?;
             }
         }
         Command::Health => {
@@ -548,14 +551,14 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
             if json {
                 print_json(&health)?;
             } else {
-                println!(
+                print_text(format_args!(
                     "market_open={} consecutive_failures={} last_success_ms={}",
                     health.market_open,
                     health.consecutive_failures,
                     health
                         .last_success_ms
                         .map_or_else(|| "--".into(), |value| value.to_string())
-                );
+                ))?;
             }
         }
         Command::Capabilities => {
@@ -564,7 +567,7 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
                 print_json(&capabilities)?;
             } else if let ResponseData::Capabilities(capabilities) = capabilities {
                 for capability in capabilities {
-                    println!("{capability}");
+                    print_text(format_args!("{capability}"))?;
                 }
             }
         }
@@ -598,7 +601,7 @@ pub async fn daemon_command(
             if json {
                 print_json(&status)?;
             } else {
-                println!("daemon {}", daemon_state_label(status.state));
+                print_text(format_args!("daemon {}", daemon_state_label(status.state)))?;
             }
         }
         DaemonCommand::Stop => {
@@ -606,7 +609,7 @@ pub async fn daemon_command(
             if json {
                 print_json(&serde_json::json!({"state":"stopped"}))?;
             } else {
-                println!("daemon stopped");
+                print_text(format_args!("daemon stopped"))?;
             }
         }
         DaemonCommand::Status => {
@@ -614,10 +617,10 @@ pub async fn daemon_command(
             if json {
                 print_json(&status)?;
             } else {
-                println!(
+                print_text(format_args!(
                     "{} {} {:?}",
                     status.instance_id, status.daemon_version, status.state
-                );
+                ))?;
             }
         }
         DaemonCommand::Run => {
@@ -688,15 +691,35 @@ fn print_quotes(batch: &panban_protocol::QuoteBatch, json: bool) -> Result<(), C
     if json {
         print_json(batch)
     } else {
+        let suffix = if batch.stale {
+            " [stale]"
+        } else if batch.cached {
+            " [cached]"
+        } else {
+            ""
+        };
         for quote in &batch.quotes {
-            println!(
-                "{}\t{}\t{:.2}\t{:+.2}%\t{}",
-                quote.symbol,
-                quote.name,
-                quote.last,
-                quote.change_pct(),
-                batch.source.id()
-            );
+            if quote.has_price() {
+                print_text(format_args!(
+                    "{}\t{}\t{:.2}\t{:+.2}%\t{}{}",
+                    quote.symbol,
+                    quote.name,
+                    quote.last,
+                    quote.change_pct(),
+                    batch.source.id(),
+                    suffix
+                ))?;
+            } else {
+                // A suspended or pre-open quote has no trade; zero would look
+                // like a real price.
+                print_text(format_args!(
+                    "{}\t{}\t--\t--\t{}{}",
+                    quote.symbol,
+                    quote.name,
+                    batch.source.id(),
+                    suffix
+                ))?;
+            }
         }
         Ok(())
     }
@@ -709,13 +732,43 @@ fn print_mutation(
     if json {
         print_json(&snapshot)
     } else {
-        println!(
+        print_text(format_args!(
             "revision={} symbols={}",
             snapshot.revision,
             snapshot.items.len()
-        );
+        ))?;
         Ok(())
     }
+}
+
+/// Human output shares the JSON writer's BrokenPipe handling so
+/// `panban list | head -1` exits cleanly instead of panicking.
+fn print_text(arguments: std::fmt::Arguments<'_>) -> Result<(), ClientError> {
+    let mut stdout = std::io::stdout().lock();
+    match writeln!(stdout, "{arguments}") {
+        Ok(()) => flush_stdout(&mut stdout),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Err(stdout_closed()),
+        Err(error) => Err(ClientError::new(ErrorCode::Closed, error.to_string())),
+    }
+}
+
+fn flush_stdout(stdout: &mut std::io::StdoutLock<'_>) -> Result<(), ClientError> {
+    match stdout.flush() {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Err(stdout_closed()),
+        Err(error) => Err(ClientError::new(ErrorCode::Closed, error.to_string())),
+    }
+}
+
+fn stdout_closed() -> ClientError {
+    ClientError::new(ErrorCode::Closed, "stdout closed")
+}
+
+/// True when the output pipe was closed by the downstream reader. The top
+/// level exits successfully, but a `quote --watch` loop must observe the error
+/// and drop its subscription instead of spinning forever.
+pub fn is_stdout_closed(error: &ClientError) -> bool {
+    error.code == ErrorCode::Closed && error.message == "stdout closed"
 }
 
 fn print_json<T: serde::Serialize>(value: &T) -> Result<(), ClientError> {
@@ -730,8 +783,10 @@ fn print_value(value: &serde_json::Value) -> Result<(), ClientError> {
     let text = json_text(value);
     let mut stdout = std::io::stdout().lock();
     match writeln!(stdout, "{text}") {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        // stdout is block-buffered when piped. Flush each JSONL record so
+        // `--watch` streams promptly and a closed reader is noticed at once.
+        Ok(()) => flush_stdout(&mut stdout),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Err(stdout_closed()),
         Err(error) => Err(ClientError::new(ErrorCode::Closed, error.to_string())),
     }
 }

@@ -94,7 +94,7 @@ impl PanBanApp {
         match self.feed_status() {
             FeedStatus::Offline => Some("旧价"),
             FeedStatus::Stale | FeedStatus::Delayed if !self.quote.book.is_empty() => Some("延迟"),
-            _ if self.quote.missing.contains(symbol) => Some("延迟"),
+            _ if self.quote.missing.contains(symbol) => Some("无报价"),
             _ => None,
         }
     }
@@ -126,7 +126,7 @@ impl PanBanApp {
         }
         let delayed = self.delayed_count();
         if delayed > 0 {
-            return format!("{delayed} 只延迟");
+            return format!("{delayed} 只未更新");
         }
         if self.quote.book.is_empty() {
             return "连接中…".into();
@@ -135,7 +135,7 @@ impl PanBanApp {
             return "模拟行情".into();
         }
         if status == FeedStatus::Closed {
-            self.quote.session.label().into()
+            self.session_label().into()
         } else {
             status.label().into()
         }
@@ -410,21 +410,38 @@ impl PanBanApp {
             return;
         }
         if batch.fetched_at > 0 {
-            let fresh: std::collections::HashSet<_> = batch
+            let newest = batch
                 .quotes
                 .iter()
-                .filter(|q| !q.delayed_at(batch.fetched_at))
-                .map(|q| &q.symbol)
-                .collect();
+                .filter(|quote| quote.has_price())
+                .map(|quote| quote.updated_at)
+                .max();
+            let inferred_closed = clock::infer_market_closed(newest, batch.fetched_at);
+            self.quote.health.market_open =
+                clock::is_market_open(batch.fetched_at) && !inferred_closed;
             self.quote
                 .missing
                 .retain(|symbol| self.watchlist.contains(symbol));
-            for item in self.watchlist.items() {
-                let symbol = &item.symbol;
-                if !fresh.contains(symbol) {
-                    self.quote.missing.insert(symbol.clone());
-                } else if !batch.cached {
-                    self.quote.missing.remove(symbol);
+            if inferred_closed {
+                // Old timestamps during a weekday session mean the exchange is
+                // closed today, not that every row is delayed.
+                for quote in &batch.quotes {
+                    self.quote.missing.remove(&quote.symbol);
+                }
+            } else {
+                let fresh: std::collections::HashSet<_> = batch
+                    .quotes
+                    .iter()
+                    .filter(|q| !q.delayed_at(batch.fetched_at))
+                    .map(|q| &q.symbol)
+                    .collect();
+                for item in self.watchlist.items() {
+                    let symbol = &item.symbol;
+                    if !fresh.contains(symbol) {
+                        self.quote.missing.insert(symbol.clone());
+                    } else if !batch.cached {
+                        self.quote.missing.remove(symbol);
+                    }
                 }
             }
         }
@@ -438,7 +455,7 @@ impl PanBanApp {
         if batch.fetched_at > 0 {
             self.quote.fetched_at = Some(batch.fetched_at);
             self.quote.session = clock::session_state(batch.fetched_at);
-            self.quote.last_update_label = clock::format_clock(batch.fetched_at);
+            self.quote.last_update_label = clock::format_clock_since(batch.fetched_at, now_ms());
         }
         self.sync_menu();
         cx.notify();

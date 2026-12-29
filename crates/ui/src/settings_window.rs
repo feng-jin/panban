@@ -488,7 +488,7 @@ impl SettingsWindow {
         } else if self.reset_confirm {
             (
                 cx.theme().warning_foreground,
-                "将删除自选股、设置和缓存；完成后应用退出".into(),
+                "将删除自选股、设置、缓存与 schema 迁移备份；完成后应用退出".into(),
             )
         } else if let Some(error) = autostart_error.or(hotkey_error) {
             (cx.theme().warning_foreground, error)
@@ -974,6 +974,24 @@ impl SettingsWindow {
                 })),
         )
         .into_any_element();
+        // The signed manifest carries release notes; show them so an update is
+        // a choice with context instead of a bare version number.
+        let update_notes = match &app.update {
+            panban_state::UpdateStatus::Available { notes, .. } if !notes.trim().is_empty() => {
+                Some(
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .child(
+                            theme::caption(muted, notes.trim().to_owned())
+                                .text_size(px(11.))
+                                .line_height(px(16.)),
+                        )
+                        .into_any_element(),
+                )
+            }
+            _ => None,
+        };
         let advanced = Button::new("toggle-cli")
             .ghost()
             .small()
@@ -1003,11 +1021,13 @@ impl SettingsWindow {
         .text_size(px(11.))
         .line_height(px(15.));
         let details = self.cli_details(cx);
+        let mut about_rows = vec![brand.into_any_element(), update_row];
+        if let Some(notes) = update_notes {
+            about_rows.push(notes);
+        }
+        about_rows.push(help);
         Self::page()
-            .child(Self::group(
-                cx,
-                [brand.into_any_element(), update_row, help],
-            ))
+            .child(Self::group(cx, about_rows))
             .child(
                 Collapsible::new()
                     .motion_id("settings-cli-details")

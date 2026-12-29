@@ -470,7 +470,10 @@ impl DetailWindow {
         let info = if let Some(quote) = stale_quote {
             format!(
                 "上次 {}",
-                panban_core::clock::format_clock(quote.updated_at)
+                panban_core::clock::format_clock_since(
+                    quote.updated_at,
+                    panban_core::clock::now_ms()
+                )
             )
         } else if tab == DetailTab::Kline {
             app.detail
@@ -584,7 +587,7 @@ impl DetailWindow {
     }
 
     fn failure(&self, message: String, cx: &mut Context<Self>) -> AnyElement {
-        let symbol = self.app.read(cx).detail.symbol.clone();
+        let app = self.app.clone();
         div()
             .flex_1()
             .flex()
@@ -600,10 +603,8 @@ impl DetailWindow {
                 Button::new("retry-detail")
                     .label("重试")
                     .small()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(symbol) = symbol.clone() {
-                            this.app.update(cx, |app, cx| app.open_detail(symbol, cx));
-                        }
+                    .on_click(cx.listener(move |_this, _, _, cx| {
+                        app.update(cx, |app, cx| app.retry_detail(cx));
                     })),
             )
             .into_any_element()

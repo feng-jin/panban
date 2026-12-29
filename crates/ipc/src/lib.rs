@@ -38,6 +38,10 @@ impl Profile {
     }
 
     pub fn default_location() -> io::Result<Self> {
+        Self::new(Self::default_base()?.join("PanBan"))
+    }
+
+    fn default_base() -> io::Result<PathBuf> {
         #[cfg(target_os = "macos")]
         let base = std::env::var_os("HOME")
             .map(|home| PathBuf::from(home).join("Library/Application Support"))
@@ -50,7 +54,7 @@ impl Profile {
         let base = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is unset"))?;
-        Self::new(base.join("PanBan"))
+        Ok(base)
     }
 
     pub fn root(&self) -> &Path {
@@ -73,6 +77,13 @@ impl Profile {
         self.root.join("daemon.stopped")
     }
 
+    /// Last daemon startup failure. Written after the profile lock is held so
+    /// clients can explain why the helper exited (incompatible schema, bind
+    /// failure) instead of reporting a generic connection error.
+    pub fn startup_error_path(&self) -> PathBuf {
+        self.root.join("daemon.error")
+    }
+
     pub fn run_dir(&self) -> PathBuf {
         self.root.join("run")
     }
@@ -93,6 +104,7 @@ impl Profile {
             self.root.join(format!("{DATABASE_FILE_NAME}-shm")),
             self.root.join(format!("{DATABASE_FILE_NAME}-journal")),
             self.desktop_path(),
+            self.startup_error_path(),
         ] {
             match std::fs::remove_file(path) {
                 Ok(()) => {}
@@ -100,8 +112,44 @@ impl Profile {
                 Err(error) => return Err(error),
             }
         }
+        // Schema migrations keep sibling backups of the database while it was
+        // older. They contain the same watchlist and settings, so a reset that
+        // promises to clear local data must remove them too.
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_file() && is_migration_backup(&entry.file_name().to_string_lossy()) {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         Ok(())
     }
+}
+
+fn is_migration_backup(name: &str) -> bool {
+    // Only names produced by `backup_before_migration`: `<db>.v<number>.bak`
+    // and its numeric retry suffixes. A user's own `<db>.manual.bak`,
+    // `<db>.20261229.bak` or `<db>.v3.bak.notes` must survive a reset.
+    let Some(rest) = name.strip_prefix(&format!("{DATABASE_FILE_NAME}.v")) else {
+        return false;
+    };
+    let Some((version, suffix)) = rest.split_once(".bak") else {
+        return false;
+    };
+    if version.is_empty() || !version.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    if suffix.is_empty() {
+        return true;
+    }
+    let Some(number) = suffix.strip_prefix('.') else {
+        return false;
+    };
+    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 pub struct ProfileLock {
@@ -316,6 +364,11 @@ mod tests {
             profile.root().join("panban.sqlite3-wal"),
             profile.root().join("panban.sqlite3-shm"),
             profile.root().join("panban.sqlite3-journal"),
+            profile.root().join("panban.sqlite3.v3.bak"),
+            profile.root().join("panban.sqlite3.v3.bak.1"),
+            profile.root().join("panban.sqlite3.manual.bak"),
+            profile.root().join("panban.sqlite3.20261229.bak"),
+            profile.root().join("panban.sqlite3.v3.bak.notes"),
             desktop.clone(),
             log.clone(),
         ] {
@@ -333,6 +386,11 @@ mod tests {
         assert!(!profile.root().join("panban.sqlite3-wal").exists());
         assert!(!profile.root().join("panban.sqlite3-shm").exists());
         assert!(!profile.root().join("panban.sqlite3-journal").exists());
+        assert!(!profile.root().join("panban.sqlite3.v3.bak").exists());
+        assert!(!profile.root().join("panban.sqlite3.v3.bak.1").exists());
+        assert!(profile.root().join("panban.sqlite3.manual.bak").exists());
+        assert!(profile.root().join("panban.sqlite3.20261229.bak").exists());
+        assert!(profile.root().join("panban.sqlite3.v3.bak.notes").exists());
         assert!(log.exists());
         assert!(profile.acquire_lock().is_ok());
     }

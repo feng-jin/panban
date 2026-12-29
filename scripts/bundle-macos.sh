@@ -54,7 +54,9 @@ fi
 # Ad-hoc signature: enough for local use and for Gatekeeper to treat the bundle
 # as a single identity. Distribution still needs a Developer ID.
 if command -v codesign >/dev/null 2>&1; then
-    codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+    # Never hide a signing failure: the release workflow verifies the bundle
+    # afterwards and a missing signature is not a successful build.
+    codesign --force --deep --sign - "$APP" >/dev/null
 fi
 
 echo "built $APP"

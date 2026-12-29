@@ -254,6 +254,17 @@ impl PanBanApp {
         }
     }
 
+    /// The explicit "retry" action bypasses the refresh gate's failure
+    /// backoff; leaving it gated made the button do nothing for up to five
+    /// minutes after repeated failures.
+    pub fn retry_detail(&mut self, cx: &mut Context<Self>) {
+        match self.detail.tab {
+            DetailTab::Intraday => self.refresh_intraday(true, cx),
+            DetailTab::Kline => self.refresh_kline(true, cx),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn refresh_kline_if_open(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.shell.detail().is_none() {
             return;

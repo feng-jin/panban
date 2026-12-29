@@ -1,5 +1,7 @@
 use super::watchlist::WatchlistWriteOutcome;
-use super::{DesktopSettings, DesktopStore, DetailState, Frame, PanBanApp, StoredWindow};
+use super::{
+    DesktopSettings, DesktopStore, DetailState, Frame, PanBanApp, StoredWindow, frame_is_reachable,
+};
 use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, point, px, size};
 use panban_core::SearchHit;
 use panban_protocol::WatchlistSnapshot;
@@ -41,6 +43,36 @@ fn seed_watchlist(app: &Entity<PanBanApp>, cx: &mut TestAppContext, items: Vec<W
     app.update(cx, |app, cx| {
         app.apply_watchlist_snapshot(snapshot(1, items), cx)
     });
+}
+
+#[test]
+fn a_restored_frame_needs_a_grabbable_title_strip_on_a_display() {
+    let display = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+    let inside = StoredWindow {
+        x: 100,
+        y: 100,
+        width: 192,
+        height: 96,
+    };
+    assert!(frame_is_reachable(&inside, &[display], 140, 52));
+
+    // One pixel of overlap is not a usable window.
+    let sliver = StoredWindow {
+        x: 1919,
+        y: 100,
+        width: 192,
+        height: 96,
+    };
+    assert!(!frame_is_reachable(&sliver, &[display], 140, 52));
+
+    // The top drag strip off-screen means the user cannot move it back.
+    let above = StoredWindow {
+        x: 100,
+        y: -30,
+        width: 192,
+        height: 96,
+    };
+    assert!(!frame_is_reachable(&above, &[display], 140, 52));
 }
 
 #[test]
@@ -633,14 +665,14 @@ fn partial_refresh_keeps_only_the_missing_symbol_dimmed_until_a_real_update() {
         );
         app.apply_quote_batch(batch(vec![quote(&first, 42.)], false), cx);
         assert_eq!(app.quote_warning(&first.symbol), None);
-        assert_eq!(app.quote_warning(&second.symbol), Some("延迟"));
-        assert_eq!(app.feed_summary(), "1 只延迟");
+        assert_eq!(app.quote_warning(&second.symbol), Some("无报价"));
+        assert_eq!(app.feed_summary(), "1 只未更新");
         assert_eq!(app.quote.book.get(&second.symbol).unwrap().last, 39.);
         app.apply_quote_batch(
             batch(vec![quote(&first, 42.), quote(&second, 39.)], true),
             cx,
         );
-        assert_eq!(app.quote_warning(&second.symbol), Some("延迟"));
+        assert_eq!(app.quote_warning(&second.symbol), Some("无报价"));
         app.apply_quote_batch(
             batch(vec![quote(&first, 42.), quote(&second, 40.)], false),
             cx,

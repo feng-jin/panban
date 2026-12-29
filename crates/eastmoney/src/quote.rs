@@ -5,7 +5,10 @@
 //! back to single requests per symbol the moment the batch payload does not
 //! look like the documented `{"data":{"diff":[...]}}` shape.
 
+use std::time::Duration;
+
 use serde_json::Value;
+use tokio::task::JoinSet;
 
 use crate::client::{BASE_PUSH, EastmoneyClient};
 use crate::errors::EastmoneyError;
@@ -16,6 +19,11 @@ use tracing::{debug, trace};
 
 /// Most public quote endpoints accept a batch of this size comfortably.
 const BATCH_SIZE: usize = 40;
+/// A failed batch must not turn one poll into an unbounded sequence of
+/// single-symbol requests. Four at a time, with one shared budget, keeps the
+/// fallback useful without hammering the endpoint.
+const FALLBACK_CONCURRENCY: usize = 4;
+const FALLBACK_BUDGET: Duration = Duration::from_secs(12);
 
 const QUOTE_FIELDS: &str = "f43,f44,f45,f46,f47,f48,f57,f58,f60,f86,f124,f168,f169,f170";
 
@@ -23,12 +31,14 @@ const QUOTE_FIELDS: &str = "f43,f44,f45,f46,f47,f48,f57,f58,f60,f86,f124,f168,f1
 const BATCH_FIELDS: &str = "f2,f3,f4,f5,f6,f8,f12,f13,f14,f15,f16,f17,f18,f86,f124";
 
 /// Eastmoney does not document a timestamp here, so it is read only when the
-/// response happens to carry one (`f86` on `stock/get`, `f124` on batch rows).
-/// A missing or unexpected value falls back to local receipt time, which is
-/// the pre-existing behavior; a present market timestamp makes `stale` and
-/// the monotonic quote merge meaningful for this provider too.
+/// response happens to carry one. `f124` is the last-trade time, which is what
+/// staleness should measure; `f86` is the provider's update time and can stay
+/// fresh while a stock has not traded for days. A missing or unexpected value
+/// falls back to local receipt time, which is the pre-existing behavior; a
+/// present market timestamp makes `stale` and the monotonic quote merge
+/// meaningful for this provider too.
 fn observation_time(object: &Value) -> Option<i64> {
-    ["f86", "f124"]
+    ["f124", "f86"]
         .into_iter()
         .find_map(|key| object.get(key).and_then(parse_observation_value))
 }
@@ -102,36 +112,51 @@ async fn fetch_many(
 ) -> Result<Vec<Quote>, EastmoneyError> {
     let mut collected = Vec::with_capacity(symbols.len());
     let mut failures: Vec<EastmoneyError> = Vec::new();
+    let mut missing = Vec::new();
+    let mut first_error: Option<EastmoneyError> = None;
 
     for chunk in symbols.chunks(BATCH_SIZE) {
         // Keep whatever the batch returned and retry only the symbols it did
         // not cover. A single delisted or suspended code must never throw away
         // the quotes that did arrive: one bad row used to fail the whole
         // refresh once the per-symbol fallback hit it.
-        let (mut quotes, missing) = match fetch_batch(client, chunk).await {
-            Ok(quotes) => split_missing(chunk, quotes),
-            // A shape/transport mismatch still falls back to the verified
-            // single-quote endpoint for the whole chunk.
-            Err(error) => {
-                debug!(%error, "batch quote request failed; retrying symbols individually");
-                (Vec::new(), chunk.to_vec())
+        match fetch_batch(client, chunk).await {
+            Ok(quotes) => {
+                let (mut quotes, mut chunk_missing) = split_missing(chunk, quotes);
+                collected.append(&mut quotes);
+                missing.append(&mut chunk_missing);
             }
-        };
-        collected.append(&mut quotes);
-
-        for symbol in missing {
-            match fetch_single(client, &symbol).await {
-                Ok(quote) => collected.push(quote),
-                Err(error) => {
-                    trace!(%symbol, %error, "single quote unavailable");
-                    failures.push(error);
-                }
+            // A shape mismatch, an empty payload or a network failure defers
+            // to the verified single-quote endpoint for this chunk. Rate
+            // limiting and server errors do not: retrying those per symbol is
+            // exactly what deepens an edge block.
+            Err(error) if should_fallback(&error) => {
+                debug!(%error, "batch quote request failed; deferring to single-symbol fallback");
+                first_error.get_or_insert(error);
+                missing.extend(chunk.iter().cloned());
+            }
+            Err(error) => {
+                failures.push(error);
             }
         }
     }
 
+    if !missing.is_empty() {
+        // The fallback budget is deliberately smaller than a full watchlist
+        // can be served in. Rotate the starting symbol by the number of
+        // attempts already made, so the next poll serves the symbols this one
+        // did not reach instead of always timing out on the same tail.
+        rotate_missing(&mut missing, client.fallback_cursor());
+        let deadline = tokio::time::Instant::now() + FALLBACK_BUDGET;
+        fetch_fallback(client, missing, deadline, &mut collected, &mut failures).await;
+    }
+
     if collected.is_empty() {
-        return Err(failures.into_iter().next().unwrap_or(EastmoneyError::Empty));
+        return Err(failures
+            .into_iter()
+            .next()
+            .or(first_error)
+            .unwrap_or(EastmoneyError::Empty));
     }
     if !failures.is_empty() {
         debug!(
@@ -143,18 +168,87 @@ async fn fetch_many(
     Ok(collected)
 }
 
+fn rotate_missing<T>(items: &mut [T], cursor: usize) {
+    if !items.is_empty() {
+        items.rotate_left(cursor % items.len());
+    }
+}
+
+/// Whether a failed batch is worth retrying one symbol at a time.
+fn should_fallback(error: &EastmoneyError) -> bool {
+    match error {
+        EastmoneyError::Http(403 | 429) | EastmoneyError::RateLimited => false,
+        EastmoneyError::Http(status) if (500..=599).contains(status) => false,
+        _ => true,
+    }
+}
+
+async fn fetch_fallback(
+    client: &EastmoneyClient,
+    symbols: Vec<Symbol>,
+    deadline: tokio::time::Instant,
+    collected: &mut Vec<Quote>,
+    failures: &mut Vec<EastmoneyError>,
+) {
+    let mut remaining = symbols.into_iter();
+    let mut set: JoinSet<(Symbol, Result<Quote, EastmoneyError>)> = JoinSet::new();
+    let mut completed = 0usize;
+    loop {
+        while set.len() < FALLBACK_CONCURRENCY {
+            let Some(symbol) = remaining.next() else {
+                break;
+            };
+            let client = client.clone();
+            set.spawn(async move {
+                let result = fetch_single(&client, &symbol).await;
+                (symbol, result)
+            });
+        }
+        if set.is_empty() {
+            break;
+        }
+        match tokio::time::timeout_at(deadline, set.join_next()).await {
+            Ok(Some(Ok((_symbol, Ok(quote))))) => {
+                completed += 1;
+                collected.push(quote);
+            }
+            Ok(Some(Ok((symbol, Err(error))))) => {
+                completed += 1;
+                trace!(%symbol, %error, "single quote unavailable");
+                failures.push(error);
+            }
+            Ok(Some(Err(error))) => {
+                trace!(%error, "single quote task failed");
+            }
+            Ok(None) => break,
+            Err(_) => {
+                debug!(
+                    pending = set.len(),
+                    "single quote fallback budget exhausted"
+                );
+                set.abort_all();
+                break;
+            }
+        }
+    }
+    // Advance by requests that actually completed, not by spawned tasks that
+    // the budget cancelled: the next poll must retry those cancelled symbols
+    // first rather than skip past them.
+    client.advance_fallback_cursor(completed);
+}
+
 /// Splits a batch response into the quotes that arrived and the symbols that
 /// still need a single request. Order follows the request, so the UI keeps the
 /// watchlist order.
 fn split_missing(requested: &[Symbol], quotes: Vec<Quote>) -> (Vec<Quote>, Vec<Symbol>) {
-    let mut present: std::collections::HashMap<String, Quote> = quotes
+    let mut present: std::collections::HashMap<Symbol, Quote> = quotes
         .into_iter()
-        .map(|quote| (quote.symbol.code.clone(), quote))
+        .map(|quote| (quote.symbol.clone(), quote))
         .collect();
     let mut kept = Vec::with_capacity(requested.len());
     let mut missing = Vec::new();
     for symbol in requested {
-        match present.remove(&symbol.code) {
+        match present.remove(symbol) {
             Some(quote) => kept.push(quote),
             None => missing.push(symbol.clone()),
         }
@@ -249,47 +343,88 @@ pub fn parse_batch(body: &Value, requested: &[Symbol]) -> Result<Vec<Quote>, Eas
 
     let mut quotes = Vec::with_capacity(requested.len());
     let received_at = panban_core::clock::now_ms();
+    // If f13 is absent from a row, code-only matching is unambiguous unless
+    // the request itself has two markets for the same digits. In that case
+    // leave the symbol missing so the single-symbol path can resolve it.
+    let mut seen_codes = std::collections::HashSet::new();
+    let mut duplicate_codes = std::collections::HashSet::new();
+    for symbol in requested {
+        if !seen_codes.insert(symbol.code.as_str()) {
+            duplicate_codes.insert(symbol.code.as_str());
+        }
+    }
     for symbol in requested {
         let Some(row) = rows
             .iter()
-            .find(|row| text(row, "f12").as_deref() == Some(symbol.code.as_str()))
+            .find(|row| row_matches(row, symbol, &duplicate_codes))
         else {
             continue;
         };
-        let last = number(row, "f2").unwrap_or(0.0);
-        let prev_close = number(row, "f18").unwrap_or(0.0);
-        if last <= 0.0 && prev_close <= 0.0 {
-            continue;
+        match parse_batch_row(row, symbol, received_at) {
+            Ok(Some(quote)) => quotes.push(quote),
+            Ok(None) => {}
+            // One malformed row must not discard the other symbols in the
+            // batch: leave it missing so only that symbol is retried.
+            Err(error) => debug!(%symbol, %error, "skipping malformed batch quote row"),
         }
-        let traded = last > 0.0;
-        if !last.is_finite() || last < 0.0 || !prev_close.is_finite() || prev_close <= 0.0 {
-            return Err(EastmoneyError::Decode("批量行情最新价或昨收无效".into()));
-        }
-        let name = text(row, "f14")
-            .ok_or_else(|| EastmoneyError::Decode("批量行情缺少股票名称".into()))?;
-        let open = quote_number(row, "f17", traded)?;
-        let high = quote_number(row, "f15", traded)?;
-        let low = quote_number(row, "f16", traded)?;
-        let volume = quote_number(row, "f5", traded)?;
-        let amount = quote_number(row, "f6", traded)?;
-        if traded && (open <= 0.0 || high < open.max(last).max(low) || low > open.min(last)) {
-            return Err(EastmoneyError::Decode("批量行情 OHLC 关系无效".into()));
-        }
-        quotes.push(Quote {
-            symbol: symbol.clone(),
-            name,
-            last,
-            prev_close,
-            open,
-            high,
-            low,
-            volume,
-            amount,
-            turnover: number(row, "f8"),
-            updated_at: observation_time(row).unwrap_or(received_at),
-        });
     }
     Ok(quotes)
+}
+
+fn row_matches(
+    row: &Value,
+    symbol: &Symbol,
+    duplicate_codes: &std::collections::HashSet<&str>,
+) -> bool {
+    if text(row, "f12").as_deref() != Some(symbol.code.as_str()) {
+        return false;
+    }
+    // f13 is Eastmoney's market number (1 = Shanghai, 0 = Shenzhen/Beijing).
+    // Matching on the code alone mixes an index with a stock on the other
+    // exchange when both use the same six digits (e.g. 000001).
+    match number(row, "f13") {
+        Some(value) if value.is_finite() => value.round() as u8 == symbol.market.secid_prefix(),
+        _ => !duplicate_codes.contains(symbol.code.as_str()),
+    }
+}
+
+fn parse_batch_row(
+    row: &Value,
+    symbol: &Symbol,
+    received_at: i64,
+) -> Result<Option<Quote>, EastmoneyError> {
+    let last = number(row, "f2").unwrap_or(0.0);
+    let prev_close = number(row, "f18").unwrap_or(0.0);
+    if last <= 0.0 && prev_close <= 0.0 {
+        return Ok(None);
+    }
+    let traded = last > 0.0;
+    if !last.is_finite() || last < 0.0 || !prev_close.is_finite() || prev_close <= 0.0 {
+        return Err(EastmoneyError::Decode("批量行情最新价或昨收无效".into()));
+    }
+    let name =
+        text(row, "f14").ok_or_else(|| EastmoneyError::Decode("批量行情缺少股票名称".into()))?;
+    let open = quote_number(row, "f17", traded)?;
+    let high = quote_number(row, "f15", traded)?;
+    let low = quote_number(row, "f16", traded)?;
+    let volume = quote_number(row, "f5", traded)?;
+    let amount = quote_number(row, "f6", traded)?;
+    if traded && (open <= 0.0 || high < open.max(last).max(low) || low > open.min(last)) {
+        return Err(EastmoneyError::Decode("批量行情 OHLC 关系无效".into()));
+    }
+    Ok(Some(Quote {
+        symbol: symbol.clone(),
+        name,
+        last,
+        prev_close,
+        open,
+        high,
+        low,
+        volume,
+        amount,
+        turnover: number(row, "f8"),
+        updated_at: observation_time(row).unwrap_or(received_at),
+    }))
 }
 
 #[cfg(test)]
@@ -435,5 +570,67 @@ mod tests {
             parse_batch(&empty, &requested),
             Err(EastmoneyError::Empty)
         ));
+    }
+
+    #[test]
+    fn batch_matches_an_index_and_a_stock_that_share_six_digits() {
+        let requested = [
+            Symbol::new("000001", Market::Shanghai),
+            Symbol::new("000001", Market::Shenzhen),
+        ];
+        let body: Value = serde_json::json!({"rc":0,"data":{"total":2,"diff":[
+            {"f2":3562.50,"f5":400978698,"f6":528167810588.0,"f12":"000001","f13":1,"f14":"上证指数","f15":3568.85,"f16":3547.26,"f17":3554.26,"f18":3553.67},
+            {"f2":12.34,"f5":1000,"f6":12340000.0,"f12":"000001","f13":0,"f14":"平安银行","f15":12.5,"f16":12.1,"f17":12.2,"f18":12.19}
+        ]}});
+        let quotes = parse_batch(&body, &requested).unwrap();
+        let (kept, missing) = split_missing(&requested, quotes);
+        assert!(missing.is_empty());
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].name, "上证指数");
+        assert_eq!(kept[0].last, 3562.50);
+        assert_eq!(kept[1].name, "平安银行");
+        assert_eq!(kept[1].last, 12.34);
+    }
+
+    #[test]
+    fn a_malformed_batch_row_only_retries_that_symbol() {
+        let requested = [
+            Symbol::new("600519", Market::Shanghai),
+            Symbol::new("000001", Market::Shenzhen),
+        ];
+        let body: Value = serde_json::json!({"rc":0,"data":{"diff":[
+            {"f2":1481.78,"f5":1000,"f6":1481780,"f12":"600519","f13":1,"f14":"贵州茅台","f15":1495.0,"f16":1460.0,"f17":1470.0,"f18":1481.06},
+            {"f2":12.34,"f5":1000,"f6":12340000,"f12":"000001","f13":0,"f14":"平安银行","f15":12.5,"f16":12.1,"f17":"-","f18":12.19}
+        ]}});
+        let quotes = parse_batch(&body, &requested).unwrap();
+        let (kept, missing) = split_missing(&requested, quotes);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].symbol.code, "600519");
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].code, "000001");
+    }
+
+    #[test]
+    fn rate_limited_batches_do_not_fan_out_into_single_requests() {
+        assert!(!should_fallback(&EastmoneyError::Http(429)));
+        assert!(!should_fallback(&EastmoneyError::Http(403)));
+        assert!(!should_fallback(&EastmoneyError::Http(503)));
+        assert!(!should_fallback(&EastmoneyError::RateLimited));
+        assert!(should_fallback(&EastmoneyError::Decode("shape".into())));
+        assert!(should_fallback(&EastmoneyError::Empty));
+        assert!(should_fallback(&EastmoneyError::Network("reset".into())));
+    }
+
+    #[test]
+    fn fallback_attempts_rotate_past_the_first_window() {
+        let mut symbols: Vec<i32> = (0..40).collect();
+        rotate_missing(&mut symbols, 0);
+        assert_eq!(symbols[0], 0);
+        rotate_missing(&mut symbols, 23);
+        assert_eq!(symbols[0], 23);
+        assert_eq!(symbols[16], 39);
+        assert_eq!(symbols[17], 0);
+        rotate_missing(&mut symbols, 40);
+        assert_eq!(symbols[0], 23, "a full rotation returns to the same start");
     }
 }

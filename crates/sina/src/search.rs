@@ -39,6 +39,11 @@ pub fn parse_search(body: &str) -> Result<Vec<SearchHit>, SinaError> {
         return Err(SinaError::Decode("搜索响应边界无效".into()));
     }
     let payload = &body[start + 1..end];
+    // The provider's documented no-match reply is an empty quoted string.
+    // That is a valid "no results", not a malformed response.
+    if payload.trim().is_empty() {
+        return Ok(Vec::new());
+    }
 
     let mut hits = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -146,6 +151,12 @@ mod tests {
     #[test]
     fn malformed_search_envelopes_are_errors() {
         assert!(parse_search("not a search response").is_err());
+    }
+
+    #[test]
+    fn an_empty_suggestion_list_is_no_matches_not_an_error() {
+        let hits = parse_search(r#"var suggestdata="";"#).unwrap();
+        assert!(hits.is_empty());
     }
 
     #[test]

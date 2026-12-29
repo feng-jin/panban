@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use panban_ipc::{Connection, Endpoint, Listener, Profile, ProfileLock};
 use panban_protocol::{
@@ -8,11 +8,31 @@ use panban_protocol::{
 };
 use panban_service::{ProviderFactory, ServiceHandle};
 use panban_watchlist::Symbol;
-use tokio::{sync::watch, task::JoinSet};
+use tokio::{sync::Semaphore, sync::watch, task::JoinSet};
+
+/// A client that connects and never sends its first request must not hold a
+/// task forever. The same bound applies to a subscriber that stops reading:
+/// a full send buffer would otherwise pin the subscription and make an
+/// in-app update report "another client is still subscribed" forever.
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
+const EVENT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// Local clients are few; this only prevents a runaway process from
+/// exhausting the daemon's task list.
+const MAX_CONNECTIONS: usize = 64;
 
 pub async fn run(profile: Profile, provider_factory: ProviderFactory) -> io::Result<()> {
     let _lock = profile.acquire_lock()?;
-    run_locked(profile, provider_factory, _lock).await
+    // The lock is held, so any error file left here is from a previous daemon.
+    let _ = std::fs::remove_file(profile.startup_error_path());
+    let error_profile = profile.clone();
+    let result = run_locked(profile, provider_factory, _lock).await;
+    if let Err(error) = &result
+        && let Err(write_error) =
+            std::fs::write(error_profile.startup_error_path(), format!("{error}\n"))
+    {
+        tracing::warn!(%write_error, "failed to record daemon startup error");
+    }
+    result
 }
 
 async fn run_locked(
@@ -26,6 +46,7 @@ async fn run_locked(
     let mut listener = Listener::bind(&endpoint)?;
     let mut shutdown = service.shutdown_receiver();
     let mut tasks = JoinSet::new();
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     service.start_session();
     tracing::info!(root = %endpoint.profile().root().display(), "daemon ready");
 
@@ -34,13 +55,23 @@ async fn run_locked(
             result = listener.accept() => {
                 match result {
                     Ok(connection) => {
-                        let service = service.clone();
-                        let stopping = shutdown.clone();
-                        tasks.spawn(async move {
-                            if let Err(error) = handle_connection(connection, service, stopping).await {
-                                tracing::debug!(%error, "client connection ended");
+                        match slots.clone().try_acquire_owned() {
+                            Ok(permit) => {
+                                let service = service.clone();
+                                let stopping = shutdown.clone();
+                                tasks.spawn(async move {
+                                    let _permit = permit;
+                                    if let Err(error) =
+                                        handle_connection(connection, service, stopping).await
+                                    {
+                                        tracing::debug!(%error, "client connection ended");
+                                    }
+                                });
                             }
-                        });
+                            Err(_) => {
+                                tracing::warn!("too many local client connections; rejecting one");
+                            }
+                        }
                     }
                     Err(error) => tracing::warn!(%error, "failed to accept local client"),
                 }
@@ -85,11 +116,16 @@ async fn handle_connection(
     service: ServiceHandle,
     shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
-    let request: Request = match connection.receive().await {
-        Ok(Some(request)) => request,
-        Ok(None) => return Ok(()),
-        Err(error) => return Err(error),
-    };
+    let request: Request =
+        match tokio::time::timeout(FIRST_FRAME_TIMEOUT, connection.receive()).await {
+            Ok(Ok(Some(request))) => request,
+            Ok(Ok(None)) => return Ok(()),
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                tracing::debug!("client sent no request before the first-frame timeout");
+                return Ok(());
+            }
+        };
     if request.protocol_version != panban_protocol::PROTOCOL_VERSION {
         let response = Response::error(
             request.request_id,
@@ -102,7 +138,7 @@ async fn handle_connection(
                 ),
             ),
         );
-        return connection.send(&response).await;
+        return send_with_timeout(connection.send(&response)).await;
     }
     let request_id = request.request_id.clone();
     if *shutdown.borrow() && !matches!(request.operation, Operation::Ping | Operation::Status) {
@@ -137,7 +173,7 @@ async fn handle_connection(
                         },
                     );
                     let subscription_id = subscription.id.clone();
-                    let result = match connection.send(&response).await {
+                    let result = match send_with_timeout(connection.send(&response)).await {
                         Ok(()) => {
                             stream_events(
                                 connection,
@@ -155,7 +191,7 @@ async fn handle_connection(
                     result?;
                 }
                 Err(error) => {
-                    connection.send(&Response::error(request_id, error)).await?;
+                    send_with_timeout(connection.send(&Response::error(request_id, error))).await?;
                 }
             }
             Ok(())
@@ -166,7 +202,7 @@ async fn handle_connection(
                 Ok(data) => Response::ok(request_id, data),
                 Err(error) => Response::error(request_id, error),
             };
-            connection.send(&response).await
+            send_with_timeout(connection.send(&response)).await
         }
     }
 }
@@ -268,6 +304,16 @@ async fn dispatch(
     }
 }
 
+/// Every response and event write is bounded: a client that stops reading
+/// must not keep a subscription alive or block the daemon's update drain.
+async fn send_with_timeout(
+    send: impl std::future::Future<Output = io::Result<()>>,
+) -> io::Result<()> {
+    tokio::time::timeout(EVENT_SEND_TIMEOUT, send)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "client write timed out"))?
+}
+
 async fn stream_events(
     mut connection: Connection,
     subscription_id: String,
@@ -290,7 +336,16 @@ async fn stream_events(
                             batch.quotes.retain(|quote| symbols.contains(&quote.symbol));
                         }
                         event.subscription_id = subscription_id.clone();
-                        connection.send(&event).await?;
+                        match send_with_timeout(connection.send(&event)).await {
+                            Ok(()) => {}
+                            Err(_) => {
+                                tracing::debug!(
+                                    %subscription_id,
+                                    "subscriber stopped reading; dropping its subscription"
+                                );
+                                break;
+                            }
+                        }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                         tracing::warn!(%subscription_id, skipped, "subscription lagged; reconnecting with a full snapshot");

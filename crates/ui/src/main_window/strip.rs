@@ -39,7 +39,10 @@ fn status_label(app: &PanBanApp) -> Option<(String, bool)> {
     if app.settings.passthrough {
         return Some(("穿透".into(), false));
     }
-    if app.watchlist.is_empty() {
+    // A failed connection with an empty watchlist still needs the status
+    // button: otherwise the only clue is a generic "retry" label and the
+    // recorded daemon startup error is unreachable from the main window.
+    if app.watchlist.is_empty() && app.connection_error().is_none() {
         return None;
     }
     let status = app.feed_status();
@@ -47,9 +50,9 @@ fn status_label(app: &PanBanApp) -> Option<(String, bool)> {
     let (label, warning) = match status {
         FeedStatus::Offline => ("已断开".to_owned(), true),
         _ if app.source_error.is_some() => ("行情异常".to_owned(), true),
-        _ if delayed > 0 => (format!("{delayed} 只延迟"), true),
+        _ if delayed > 0 => (format!("{delayed} 只未更新"), true),
         _ if app.quotes().is_empty() => ("连接中…".to_owned(), false),
-        FeedStatus::Closed => (app.session().label().to_owned(), false),
+        FeedStatus::Closed => (app.session_label().to_owned(), false),
         FeedStatus::Live if app.is_mock() => return Some(("模拟".into(), false)),
         FeedStatus::Live => return None,
         _ => (status.label().to_owned(), true),
@@ -140,6 +143,21 @@ impl MainWindow {
                 .flex_1()
                 .min_w(px(0.)),
         )
+        .when(!state.settings.passthrough, |bar| {
+            bar.child(
+                Button::new("main-settings")
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .icon(IconName::Settings2)
+                    .size(px(20.))
+                    .text_color(muted)
+                    .accessibility_label("设置")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        crate::settings_window::show(this.app.clone(), cx);
+                    })),
+            )
+        })
         .when(
             !state.watchlist.is_empty() && !state.settings.passthrough,
             |bar| {
@@ -264,7 +282,7 @@ impl Render for StatusPanel {
             app.data_source().label()
         };
         let status = match app.feed_status() {
-            FeedStatus::Closed => app.session().label(),
+            FeedStatus::Closed => app.session_label(),
             status => status.label(),
         };
         let summary = format!("{source} · {status}");

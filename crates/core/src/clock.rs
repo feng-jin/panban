@@ -1,7 +1,9 @@
 //! A-share trading sessions in Asia/Shanghai (UTC+8, no daylight saving).
 //!
-//! Public holidays are not modelled: the window keeps polling on weekdays and
-//! a closed market is inferred from the data itself (see `FeedHealth`).
+//! Public holidays are not bundled as a static calendar: a closed market on a
+//! weekday is inferred from the newest quote's trading date during continuous
+//! trading (see [`infer_market_closed`]). This also handles ad-hoc closures
+//! that a hand-maintained calendar would miss.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -102,6 +104,13 @@ pub fn market_time(ms: i64) -> Option<DateTime<FixedOffset>> {
     market_offset().timestamp_opt(seconds, nanos).single()
 }
 
+/// Start of the market calendar day containing `ms`, as Unix milliseconds.
+/// Used to scope an inferred holiday to the day it was observed.
+pub fn market_day_start(ms: i64) -> Option<i64> {
+    let date = market_time(ms)?.date_naive();
+    Some(market_ms(date.and_hms_opt(0, 0, 0)?))
+}
+
 /// Current session for a Unix-millisecond instant.
 pub fn session_state(ms: i64) -> SessionState {
     let Some(now) = market_time(ms) else {
@@ -139,6 +148,34 @@ pub fn session_state(ms: i64) -> SessionState {
 
 pub fn is_market_open(ms: i64) -> bool {
     session_state(ms).is_open()
+}
+
+/// Whether a weekday trading session looks closed because the freshest quote
+/// the provider returned still belongs to an earlier trading day.
+///
+/// The market date comes from the provider's own observation time, so this
+/// only works for sources that expose a trading timestamp (Sina does; Eastmoney
+/// is best-effort). It deliberately ignores the opening minutes: a normal
+/// morning can briefly show yesterday's snapshot before the first trade, and a
+/// false "holiday" would suppress polling for the rest of the session. During
+/// the afternoon yesterday's date is unambiguous — today's morning would have
+/// produced a current-date quote.
+pub fn infer_market_closed(newest_quote_ms: Option<i64>, now_ms: i64) -> bool {
+    let state = session_state(now_ms);
+    if !matches!(state, SessionState::Morning | SessionState::Afternoon) {
+        return false;
+    }
+    let Some(now) = market_time(now_ms) else {
+        return false;
+    };
+    let minutes = now.hour() * 60 + now.minute();
+    if state == SessionState::Morning && minutes < 9 * 60 + 35 {
+        return false;
+    }
+    let Some(quote) = newest_quote_ms.and_then(market_time) else {
+        return false;
+    };
+    quote.date_naive() < now.date_naive()
 }
 
 /// Whether the exchange is taking orders right now: 09:15–11:30 and 13:00–15:00
@@ -200,6 +237,19 @@ pub fn format_clock(ms: i64) -> String {
         .unwrap_or_else(|| "--:--:--".to_string())
 }
 
+/// Like [`format_clock`], but keeps the date when the timestamp is not from
+/// today. A widget that has been closed since Friday must not show a bare
+/// "15:00:00" that reads like today's close.
+pub fn format_clock_since(ms: i64, now: i64) -> String {
+    match (market_time(ms), market_time(now)) {
+        (Some(then), Some(now)) if then.date_naive() == now.date_naive() => {
+            then.format("%H:%M:%S").to_string()
+        }
+        (Some(then), _) => then.format("%m-%d %H:%M:%S").to_string(),
+        (None, _) => "--:--:--".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +259,14 @@ mod tests {
         // Wednesday 2026-12-02 09:30 Asia/Shanghai.
         market_offset()
             .with_ymd_and_hms(2026, 12, 2, hour, minute, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    fn at_date(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
+        market_offset()
+            .with_ymd_and_hms(year, month, day, hour, minute, 0)
             .single()
             .unwrap()
             .timestamp_millis()
@@ -295,5 +353,58 @@ mod tests {
     fn clock_formatting_uses_market_timezone() {
         assert_eq!(format_clock(at(9, 30)), "09:30:00");
         assert_eq!(format_clock(0), "08:00:00");
+        assert_eq!(format_clock_since(at(9, 30), at(10, 0)), "09:30:00");
+        let next_day = at(9, 30) + 24 * 3600 * 1000;
+        assert_eq!(format_clock_since(at(15, 0), next_day), "12-02 15:00:00");
+    }
+
+    #[test]
+    fn market_days_start_at_midnight_in_market_time() {
+        assert_eq!(market_day_start(at(9, 30)), Some(at(0, 0)));
+        assert_eq!(market_day_start(at(15, 0)), Some(at(0, 0)));
+        assert_eq!(
+            market_day_start(at(23, 59) + 60_000),
+            Some(at(0, 0) + 24 * 3600 * 1000)
+        );
+    }
+
+    #[test]
+    fn a_weekday_holiday_is_inferred_from_yesterdays_quote() {
+        // 2026-10-01 is a Thursday (National Day) with no bundled holiday
+        // calendar; the newest quote is from the previous session.
+        let holiday = at_date(2026, 10, 1, 10, 0);
+        let previous_close = at_date(2026, 9, 30, 15, 0);
+        assert!(infer_market_closed(Some(previous_close), holiday));
+
+        // Once today's session has produced a quote, the market is open.
+        let live = at_date(2026, 10, 1, 10, 1);
+        assert!(!infer_market_closed(Some(live), holiday));
+        // No quote at all is a feed problem, not evidence of a holiday.
+        assert!(!infer_market_closed(None, holiday));
+    }
+
+    #[test]
+    fn the_morning_grace_avoids_marking_a_slow_open_as_closed() {
+        let before_grace = at_date(2026, 12, 2, 9, 32);
+        let yesterday = at_date(2026, 12, 1, 15, 0);
+        assert!(!infer_market_closed(Some(yesterday), before_grace));
+        let after_grace = at_date(2026, 12, 2, 9, 36);
+        assert!(infer_market_closed(Some(yesterday), after_grace));
+        // Outside continuous trading the normal clock labels apply.
+        assert!(!infer_market_closed(
+            Some(yesterday),
+            at_date(2026, 12, 2, 9, 20)
+        ));
+        assert!(!infer_market_closed(
+            Some(yesterday),
+            at_date(2026, 12, 2, 15, 5)
+        ));
+    }
+
+    #[test]
+    fn an_afternoon_holiday_needs_no_grace() {
+        let afternoon = at_date(2026, 10, 1, 13, 1);
+        let previous = at_date(2026, 9, 30, 15, 0);
+        assert!(infer_market_closed(Some(previous), afternoon));
     }
 }

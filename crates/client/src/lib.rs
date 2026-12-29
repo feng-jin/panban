@@ -31,6 +31,24 @@ fn unavailable(error: io::Error) -> ClientError {
     )
 }
 
+fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = value.trim().trim_start_matches('v').split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    (parts.next().is_none()).then_some((major, minor, patch))
+}
+
+/// True only when both versions parse and the daemon is strictly older.
+/// Unknown formats are treated as not older, so we never stop a helper we do
+/// not understand.
+fn daemon_is_older(daemon: &str, current: &str) -> bool {
+    matches!(
+        (parse_version(daemon), parse_version(current)),
+        (Some(daemon), Some(current)) if daemon < current
+    )
+}
+
 #[derive(Clone)]
 pub struct Client {
     endpoint: Endpoint,
@@ -134,11 +152,11 @@ impl Client {
     ) -> Result<Response, ClientError> {
         let mut connection = match Connection::connect(&self.endpoint).await {
             Ok(connection) => connection,
-            Err(error) if auto_start => {
+            Err(_error) if auto_start => {
                 self.spawn_daemon()?;
                 self.wait_until_ready()
                     .await
-                    .map_err(|_| unavailable(error))?
+                    .map_err(|wait_error| self.startup_error_or(wait_error))?
             }
             Err(error) => return Err(unavailable(error)),
         };
@@ -189,6 +207,18 @@ impl Client {
         }
     }
 
+    /// Prefer the daemon's recorded startup failure over the bare "connection
+    /// refused" error; that is how a schema mismatch becomes actionable.
+    fn startup_error_or(&self, fallback: ClientError) -> ClientError {
+        match std::fs::read_to_string(self.endpoint.profile().startup_error_path()) {
+            Ok(message) if !message.trim().is_empty() => ClientError::new(
+                ErrorCode::Unavailable,
+                format!("本地 daemon 启动失败：{}", message.trim()),
+            ),
+            _ => fallback,
+        }
+    }
+
     /// Replaces a detached daemon left running by an older PanBan app.
     ///
     /// An app update can replace the bundle and relaunch Desktop while the
@@ -196,7 +226,11 @@ impl Client {
     /// have changed, so the handshake alone cannot catch it; compare the
     /// daemon's reported version and restart it while it is idle. A busy
     /// daemon keeps serving other clients and the caller gets the existing
-    /// "stop the other client" error instead of losing its subscription.
+    /// "stop the other client" error instead of losing its subscription. A
+    /// daemon from a NEWER app is left alone: an older client must ask the
+    /// user to upgrade rather than downgrade the shared helper, otherwise an
+    /// old standalone CLI and a fresh Desktop would replace each other on
+    /// every request.
     async fn ensure_daemon_version(&self) -> Result<(), ClientError> {
         if !self.auto_start || self.version_checked.load(Ordering::Acquire) {
             return Ok(());
@@ -219,6 +253,15 @@ impl Client {
             return Ok(());
         }
         let previous = status.daemon_version;
+        if !daemon_is_older(&previous, env!("CARGO_PKG_VERSION")) {
+            return Err(ClientError::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "本地 daemon 版本 {previous} 比当前应用版本 {} 新；请升级当前应用，daemon 未被停止",
+                    env!("CARGO_PKG_VERSION")
+                ),
+            ));
+        }
         self.stop_for_update().await.map_err(|error| {
             if error.code == ErrorCode::Busy {
                 ClientError::new(
@@ -603,18 +646,27 @@ impl Client {
         if self.auto_start {
             self.ensure_daemon_version().await?;
         }
-        let mut connection = match Connection::connect(&self.endpoint).await {
-            Ok(connection) => connection,
-            Err(_) if self.auto_start => {
-                self.spawn_daemon()?;
-                self.wait_until_ready().await?
-            }
-            Err(error) => return Err(unavailable(error)),
-        };
-        Self::send_subscription(&mut connection, symbols.clone(), source, interval_ms).await?;
-        let response = connection
-            .receive::<Response>()
+        let mut connection =
+            match tokio::time::timeout(self.timeout, Connection::connect(&self.endpoint)).await {
+                Ok(Ok(connection)) => connection,
+                Ok(Err(_)) if self.auto_start => {
+                    self.spawn_daemon()?;
+                    self.wait_until_ready()
+                        .await
+                        .map_err(|error| self.startup_error_or(error))?
+                }
+                Ok(Err(error)) => return Err(unavailable(error)),
+                Err(_) => return Err(subscription_timeout()),
+            };
+        tokio::time::timeout(
+            self.timeout,
+            Self::send_subscription(&mut connection, symbols.clone(), source, interval_ms),
+        )
+        .await
+        .map_err(|_| subscription_timeout())??;
+        let response = tokio::time::timeout(self.timeout, connection.receive::<Response>())
             .await
+            .map_err(|_| subscription_timeout())?
             .map_err(unavailable)?
             .ok_or_else(|| ClientError::new(ErrorCode::Closed, "订阅未建立"))?;
         let ResponseData::Subscribed {
@@ -697,20 +749,31 @@ impl Subscription {
         }
         let started = std::time::Instant::now();
         loop {
-            match Connection::connect(&self.client.endpoint).await {
-                Ok(mut connection) => {
-                    Client::send_subscription(
-                        &mut connection,
-                        self.symbols.clone(),
-                        self.source,
-                        self.interval_ms,
+            let remaining = self
+                .client
+                .timeout
+                .saturating_sub(started.elapsed())
+                .max(Duration::from_millis(100));
+            match tokio::time::timeout(remaining, Connection::connect(&self.client.endpoint)).await
+            {
+                Ok(Ok(mut connection)) => {
+                    tokio::time::timeout(
+                        self.client.timeout,
+                        Client::send_subscription(
+                            &mut connection,
+                            self.symbols.clone(),
+                            self.source,
+                            self.interval_ms,
+                        ),
                     )
-                    .await?;
-                    let response = connection
-                        .receive::<Response>()
-                        .await
-                        .map_err(unavailable)?
-                        .ok_or_else(|| ClientError::new(ErrorCode::Closed, "订阅恢复失败"))?;
+                    .await
+                    .map_err(|_| subscription_timeout())??;
+                    let response =
+                        tokio::time::timeout(self.client.timeout, connection.receive::<Response>())
+                            .await
+                            .map_err(|_| subscription_timeout())?
+                            .map_err(unavailable)?
+                            .ok_or_else(|| ClientError::new(ErrorCode::Closed, "订阅恢复失败"))?;
                     let ResponseData::Subscribed {
                         subscription_id,
                         snapshot,
@@ -723,13 +786,20 @@ impl Subscription {
                     self.initial = Some(snapshot);
                     return Ok(());
                 }
-                Err(error) if started.elapsed() >= self.client.timeout => {
+                Ok(Err(error)) if started.elapsed() >= self.client.timeout => {
                     return Err(unavailable(error));
                 }
-                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                Ok(Err(_)) | Err(_) if started.elapsed() >= self.client.timeout => {
+                    return Err(subscription_timeout());
+                }
+                Ok(Err(_)) | Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
             }
         }
     }
+}
+
+fn subscription_timeout() -> ClientError {
+    ClientError::new(ErrorCode::Timeout, "本地 daemon 订阅握手超时")
 }
 
 fn unexpected_response() -> ClientError {
@@ -770,6 +840,16 @@ mod tests {
             state: DaemonState::Running,
             subscriptions: 0,
         })
+    }
+
+    #[test]
+    fn version_policy_only_replaces_an_older_daemon() {
+        assert!(daemon_is_older("0.9.9", "0.10.2"));
+        assert!(daemon_is_older("0.10.1", "0.10.2"));
+        assert!(!daemon_is_older("0.10.2", "0.10.2"));
+        assert!(!daemon_is_older("0.11.0", "0.10.2"));
+        assert!(!daemon_is_older("nightly", "0.10.2"));
+        assert!(!daemon_is_older("0.10", "0.10.2"));
     }
 
     #[tokio::test]
@@ -843,6 +923,40 @@ mod tests {
         let client = Client::new(profile).with_daemon_executable(std::env::current_exe().unwrap());
         let snapshot = client.watchlist().await.unwrap();
         assert!(snapshot.items.is_empty());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_newer_daemon_is_left_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let endpoint = Endpoint::new(profile.clone());
+        let mut listener = Listener::bind(&endpoint).unwrap();
+        let server = tokio::spawn(async move {
+            let mut connection = listener.accept().await.unwrap();
+            let request: Request = connection.receive().await.unwrap().unwrap();
+            match request.operation {
+                Operation::Status => {
+                    connection
+                        .send(&Response::ok(request.request_id, fake_status("99.0.0")))
+                        .await
+                        .unwrap();
+                }
+                other => panic!("unexpected operation: {other:?}"),
+            }
+            // The client must close without sending Shutdown/ShutdownIfIdle.
+            match tokio::time::timeout(Duration::from_millis(300), connection.receive::<Request>())
+                .await
+            {
+                Ok(Ok(None)) | Ok(Err(_)) | Err(_) => {}
+                Ok(Ok(Some(other))) => panic!("newer daemon was asked to stop: {other:?}"),
+            }
+        });
+
+        let client = Client::new(profile).with_daemon_executable(std::env::current_exe().unwrap());
+        let error = client.watchlist().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert!(error.message.contains("daemon 未被停止"));
         server.await.unwrap();
     }
 

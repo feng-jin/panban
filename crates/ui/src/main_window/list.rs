@@ -72,6 +72,14 @@ impl MainWindow {
             crate::detail_window::toggle(self.app.clone(), symbol.clone(), cx);
             return true;
         }
+        // Keyboard users cannot right-click; Delete/Backspace removes the
+        // focused row through the same undoable path as the context menu.
+        if matches!(key, "delete" | "backspace") {
+            let symbol = symbol.clone();
+            self.app
+                .update(cx, |app, cx| app.remove_symbol(&symbol, cx));
+            return true;
+        }
         false
     }
 

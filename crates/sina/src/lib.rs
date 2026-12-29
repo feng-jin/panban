@@ -12,9 +12,9 @@
 //! session in progress from the snapshot feed of this same provider. A chart
 //! only ever shows the configured source's own data.
 //!
-//! Units differ from Eastmoney: Sina reports volume in shares, so this crate
-//! converts to lots (手) to keep PanBan's models consistent, and daily bars
-//! carry no amount at all.
+//! Units differ from Eastmoney: Sina reports stock volume in shares (indices
+//! in lots), so this crate converts to lots (手) to keep PanBan's models
+//! consistent; daily bars carry no amount at all.
 
 pub mod client;
 pub mod errors;

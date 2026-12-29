@@ -5,11 +5,12 @@
 //!
 //! * `stock/get` and `search` were verified against live responses; their
 //!   parsing is covered by fixtures copied from those responses.
-//! * `ulist.np/get`, `trends2/get` and `kline/get` could not be verified from
-//!   this network (the edge dropped every request), so they are parsed
-//!   defensively: the requested `fields2` order defines the column order and
-//!   invalid chart rows are errors. The quote path logs batch failures before
-//!   retrying through the verified single-quote endpoint. The UI never sees raw JSON.
+//! * The batch quote endpoint `ulist.np/get` remained blocked during the
+//!   probes recorded in `docs/eastmoney-api.md`; `trends2/get` and `kline/get`
+//!   were rechecked on 2026-12-19. All three are parsed defensively: the
+//!   requested `fields2` order defines the column order, invalid chart rows
+//!   are errors, and the quote path falls back to the verified single-quote
+//!   endpoint with bounded concurrency. The UI never sees raw JSON.
 
 pub mod client;
 pub mod errors;

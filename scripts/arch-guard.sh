@@ -61,11 +61,11 @@ expect_allowed panban-watchlist "watchlist stays domain-only" serde thiserror
 expect_allowed panban-chart "chart stays domain-only" panban-watchlist serde thiserror
 expect_allowed panban-core "core stays transport-free" panban-watchlist panban-chart chrono serde thiserror
 expect_allowed panban-http "HTTP stays provider-neutral" reqwest tokio serde_json thiserror
-expect_allowed panban-eastmoney "Eastmoney uses only the shared provider stack" panban-core panban-chart panban-watchlist panban-http serde_json thiserror tracing chrono
+expect_allowed panban-eastmoney "Eastmoney uses only the shared provider stack" panban-core panban-chart panban-watchlist panban-http serde_json thiserror tracing chrono tokio
 expect_allowed panban-sina "Sina uses only the shared provider stack" panban-core panban-chart panban-watchlist panban-http encoding_rs serde_json thiserror tracing chrono
 expect_allowed panban-protocol "protocol stays transport-free" panban-core panban-watchlist panban-chart serde
 expect_allowed panban-ipc "ipc stays free of business and GPUI" panban-protocol bytes futures-util serde serde_json tokio tokio-util thiserror
-expect_allowed panban-storage "storage stays daemon-independent" panban-watchlist panban-chart panban-core rusqlite serde_json thiserror
+expect_allowed panban-storage "storage stays daemon-independent" panban-watchlist panban-chart panban-core rusqlite serde_json tempfile thiserror
 expect_allowed panban-service "service owns domain orchestration" panban-core panban-watchlist panban-chart panban-storage panban-protocol tokio tracing uuid
 expect_allowed panban-daemon "daemon owns process and IPC lifecycle" panban-watchlist panban-ipc panban-protocol panban-service panban-storage futures-util serde_json tokio tracing
 expect_allowed panban-client "client stays free of GPUI and direct storage" panban-core panban-watchlist panban-chart panban-ipc panban-protocol serde_json tokio uuid

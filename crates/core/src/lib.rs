@@ -24,6 +24,13 @@ pub const DEFAULT_REFRESH_SECS: u64 = 3;
 pub const MIN_REFRESH_SECS: u64 = 1;
 pub const MAX_REFRESH_SECS: u64 = 60;
 
+/// Whether this process was explicitly started with `PANBAN_MOCK=1`.
+/// Mock mode is a property of the daemon process, so a client inherits it only
+/// when it starts the daemon itself; an already running daemon decides.
+pub fn mock_mode_requested() -> bool {
+    std::env::var("PANBAN_MOCK").is_ok_and(|value| value != "0")
+}
+
 pub fn clamp_refresh_secs(seconds: u64) -> u64 {
     seconds.clamp(MIN_REFRESH_SECS, MAX_REFRESH_SECS)
 }

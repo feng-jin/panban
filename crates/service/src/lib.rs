@@ -21,6 +21,13 @@ use tokio::sync::{Mutex, Notify, broadcast, watch};
 
 const SETTLE_MS: u64 = 3_000;
 const IDLE_WAKE_MS: u64 = 600_000;
+/// While a weekday session is inferred closed (a public holiday), still probe
+/// occasionally so a resumed stock or an unexpectedly open day is noticed.
+const CLOSED_PROBE_MS: i64 = 15 * 60_000;
+/// Bounds that keep a snapshot comfortably inside one IPC frame and stop a
+/// local script from poisoning the shared profile with an oversized row.
+const MAX_WATCHLIST_ITEMS: usize = 500;
+const MAX_NAME_CHARS: usize = 64;
 
 #[derive(Clone)]
 pub struct Provider {
@@ -35,7 +42,7 @@ pub type ServiceError = ProtocolError;
 
 fn provider_error(error: MarketError) -> ProtocolError {
     let code = match error {
-        MarketError::RateLimited => ErrorCode::Busy,
+        MarketError::RateLimited | MarketError::Http(429) => ErrorCode::Busy,
         MarketError::Unavailable(_) => ErrorCode::Unavailable,
         _ => ErrorCode::Provider,
     };
@@ -55,6 +62,25 @@ fn watchlist_error(error: panban_watchlist::WatchlistError) -> ProtocolError {
     ProtocolError::new(ErrorCode::Storage, error.to_string())
 }
 
+fn normalize_watch_item(mut item: WatchItem) -> Result<WatchItem, ServiceError> {
+    let code = &item.symbol.code;
+    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ServiceError::new(
+            ErrorCode::InvalidRequest,
+            format!("无效的股票代码：{code}"),
+        ));
+    }
+    let name = item.name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+        return Err(ServiceError::new(
+            ErrorCode::InvalidRequest,
+            format!("股票名称需为 1–{MAX_NAME_CHARS} 个字符"),
+        ));
+    }
+    item.name = name.to_owned();
+    Ok(item)
+}
+
 pub struct QuoteSubscription {
     pub id: String,
     pub initial: DaemonSnapshot,
@@ -71,6 +97,11 @@ struct Session {
     subscriptions: HashMap<String, Subscription>,
     last_market_session: Option<SessionState>,
     last_symbols: Vec<Symbol>,
+    /// Market day (midnight in Asia/Shanghai) on which subscription polling
+    /// inferred a weekday holiday from the freshest quote timestamp. Only the
+    /// session loop writes this, and only for the selected source; a one-shot
+    /// query must not change how the shared subscription behaves.
+    inferred_closed_day: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -178,6 +209,7 @@ impl ServiceHandle {
                 subscriptions: HashMap::new(),
                 last_market_session: None,
                 last_symbols: Vec::new(),
+                inferred_closed_day: None,
             },
             instance_id: uuid::Uuid::new_v4().to_string(),
             sequence: 0,
@@ -194,6 +226,8 @@ impl ServiceHandle {
     pub fn start_session(&self) {
         let this = self.clone();
         tokio::spawn(async move { this.session_loop().await });
+        let this = self.clone();
+        tokio::spawn(async move { this.maintenance_loop().await });
     }
 
     pub fn stop(&self) {
@@ -241,7 +275,16 @@ impl ServiceHandle {
     }
 
     pub async fn add_watchlist(&self, item: WatchItem) -> Result<WatchlistSnapshot, ServiceError> {
+        let item = normalize_watch_item(item)?;
         let mut service = self.inner.lock().await;
+        if !service.watchlist.contains(&item.symbol)
+            && service.watchlist.len() >= MAX_WATCHLIST_ITEMS
+        {
+            return Err(ServiceError::new(
+                ErrorCode::InvalidRequest,
+                format!("自选数量已达上限（{MAX_WATCHLIST_ITEMS}）"),
+            ));
+        }
         let store = service.store.clone();
         let state = store.run(move |store| store.add_watchlist(&item)).await?;
         service.replace_watchlist(state)?;
@@ -275,7 +318,16 @@ impl ServiceHandle {
         item: WatchItem,
         position: usize,
     ) -> Result<WatchlistSnapshot, ServiceError> {
+        let item = normalize_watch_item(item)?;
         let mut service = self.inner.lock().await;
+        if !service.watchlist.contains(&item.symbol)
+            && service.watchlist.len() >= MAX_WATCHLIST_ITEMS
+        {
+            return Err(ServiceError::new(
+                ErrorCode::InvalidRequest,
+                format!("自选数量已达上限（{MAX_WATCHLIST_ITEMS}）"),
+            ));
+        }
         let store = service.store.clone();
         let state = store
             .run(move |store| store.restore_watchlist(&item, position))
@@ -378,19 +430,26 @@ impl ServiceHandle {
     pub async fn unsubscribe(&self, id: &str) {
         let mut service = self.inner.lock().await;
         service.session.subscriptions.remove(id);
+        if service.session.subscriptions.is_empty() {
+            service.session.inferred_closed_day = None;
+        }
         tracing::debug!(subscription_id = %id, remaining = service.session.subscriptions.len(), "subscription removed");
         drop(service);
         self.changed.notify_one();
     }
 
-    /// Uses Eastmoney's suggestion ordering by default, independently of the quote source.
+    /// Search follows the selected quote source unless a caller overrides it.
+    /// A user who chooses Sina because Eastmoney is unreachable must still be
+    /// able to search, and the privacy copy promises the selected source.
     pub async fn search(
         &self,
         query: &str,
         source: Option<DataSource>,
     ) -> Result<Vec<SearchHit>, ServiceError> {
-        let search_source = source.unwrap_or(DataSource::Eastmoney);
-        let (_, provider, _) = self.provider_for(Some(search_source)).await?;
+        if query.chars().count() > 128 {
+            return Err(ServiceError::new(ErrorCode::InvalidRequest, "搜索词过长"));
+        }
+        let (_, provider, _) = self.provider_for(source).await?;
         provider.search(query).await.map_err(provider_error)
     }
 
@@ -563,6 +622,7 @@ impl ServiceHandle {
         service.quotes_fetched_at = None;
         service.session.last_market_session = None;
         service.session.last_symbols.clear();
+        service.session.inferred_closed_day = None;
         service.health = FeedHealth {
             market_open: clock::is_market_open(clock::now_ms()),
             ..Default::default()
@@ -625,6 +685,7 @@ impl ServiceHandle {
                 }
                 continue;
             };
+            let mut wait = plan.wait;
             if plan.should_fetch {
                 let result = plan.provider.quotes(&plan.symbols).await;
                 let mut service = self.inner.lock().await;
@@ -635,6 +696,17 @@ impl ServiceHandle {
                 match result {
                     Ok(quotes) if plan.source == service.source => {
                         let fetched_at = clock::now_ms();
+                        let newest = quotes
+                            .iter()
+                            .filter(|quote| quote.has_price())
+                            .map(|quote| quote.updated_at)
+                            .max();
+                        let inferred_closed = clock::infer_market_closed(newest, fetched_at);
+                        service.session.inferred_closed_day = if inferred_closed {
+                            clock::market_day_start(fetched_at)
+                        } else {
+                            None
+                        };
                         // Live events contain this poll's results. The merged book is
                         // retained for snapshots, but would mask partial responses here.
                         service.apply_quotes(quotes.clone(), fetched_at);
@@ -658,11 +730,42 @@ impl ServiceHandle {
                     }
                     Err(_) => {}
                 }
+                // The wait computed before the request may belong to the old
+                // phase (pre-open, auction, or a just-detected holiday). The
+                // result can change the session state and failure count, so
+                // recompute it before sleeping.
+                wait = service.session_wait_at(clock::now_ms(), plan.symbols.is_empty());
             }
             tokio::select! {
                 _ = self.changed.notified() => {}
                 _ = shutdown.changed() => {}
-                _ = tokio::time::sleep(plan.wait) => {}
+                _ = tokio::time::sleep(wait) => {}
+            }
+        }
+    }
+
+    /// Long-running daemons must not rely on a restart to apply cache
+    /// retention: a user who keeps the widget open for weeks would otherwise
+    /// accumulate intraday rows for every new trading day.
+    async fn maintenance_loop(&self) {
+        let mut shutdown = self.shutdown.subscribe();
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(6 * 3600)) => {
+                    let store = self.inner.lock().await.store.clone();
+                    let cutoff = clock::now_ms().saturating_sub(30 * 24 * 60 * 60 * 1000);
+                    if let Err(error) = store
+                        .run(move |store| store.prune_caches(cutoff))
+                        .await
+                    {
+                        tracing::warn!(%error, "failed to prune quote caches");
+                    }
+                }
+                result = shutdown.changed() => {
+                    if result.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -749,7 +852,17 @@ impl Service {
     ) -> QuoteBatch {
         let newest = quotes.iter().max_by_key(|quote| quote.updated_at);
         let as_of = newest.map(|quote| quote.updated_at);
-        let stale = newest.is_some_and(|quote| quote.delayed_at(fetched_at));
+        // A weekday holiday produces old quote timestamps during the clock's
+        // trading window. That is a closed market, not delayed data. Only
+        // quotes that actually traded count: a suspended row's old timestamp
+        // must not make the whole market look closed.
+        let newest_traded = quotes
+            .iter()
+            .filter(|quote| quote.has_price())
+            .max_by_key(|quote| quote.updated_at);
+        let market_open = clock::is_market_open(fetched_at)
+            && !clock::infer_market_closed(newest_traded.map(|quote| quote.updated_at), fetched_at);
+        let stale = market_open && newest_traded.is_some_and(|quote| quote.delayed_at(fetched_at));
         QuoteBatch {
             source,
             quotes,
@@ -795,8 +908,63 @@ impl Service {
         }
         self.quotes.apply(quotes);
         self.quotes_fetched_at = Some(fetched_at);
-        self.health.market_open = clock::is_market_open(fetched_at);
+        self.health.market_open =
+            clock::is_market_open(fetched_at) && !self.inferred_closed_at(fetched_at);
         self.health.record_success(fetched_at);
+    }
+
+    /// Whether subscription polling has established that today is a weekday
+    /// holiday. Only the session loop updates the underlying day.
+    fn inferred_closed_at(&self, now: i64) -> bool {
+        self.session.inferred_closed_day.is_some()
+            && self.session.inferred_closed_day == clock::market_day_start(now)
+            && clock::in_trading_window(now)
+    }
+
+    fn session_wait_at(&self, now: i64, symbols_empty: bool) -> Duration {
+        if self.session.subscriptions.is_empty() || symbols_empty {
+            // Nothing to fetch; the event loop is waiting for a subscription
+            // or watchlist change. A finite wait keeps shutdown responsive
+            // without a zero-duration spin when an old probe is due.
+            return Duration::from_millis(IDLE_WAKE_MS);
+        }
+        let chosen = self
+            .session
+            .subscriptions
+            .values()
+            .map(|subscription| subscription.interval)
+            .min()
+            .unwrap_or(Duration::from_secs(self.refresh_secs));
+        let raw_trading = clock::in_trading_window(now);
+        let inferred_closed = raw_trading && self.inferred_closed_at(now);
+        let trading = raw_trading && !inferred_closed;
+        let failures = self.health.consecutive_failures;
+        if trading {
+            backoff_interval(chosen, failures)
+        } else if inferred_closed {
+            match self.health.last_success_ms {
+                // A successful probe confirmed the holiday; wait for the next
+                // probe edge. A failed probe must use the ordinary failure
+                // backoff instead, otherwise last_success stays old and the
+                // loop would retry with a zero wait forever.
+                Some(last) if failures == 0 => {
+                    let next_edge = clock::next_window_edge(now);
+                    let probe_at = last.saturating_add(CLOSED_PROBE_MS);
+                    Duration::from_millis(
+                        probe_at
+                            .min(next_edge)
+                            .saturating_sub(now)
+                            .clamp(0, IDLE_WAKE_MS as i64) as u64,
+                    )
+                }
+                _ => backoff_interval(chosen, failures),
+            }
+        } else {
+            Duration::from_millis(
+                ((clock::next_window_edge(now) - now + SETTLE_MS as i64).max(0) as u64)
+                    .min(IDLE_WAKE_MS),
+            )
+        }
     }
 
     fn session_plan(&mut self) -> Option<SessionPlan> {
@@ -815,29 +983,23 @@ impl Service {
             .collect();
         let mut symbols: Vec<Symbol> = symbols.into_iter().collect();
         symbols.sort_by_key(|symbol| symbol.secid());
-        let chosen = self
-            .session
-            .subscriptions
-            .values()
-            .map(|subscription| subscription.interval)
-            .min()
-            .unwrap_or(Duration::from_secs(self.refresh_secs));
         let market_session = clock::session_state(now);
         let session_changed = self.session.last_market_session != Some(market_session);
-        let trading = clock::in_trading_window(now);
-        let failures = self.health.consecutive_failures;
-        let wait = if trading {
-            backoff_interval(chosen, failures)
-        } else {
-            Duration::from_millis(
-                ((clock::next_window_edge(now) - now + SETTLE_MS as i64).max(0) as u64)
-                    .min(IDLE_WAKE_MS),
-            )
-        };
+        let raw_trading = clock::in_trading_window(now);
+        let inferred_closed = raw_trading && self.inferred_closed_at(now);
+        let trading = raw_trading && !inferred_closed;
+        let wait = self.session_wait_at(now, symbols.is_empty());
         let symbols_added = symbols
             .iter()
             .any(|symbol| !self.session.last_symbols.contains(symbol));
-        let should_fetch = !symbols.is_empty() && (trading || session_changed || symbols_added);
+        let probe_due = inferred_closed
+            && !symbols.is_empty()
+            && self
+                .health
+                .last_success_ms
+                .is_none_or(|last| now.saturating_sub(last) >= CLOSED_PROBE_MS);
+        let should_fetch =
+            !symbols.is_empty() && (trading || session_changed || symbols_added || probe_due);
         Some(SessionPlan {
             provider: self.active_provider().market.clone(),
             source: self.source,
@@ -1360,6 +1522,98 @@ mod tests {
             .await
             .expect("a subscription added mid-fetch must wake the session loop");
 
+        service.stop();
+    }
+
+    #[tokio::test]
+    async fn malformed_watchlist_items_are_rejected_before_storage() {
+        let (_directory, service) = service();
+        let bad_code = WatchItem::new(Symbol::new("ABC", Market::Shanghai), "测试", 1);
+        let error = service.add_watchlist(bad_code).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+
+        let long_name = WatchItem::new(
+            Symbol::new("600519", Market::Shanghai),
+            "名".repeat(MAX_NAME_CHARS + 1),
+            1,
+        );
+        let error = service.add_watchlist(long_name).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+
+        // Validation is on the trimmed name, and the trimmed value is what is
+        // persisted: a huge padded name can neither pass nor bloat a snapshot.
+        let padded = WatchItem::new(
+            Symbol::new("600519", Market::Shanghai),
+            format!("  {}  ", "名".repeat(MAX_NAME_CHARS)),
+            1,
+        );
+        let snapshot = service.add_watchlist(padded).await.unwrap();
+        assert_eq!(snapshot.items[0].name.chars().count(), MAX_NAME_CHARS);
+        assert!(!snapshot.items[0].name.starts_with(' '));
+    }
+
+    #[tokio::test]
+    async fn a_preopen_health_flag_does_not_delay_the_open() {
+        let (_directory, service) = service();
+        service.start_session();
+        let _subscription = service
+            .subscribe_quotes(vec![Symbol::new("600519", Market::Shanghai)], None, 3_000)
+            .await
+            .unwrap();
+        let mut inner = service.inner.lock().await;
+        inner.health.market_open = false;
+        inner.session.inferred_closed_day = None;
+        inner.health.consecutive_failures = 0;
+        // 2026-12-02 09:30 Asia/Shanghai: the first continuous-trading tick.
+        let plan = inner.session_plan_at(1_796_175_000_000).unwrap();
+        assert!(plan.should_fetch);
+        assert_eq!(plan.wait, Duration::from_secs(3));
+        drop(inner);
+        service.stop();
+    }
+
+    #[tokio::test]
+    async fn a_one_shot_old_quote_does_not_mark_the_shared_session_closed() {
+        let (_directory, service) = service();
+        service.start_session();
+        let now = 1_796_175_060_000; // 09:31
+        let yesterday_close = 1_796_108_400_000; // previous day 15:00
+        let quote = Quote {
+            symbol: Symbol::new("600519", Market::Shanghai),
+            name: "贵州茅台".into(),
+            last: 1480.0,
+            prev_close: 1479.0,
+            open: 1478.0,
+            high: 1481.0,
+            low: 1477.0,
+            volume: 1.0,
+            amount: 1.0,
+            turnover: None,
+            updated_at: yesterday_close,
+        };
+        let mut inner = service.inner.lock().await;
+        inner.apply_quotes(vec![quote], now);
+        assert!(inner.session.inferred_closed_day.is_none());
+        assert!(inner.health.market_open);
+        drop(inner);
+        service.stop();
+    }
+
+    #[tokio::test]
+    async fn an_empty_subscription_does_not_spin_on_a_closed_probe() {
+        let (_directory, service) = service();
+        let _subscription = service
+            .subscribe_quotes(Vec::new(), None, 3_000)
+            .await
+            .unwrap();
+        let now = 1_796_175_000_000;
+        let mut inner = service.inner.lock().await;
+        inner.session.inferred_closed_day = clock::market_day_start(now);
+        inner.health.last_success_ms = Some(now - 3_600_000);
+        let plan = inner.session_plan_at(now).unwrap();
+        assert!(!plan.should_fetch);
+        assert!(plan.wait > Duration::from_secs(1));
+        drop(inner);
         service.stop();
     }
 }

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,10 +19,17 @@ const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
      AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const SEARCH_CACHE_TTL: Duration = Duration::from_secs(600);
+/// Eastmoney starts dropping connections when the edge sees a burst; keep a
+/// larger gap than the default shared minimum.
+const REQUEST_INTERVAL: Duration = Duration::from_millis(500);
 
 struct Inner {
     http: HttpClient,
     search_cache: Mutex<HashMap<String, (Instant, Vec<SearchHit>)>>,
+    /// Advances by the number of single-symbol fallback attempts, so repeated
+    /// polls rotate through the watchlist instead of starving its tail when
+    /// the fallback budget expires.
+    fallback_cursor: AtomicUsize,
 }
 
 /// Async client for Eastmoney's public quote endpoints.
@@ -41,11 +49,12 @@ impl std::fmt::Debug for EastmoneyClient {
 
 impl EastmoneyClient {
     pub fn new() -> Result<Self, EastmoneyError> {
-        let http = HttpClient::new(USER_AGENT)?;
+        let http = HttpClient::with_min_interval(USER_AGENT, REQUEST_INTERVAL)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 http,
                 search_cache: Mutex::new(HashMap::new()),
+                fallback_cursor: AtomicUsize::new(0),
             }),
         })
     }
@@ -82,6 +91,16 @@ impl EastmoneyClient {
             }
             cache.insert(query.to_owned(), (Instant::now(), hits.to_vec()));
         }
+    }
+
+    pub(crate) fn fallback_cursor(&self) -> usize {
+        self.inner.fallback_cursor.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn advance_fallback_cursor(&self, count: usize) {
+        self.inner
+            .fallback_cursor
+            .fetch_add(count, Ordering::Relaxed);
     }
 }
 

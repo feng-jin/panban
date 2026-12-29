@@ -55,7 +55,28 @@ begin
 end;
 
 { The app writes its own HKCU Run value when the user enables launch-at-login;
-  the uninstaller has to remove it or a dead path stays behind. }
+  the uninstaller has to remove it or a dead path stays behind. Installing a
+  newer version runs the old uninstaller first, so remember the value and put
+  it back afterwards; otherwise every update would silently turn the feature
+  off. }
+var
+  SavedRunValue: String;
+  SavedRunValueExists: Boolean;
+
+function InitializeSetup(): Boolean;
+begin
+  SavedRunValueExists := RegQueryStringValue(HKEY_CURRENT_USER,
+    'Software\Microsoft\Windows\CurrentVersion\Run', 'PanBan', SavedRunValue);
+  Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and SavedRunValueExists then
+    RegWriteStringValue(HKEY_CURRENT_USER,
+      'Software\Microsoft\Windows\CurrentVersion\Run', 'PanBan', SavedRunValue);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then

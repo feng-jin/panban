@@ -36,7 +36,7 @@ mod watchlist;
 
 pub use desktop::{DesktopSettings, DesktopStore, MAX_OPACITY, MIN_OPACITY, StoredWindow};
 pub use detail::{DetailState, DetailTab, LoadState};
-pub use update::UpdateStatus;
+pub use update::{UpdateStatus, cleanup_update_leftovers};
 
 /// Cadence the user can pick in settings.
 pub const REFRESH_CHOICES: [u64; 4] = [3, 5, 10, 30];
@@ -287,6 +287,18 @@ impl PanBanApp {
 
     pub fn session(&self) -> SessionState {
         self.quote.session
+    }
+
+    /// The label to show next to the quote status. During a weekday closure
+    /// inferred from provider data, the wall clock still says "交易中" but the
+    /// honest label is the exchange being closed.
+    pub fn session_label(&self) -> &'static str {
+        let session = self.quote.session;
+        if session.is_open() && !self.quote.health.market_open {
+            "休市"
+        } else {
+            session.label()
+        }
     }
 
     /// Builds the single daemon-backed state, then installs native entry points
@@ -563,15 +575,25 @@ pub fn frame_is_reachable(
     if window.width < min_width || window.height < min_height {
         return false;
     }
-    let saved = Bounds::new(
-        point(px(window.x as f32), px(window.y as f32)),
-        size(px(window.width as f32), px(window.height as f32)),
-    );
+    // A one-pixel intersection is still "reachable" geometrically but is not
+    // usable: the title strip may be off-screen and the user cannot grab the
+    // window. Require at least a usable horizontal slice and the whole top
+    // drag strip to be inside one display.
+    const MIN_VISIBLE_WIDTH: f32 = 80.0;
+    const TITLE_BAR_HEIGHT: f32 = 24.0;
+    let x = window.x as f32;
+    let y = window.y as f32;
+    let width = window.width as f32;
+    let height = window.height as f32;
+    let visible_width = MIN_VISIBLE_WIDTH.min(width);
+    let title_height = TITLE_BAR_HEIGHT.min(height);
     displays.iter().any(|display| {
-        saved.origin.x < display.origin.x + display.size.width
-            && saved.origin.x + saved.size.width > display.origin.x
-            && saved.origin.y < display.origin.y + display.size.height
-            && saved.origin.y + saved.size.height > display.origin.y
+        let display_x = f32::from(display.origin.x);
+        let display_y = f32::from(display.origin.y);
+        let display_right = display_x + f32::from(display.size.width);
+        let display_bottom = display_y + f32::from(display.size.height);
+        let overlap = (x + width).min(display_right) - x.max(display_x);
+        overlap >= visible_width && y >= display_y && y + title_height <= display_bottom
     })
 }
 

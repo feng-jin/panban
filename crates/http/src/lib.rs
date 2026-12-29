@@ -15,6 +15,12 @@ pub const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(120);
 const MAX_ATTEMPTS: u32 = 3;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+/// A public endpoint should never be able to make the daemon allocate an
+/// unbounded response. 8 MiB is far above the largest chart or search reply.
+const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// A `Retry-After` longer than this is not worth blocking a quote poll for;
+/// the caller can show a delayed feed and retry on its own schedule.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Error)]
 pub enum HttpError {
@@ -30,6 +36,7 @@ pub type HttpResult<T> = Result<T, HttpError>;
 
 struct Inner {
     http: reqwest::Client,
+    interval: Duration,
     last_request: tokio::sync::Mutex<Instant>,
 }
 
@@ -47,6 +54,12 @@ impl std::fmt::Debug for HttpClient {
 
 impl HttpClient {
     pub fn new(user_agent: &str) -> HttpResult<Self> {
+        Self::with_min_interval(user_agent, MIN_REQUEST_INTERVAL)
+    }
+
+    /// Creates a client with a source-specific request gap. Eastmoney's public
+    /// endpoints are much more sensitive to bursts than Sina's.
+    pub fn with_min_interval(user_agent: &str, interval: Duration) -> HttpResult<Self> {
         let http = reqwest::Client::builder()
             .user_agent(user_agent)
             .timeout(REQUEST_TIMEOUT)
@@ -56,7 +69,8 @@ impl HttpClient {
         Ok(Self {
             inner: Arc::new(Inner {
                 http,
-                last_request: tokio::sync::Mutex::new(Instant::now() - MIN_REQUEST_INTERVAL),
+                interval,
+                last_request: tokio::sync::Mutex::new(Instant::now() - interval),
             }),
         })
     }
@@ -64,9 +78,8 @@ impl HttpClient {
     /// GETs a JSON document with throttling and a bounded retry policy.
     pub async fn get_json(&self, url: &str, params: &[(&str, String)]) -> HttpResult<Value> {
         let response = self.send(|| self.inner.http.get(url).query(params)).await?;
-        response
-            .json::<Value>()
-            .await
+        let bytes = read_body_limited(response, MAX_RESPONSE_BYTES).await?;
+        serde_json::from_slice(&bytes)
             .map_err(|error| HttpError::Decode(format!("响应不是有效 JSON：{error}")))
     }
 
@@ -81,11 +94,7 @@ impl HttpClient {
                 request
             })
             .await?;
-        response
-            .bytes()
-            .await
-            .map(|bytes| bytes.to_vec())
-            .map_err(|error| HttpError::Network(error.to_string()))
+        read_body_limited(response, MAX_RESPONSE_BYTES).await
     }
 
     async fn send(
@@ -104,10 +113,20 @@ impl HttpClient {
                     let code = status.as_u16();
                     // 403/429/5xx can be transient edge throttling; a 404 will
                     // not get better by retrying.
-                    let retryable = code == 429 || code == 403 || status.is_server_error();
+                    // 403 is deliberately not retried: on these public
+                    // endpoints it means the edge has blocked us, and retrying
+                    // immediately only deepens the block. 429 and 5xx can be
+                    // transient, but honour Retry-After when present.
+                    let retryable = code == 429 || status.is_server_error();
                     if retryable && attempt + 1 < MAX_ATTEMPTS {
                         attempt += 1;
-                        tokio::time::sleep(backoff(attempt)).await;
+                        match retry_after(response.headers()) {
+                            Some(delay) if delay <= MAX_RETRY_AFTER => {
+                                tokio::time::sleep(delay).await;
+                            }
+                            Some(_) => return Err(HttpError::Http(code)),
+                            None => tokio::time::sleep(backoff(attempt)).await,
+                        }
                         continue;
                     }
                     return Err(HttpError::Http(code));
@@ -128,11 +147,44 @@ impl HttpClient {
     async fn throttle(&self) {
         let mut last = self.inner.last_request.lock().await;
         let elapsed = last.elapsed();
-        if elapsed < MIN_REQUEST_INTERVAL {
-            tokio::time::sleep(MIN_REQUEST_INTERVAL - elapsed).await;
+        if elapsed < self.inner.interval {
+            tokio::time::sleep(self.inner.interval - elapsed).await;
         }
         *last = Instant::now();
     }
+}
+
+/// Reads a response body with a hard byte limit, so a broken or hostile
+/// endpoint cannot grow the daemon's heap without bound.
+async fn read_body_limited(mut response: reqwest::Response, limit: usize) -> HttpResult<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(HttpError::Decode(format!("响应超过 {limit} 字节上限")));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| HttpError::Network(error.to_string()))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err(HttpError::Decode(format!("响应超过 {limit} 字节上限")));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let seconds: u64 = value.parse().ok()?;
+    Some(Duration::from_secs(seconds.max(1)))
 }
 
 fn backoff(attempt: u32) -> Duration {

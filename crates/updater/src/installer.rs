@@ -21,6 +21,14 @@ pub fn current() -> Box<dyn Installer> {
     compile_error!("PanBan updates support macOS and Windows only");
 }
 
+/// Called once a freshly updated app has reached its normal startup path.
+/// The previous bundle is kept until then: if the new build never starts, the
+/// user still has the old `.app.old` next to the bundle to recover.
+pub fn cleanup_after_startup() {
+    #[cfg(target_os = "macos")]
+    macos::MacInstaller::cleanup_after_startup();
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::io::Write;
@@ -34,6 +42,11 @@ mod macos {
 
     pub struct MacInstaller;
 
+    /// Written only by our replacement transaction. Its presence is what
+    /// authorises deleting `<bundle>.old` at the next successful startup; a
+    /// user-provided backup with the same name is never touched without it.
+    const APPLIED_MARKER: &str = "update-applied";
+
     impl MacInstaller {
         fn current_bundle() -> Result<PathBuf, UpdateError> {
             let exe =
@@ -46,6 +59,10 @@ mod macos {
 
         fn staging() -> PathBuf {
             std::env::temp_dir().join("panban-update")
+        }
+
+        fn applied_marker() -> PathBuf {
+            Self::staging().join(APPLIED_MARKER)
         }
 
         fn staged_bundle(bundle: &Path) -> Result<PathBuf, UpdateError> {
@@ -202,9 +219,21 @@ mod macos {
             Ok(())
         }
 
-        fn finish_replacement(backup: &Path) {
-            if let Err(error) = remove_directory(backup) {
+        /// Remove the previous bundle and staging directory after a successful
+        /// startup. Both are only leftovers from this updater.
+        pub(super) fn cleanup_after_startup() {
+            if !Self::applied_marker().is_file() {
+                return;
+            }
+            let Ok(bundle) = Self::current_bundle() else {
+                return;
+            };
+            let backup = bundle.with_extension("app.old");
+            if let Err(error) = remove_directory(&backup) {
                 warn!(%error, path = %backup.display(), "failed to remove the previous app bundle");
+                // Keep the marker so the next launch tries again rather than
+                // stranding the backup.
+                return;
             }
             if let Err(error) = remove_directory(&Self::staging()) {
                 warn!(%error, "failed to remove the macOS update staging directory");
@@ -224,7 +253,16 @@ mod macos {
                 return Err(UpdateError::Install("更新包不存在，请重新下载".into()));
             }
             let backup = Self::replace_bundle(&bundle, &staged)?;
+            if let Err(error) = std::fs::write(Self::applied_marker(), b"applied\n") {
+                return match Self::rollback_bundle(&bundle, &staged, &backup) {
+                    Ok(()) => Err(UpdateError::Install(format!("无法记录更新状态：{error}"))),
+                    Err(rollback) => Err(UpdateError::Install(format!(
+                        "无法记录更新状态：{error}；恢复原应用也失败：{rollback}"
+                    ))),
+                };
+            }
             if let Err(error) = Self::spawn_relaunch(&bundle) {
+                let _ = std::fs::remove_file(Self::applied_marker());
                 return match Self::rollback_bundle(&bundle, &staged, &backup) {
                     Ok(()) => Err(error),
                     Err(rollback) => Err(UpdateError::Install(format!(
@@ -232,7 +270,9 @@ mod macos {
                     ))),
                 };
             }
-            Self::finish_replacement(&backup);
+            // Keep the old bundle until this new version reaches startup; see
+            // cleanup_after_startup. A failed new launch no longer destroys
+            // the only copy of the previous app before it has run once.
             Ok(())
         }
     }

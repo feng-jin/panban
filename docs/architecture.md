@@ -47,12 +47,17 @@ its layer edge is explicitly approved in `scripts/arch-guard.sh`.
   entire process and is acquired before schema initialization, storage or IPC binding.
 - Clients first connect, then optionally spawn the helper and wait for readiness.
   Windows uses `CreateProcessW` with handle inheritance disabled so the daemon
-  cannot inherit a caller's captured pipe handles. The daemon owns its optional
-  debug log. `daemon status` and
+  cannot inherit a caller's captured pipe handles. The daemon writes a
+  size-rotated `daemon.log` in the profile, and a failed startup (for example an
+  incompatible schema) is recorded in `daemon.error` so the client can show the
+  real reason instead of a generic connection failure. `daemon status` and
   `daemon stop` never start it; a manual stop marker prevents automatic restart.
   An explicit Desktop launch clears that marker.
 - IPC uses a Unix domain socket on macOS/Linux and a named pipe on Windows. The
   profile runtime directory and endpoint are restricted to the current user.
+  A connection has 30 seconds to send its first request, concurrent clients are
+  capped, and a subscription write that cannot complete in five seconds is
+  dropped and unsubscribed so a stalled reader cannot block updates.
 - Requests carry `protocol_version`, `request_id` and typed operations. Writes
   use idempotent business keys; `base_revision` protects reorder based on an old
   snapshot. A write whose response is lost after the request was sent (a
@@ -71,6 +76,13 @@ its layer edge is explicitly approved in `scripts/arch-guard.sh`.
   FeedHealth. A one-shot query may reuse data satisfying its freshness policy.
   Each source is initialized at most once and retained by `Service`, so search,
   temporary queries and source switches share HTTP throttling and provider caches.
+  Search defaults to the selected quote source unless a request overrides it.
+  A weekday closure is inferred when the freshest provider timestamp still
+  belongs to an earlier trading day during continuous trading; the session loop
+  then reports the market closed and only probes occasionally instead of
+  polling at the quote cadence. Only subscription polling may set that
+  day-scoped inference (a one-shot query cannot), and the wait after each
+  fetch is recomputed from the new session/failure state before sleeping.
 - Desktop quote updates arrive only through daemon snapshots and subscription
   events. Polling, failure backoff and feed health belong to `Session`; Desktop
   only supplies its visibility-dependent subscription cadence.
@@ -81,9 +93,14 @@ its layer edge is explicitly approved in `scripts/arch-guard.sh`.
   daemon atomically refuses to stop while another subscription remains. A
   refusal or failed installer handoff restores the previous daemon state and
   Desktop subscription. macOS swaps its bundle only after this handoff begins;
-  a successful handoff removes the old bundle and staging directory.
+  a marker written by that replacement authorises the new build to remove the
+  old bundle and staging directory, and only after its main window attaches.
+  Without the marker a user-created `.app.old` is left alone, and a failed
+  first launch still has the previous app.
 - On its first auto-starting request, a client compares the daemon's reported
   version with its own and replaces an idle daemon left running by an older app.
+  A newer daemon is never stopped: an older client gets an explicit
+  "upgrade this app" error instead of bouncing the helper between versions.
   A daemon with active subscriptions is never stopped by this check; the caller
   gets the same busy error as the update handoff.
 
@@ -124,7 +141,8 @@ Mock data is explicit and never silently replaces a provider failure in normal C
 Desktop groups daemon source/capabilities, connection bookkeeping and quote data
 into separate internal state values; views use read-only selectors. Runtime SQLite
 operations execute on Tokio's blocking pool, while the existing Service lock
-preserves business revision ordering.
+preserves business revision ordering. Cache retention is also applied by a
+periodic maintenance task, not only at startup.
 
 The current schema is installed once under `BEGIN IMMEDIATE`. `user_version` is
 checked before WAL or any other write PRAGMA and checked again inside that
@@ -137,10 +155,11 @@ refused at handshake.
 
 An explicit reset writes the stop marker, stops and drains the daemon, then waits
 for the profile lock. `Profile::reset_local_data` removes the SQLite main file and
-sidecars plus `desktop.json` without opening the old schema. The client clears the
-stop marker after success; the next open initializes an empty current database.
-Desktop disables its own persistence before quitting so shutdown cannot recreate
-`desktop.json`. Reset requires confirmation and never runs as an error fallback.
+sidecars, schema-migration backups, `desktop.json` and the startup error file
+without opening the old schema. The client clears the stop marker after success;
+the next open initializes an empty current database. Desktop disables its own
+persistence before quitting so shutdown cannot recreate `desktop.json`. Reset
+requires confirmation and never runs as an error fallback.
 
 ## GPUI view invariants
 

@@ -4,7 +4,8 @@
 //! once to schema 4 after saving a backup; other older schemas are rejected
 //! without modifying the file and reset the local profile to start fresh.
 
-use std::path::Path;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 
 use panban_chart::{Adjustment, IntradayData, KlineData};
 use panban_watchlist::{Market, Symbol, WatchItem};
@@ -74,12 +75,82 @@ fn retry_busy<T>(mut operation: impl FnMut() -> rusqlite::Result<T>) -> rusqlite
     }
 }
 
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn sidecar_present(path: &Path, suffix: &str) -> bool {
+    std::fs::metadata(sidecar(path, suffix)).is_ok_and(|meta| meta.len() > 0)
+}
+
+/// Reads `PRAGMA user_version` straight out of the 100-byte SQLite header.
+/// This never opens the database through SQLite, so it cannot create WAL/shm
+/// files or replay a hot journal in the original profile.
+fn header_schema_version(path: &Path) -> Option<i64> {
+    let mut file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() == 0 {
+        return Some(0);
+    }
+    let mut header = [0u8; 100];
+    file.read_exact(&mut header).ok()?;
+    if &header[..16] != b"SQLite format 3\0" {
+        return None;
+    }
+    Some(i64::from(i32::from_be_bytes([
+        header[60], header[61], header[62], header[63],
+    ])))
+}
+
+/// Determines the schema version without writing to the profile. If a WAL or
+/// rollback journal may hold a newer committed state, SQLite is run on a
+/// private copy instead; any failure returns `None` and the caller refuses to
+/// start rather than risk opening an unknown schema read-write.
+fn probe_schema_version(path: &Path) -> Option<i64> {
+    if !sidecar_present(path, "-wal") && !sidecar_present(path, "-journal") {
+        return header_schema_version(path);
+    }
+    let directory = tempfile::tempdir().ok()?;
+    let name = path.file_name()?;
+    let copy = directory.path().join(name);
+    std::fs::copy(path, &copy).ok()?;
+    for suffix in ["-wal", "-journal"] {
+        let source = sidecar(path, suffix);
+        if source.exists() {
+            std::fs::copy(&source, sidecar(&copy, suffix)).ok()?;
+        }
+    }
+    // `-shm` is not copied: SQLite rebuilds it for the copy.
+    let connection = Connection::open(&copy).ok()?;
+    connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .ok()
+}
+
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StorageError> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| StorageError::Open(format!("{}: {error}", parent.display())))?;
+        }
+        // Reject an incompatible file before it is ever opened read-write.
+        // A version we cannot determine without touching the profile is a
+        // refusal too: do not let SQLite recover an unknown schema in place.
+        if path.exists() {
+            let Some(version) = probe_schema_version(path) else {
+                return Err(StorageError::Open(format!(
+                    "{}: 无法在不修改数据库的情况下读取 schema 版本；原文件未被修改，请备份后重置本地数据",
+                    path.display()
+                )));
+            };
+            if version != 0
+                && version != CURRENT_SCHEMA_VERSION
+                && version != MIGRATABLE_SCHEMA_VERSION
+            {
+                return Err(StorageError::UnsupportedVersion(version));
+            }
         }
         let conn = Connection::open(path)
             .map_err(|error| StorageError::Open(format!("{}: {error}", path.display())))?;
@@ -507,8 +578,7 @@ impl Store {
              payload = excluded.payload,
              fetched_at = excluded.fetched_at
              WHERE (kline_cache.latest_bar_at IS NULL OR excluded.latest_bar_at >= kline_cache.latest_bar_at)
-               AND (excluded.bar_count >= kline_cache.bar_count
-                    OR excluded.coverage_start <= kline_cache.coverage_start)",
+               AND excluded.bar_count >= kline_cache.bar_count",
             params![
                 source.id(),
                 symbol_key(&data.symbol),
@@ -929,6 +999,45 @@ mod tests {
             Err(StorageError::UnsupportedVersion(version)) if version == CURRENT_SCHEMA_VERSION - 2
         ));
         assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn opening_an_incompatible_wal_file_creates_no_sidecars() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("panban.sqlite3");
+        {
+            let store = Store::open(&path).unwrap();
+            store
+                .conn
+                .pragma_update(None, "journal_mode", "WAL")
+                .unwrap();
+            store
+                .conn
+                .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+        let before_bytes = std::fs::read(&path).unwrap();
+        let mut names_before: Vec<_> = directory
+            .path()
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names_before.sort();
+
+        assert!(matches!(
+            Store::open(&path),
+            Err(StorageError::UnsupportedVersion(version)) if version == CURRENT_SCHEMA_VERSION + 1
+        ));
+        let mut names_after: Vec<_> = directory
+            .path()
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names_after.sort();
+        assert_eq!(names_before, names_after);
+        assert_eq!(std::fs::read(&path).unwrap(), before_bytes);
     }
 
     #[test]

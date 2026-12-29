@@ -99,6 +99,12 @@ for the two-phase transaction, PowerShell setup validation and fixed staging
 cleanup. A compile check is not an update test; rerun the same rows for later
 installer, staging or relaunch changes.
 
+The installer now saves the HKCU Run value before an upgrade and restores it
+after the old uninstaller removes it, together with the CLI PATH registration
+work. Rows 16, 17, 19, 21, 27 and 29 predate that change and must be rerun on
+real Windows hardware before the next release; the current README labels
+Windows as Preview until they pass.
+
 ## Re-running it
 
 Add the Windows build number and the date to the row you re-tested, and commit

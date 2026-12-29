@@ -10,20 +10,45 @@ use crate::clock;
 use crate::{MarketData, MarketError, MarketFuture, Quote, SearchHit};
 
 /// A small catalogue so search and the watchlist feel real during UI work.
-const CATALOGUE: &[(&str, &str, Market)] = &[
-    ("600519", "贵州茅台", Market::Shanghai),
-    ("300308", "中际旭创", Market::Shenzhen),
-    ("300750", "宁德时代", Market::Shenzhen),
-    ("300059", "东方财富", Market::Shenzhen),
-    ("000001", "平安银行", Market::Shenzhen),
-    ("688981", "中芯国际", Market::Shanghai),
-    ("002594", "比亚迪", Market::Shenzhen),
-    ("601318", "中国平安", Market::Shanghai),
-    ("600036", "招商银行", Market::Shanghai),
-    ("920799", "艾融软件", Market::Beijing),
-    ("000001", "上证指数", Market::Shanghai),
-    ("000905", "中证500", Market::Shanghai),
-    ("399006", "创业板指", Market::Shenzhen),
+const CATALOGUE: &[(&str, &str, Market, &str)] = &[
+    ("600519", "贵州茅台", Market::Shanghai, "gzmt guizhoumaotai"),
+    (
+        "300308",
+        "中际旭创",
+        Market::Shenzhen,
+        "zjxc zhongjixuchuang",
+    ),
+    ("300750", "宁德时代", Market::Shenzhen, "ndsd ningdeshidai"),
+    ("300059", "东方财富", Market::Shenzhen, "dfcf dongfangcaifu"),
+    ("000001", "平安银行", Market::Shenzhen, "payh pinganyinhang"),
+    ("688981", "中芯国际", Market::Shanghai, "zxgj zhongxinguoji"),
+    ("002594", "比亚迪", Market::Shenzhen, "byd biyadi"),
+    (
+        "601318",
+        "中国平安",
+        Market::Shanghai,
+        "zgpa zhongguopingan",
+    ),
+    (
+        "600036",
+        "招商银行",
+        Market::Shanghai,
+        "zsyh zhaoshangyinhang",
+    ),
+    ("920799", "艾融软件", Market::Beijing, "arry airongruanjian"),
+    (
+        "000001",
+        "上证指数",
+        Market::Shanghai,
+        "szzs shangzhengzhishu",
+    ),
+    ("000905", "中证500", Market::Shanghai, "zz500 zhongzheng500"),
+    (
+        "399006",
+        "创业板指",
+        Market::Shenzhen,
+        "cybz chuangyebanzhi",
+    ),
 ];
 
 #[derive(Default)]
@@ -56,8 +81,8 @@ impl MockMarketData {
     fn name_for(symbol: &Symbol) -> String {
         CATALOGUE
             .iter()
-            .find(|(code, _, market)| *code == symbol.code && *market == symbol.market)
-            .map(|(_, name, _)| (*name).to_owned())
+            .find(|(code, _, market, _)| *code == symbol.code && *market == symbol.market)
+            .map(|(_, name, _, _)| (*name).to_owned())
             .unwrap_or_else(|| format!("模拟 {}", symbol.code))
     }
 }
@@ -69,12 +94,16 @@ impl MarketData for MockMarketData {
             if query.is_empty() {
                 return Ok(Vec::new());
             }
+            let needle = query.to_ascii_lowercase();
             let hits = CATALOGUE
                 .iter()
-                .filter(|(code, name, _)| {
-                    code.contains(query) || name.contains(query) || name.starts_with(query)
+                .filter(|(code, name, _, aliases)| {
+                    code.contains(query)
+                        || name.contains(query)
+                        || name.starts_with(query)
+                        || aliases.contains(needle.as_str())
                 })
-                .map(|(code, name, market)| {
+                .map(|(code, name, market, _)| {
                     let symbol = Symbol::new(*code, *market);
                     SearchHit {
                         board: symbol.board(),
@@ -245,6 +274,9 @@ mod tests {
         assert_eq!(run("600519")[0].name, "贵州茅台");
         assert!(run("不存在的股票").is_empty());
         assert!(run("").is_empty());
+        assert_eq!(run("gzmt")[0].symbol.code, "600519");
+        assert_eq!(run("ndsd")[0].symbol.code, "300750");
+        assert_eq!(run("maotai")[0].name, "贵州茅台");
     }
 
     #[test]

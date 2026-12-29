@@ -166,10 +166,12 @@ On 2026-12-21 this network still got HTTP 000 from `push2.*`, so the timestamp
 fields could not be re-observed here. The client now also asks for `f86` and
 `f124`; public field maps describe `f86` as the update time (`YYYYMMDDHHMM`)
 and `f124` as the last trade time (epoch seconds/milliseconds or an ISO-like
-string). `crates/eastmoney` accepts those shapes when present and **falls back
-to local receipt time** when they are missing or unparseable, which is the old
-behavior. If a later probe confirms the fields, record the raw values here;
-until then treat the Eastmoney observation time as best-effort.
+string). `crates/eastmoney` prefers `f124` for staleness (a suspended stock's
+update time can be fresh while its last trade is old), accepts those shapes when
+present and **falls back to local receipt time** when they are missing or
+unparseable, which is the old behavior. If a later probe confirms the fields,
+record the raw values here; until then treat the Eastmoney observation time as
+best-effort.
 
 ## 3. Batch quote — **NOT VERIFIED (blocked)**
 
@@ -256,8 +258,8 @@ they must not be filtered by the `AStock` rule alone.
 On 2026-12-27, the `银行` query returned 20/50/100 rows for `count=20/50/100`, while both
 `count=100` and `count=200` capped at 100 rows. The 100-row response contained 39 A-shares.
 The client requests 100 and applies no additional local result limit or reordering. Desktop and
-CLI searches use this endpoint by default independently of the configured quote source; an
-explicit search source can still select Sina.
+CLI searches use this endpoint when Eastmoney is the selected quote source; an explicit search
+source (or selecting Sina) uses the Sina suggestion endpoint instead.
 
 On 2026-12-27, searches returned 上证指数 `1.000001`, 中证500 `1.000905` and `0.399905`,
 创业板指 `0.399006`, all with `Classify: Index` / `SecurityType: 5`. 北证50 `0.899050`

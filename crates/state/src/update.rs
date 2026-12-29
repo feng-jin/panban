@@ -8,6 +8,12 @@ use gpui_kit::prelude::*;
 
 use crate::PanBanApp;
 
+/// Finish the updater's deferred cleanup once the new build has started its
+/// normal UI path. A no-op when the last launch was not an update.
+pub fn cleanup_update_leftovers() {
+    panban_updater::installer::cleanup_after_startup();
+}
+
 #[derive(Debug, Clone, Default)]
 pub enum UpdateStatus {
     #[default]

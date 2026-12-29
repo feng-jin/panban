@@ -9,7 +9,8 @@
 //!
 //! The body is GB18030-encoded JavaScript, one `var hq_str_<symbol>="...";`
 //! line per stock. Fields used here: 0 name, 1 open, 2 previous close, 3 last,
-//! 4 high, 5 low, 8 volume (shares), 9 amount (yuan), 30 date, 31 time.
+//! 4 high, 5 low, 8 volume (stocks: shares; indices: lots), 9 amount (yuan),
+//! 30 date, 31 time.
 
 use chrono::NaiveDateTime;
 use panban_core::Quote;
@@ -133,7 +134,14 @@ fn parse_fields(symbol: &Symbol, payload: &str) -> Result<Option<Quote>, SinaErr
         open,
         high,
         low,
-        volume: shares / 100.0,
+        // Stocks report shares in this field; indices report lots (hands).
+        // Dividing an index by 100 understates its volume and the synthesized
+        // daily candle by two orders of magnitude.
+        volume: if symbol.is_index() {
+            shares
+        } else {
+            shares / 100.0
+        },
         amount,
         turnover: None,
         updated_at,
@@ -160,6 +168,9 @@ var hq_str_sz000001="平安银行,12.180,12.110,12.100,12.200,12.020,12.090,12.1
 var hq_str_bj920799="艾融软件,33.660,34.690,36.240,36.660,33.150,36.230,36.240,14327247,505886832.370,2017,36.230,3746,36.220,8456,36.210,58584,36.200,1000,36.150,66361,36.240,6762,36.250,3001,36.260,7487,36.270,100,36.280,2026-12-03,15:30:02,00,112.4837,0.0000,0,8300000,B,T";
 "#;
 
+    const INDEX_SNAPSHOT: &str = r#"var hq_str_sh000001="上证指数,3554.2584,3553.6697,3562.5017,3568.8463,3547.2566,0,0,400978698,528167810588,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2026-12-29,15:35:58,00,";
+"#;
+
     #[test]
     fn parses_real_snapshot_and_converts_volume_to_lots() {
         let quotes = parse_snapshots(SNAPSHOT).unwrap();
@@ -179,6 +190,18 @@ var hq_str_bj920799="艾融软件,33.660,34.690,36.240,36.660,33.150,36.230,36.2
         assert!((quote.amount - 4_403_979_322.0).abs() < 1.0);
         // The timestamp must come from fields 30/31, not from `now_ms`.
         assert_eq!(quote.updated_at, 1_796_283_299_000);
+    }
+
+    #[test]
+    fn index_snapshot_volume_is_already_in_lots() {
+        let quotes = parse_snapshots(INDEX_SNAPSHOT).unwrap();
+        let (symbol, quote) = &quotes[0];
+        assert_eq!(*symbol, Symbol::new("000001", Market::Shanghai));
+        assert!(symbol.is_index());
+        // The index snapshot's field 8 is lots: the daily K reports
+        // 40,097,869,800 shares for this session, i.e. 400,978,698 lots.
+        assert!((quote.volume - 400_978_698.0).abs() < 1e-6);
+        assert!((quote.amount - 528_167_810_588.0).abs() < 1.0);
     }
 
     #[test]
