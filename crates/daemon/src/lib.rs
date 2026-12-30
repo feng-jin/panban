@@ -600,15 +600,13 @@ mod tests {
 
         // v0.10.2 sends protocol_version/request_id/operation and no
         // client_version. It probes Status, then tries ShutdownIfIdle.
-        let status = send_request(
-            &endpoint,
-            Request::with_protocol(
-                panban_protocol::PROBE_PROTOCOL_VERSION,
-                "legacy-status",
-                Operation::Status,
-            ),
-        )
-        .await;
+        let mut legacy_status = Request::with_protocol(
+            panban_protocol::PROBE_PROTOCOL_VERSION,
+            "legacy-status",
+            Operation::Status,
+        );
+        legacy_status.client_version = None;
+        let status = send_request(&endpoint, legacy_status).await;
         match status.result.unwrap() {
             ResponseData::Status(status) => {
                 // The released client compares this string with its own
