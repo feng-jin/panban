@@ -3,7 +3,7 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
-## [0.11.1] - 2026-12-30
+## [0.11.2] - 2026-12-30
 
 ### Added
 
@@ -17,6 +17,7 @@ section, trimmed.
 
 - Correct quote data and harden daemon lifecycle
 - **deps**: Update zbus and zvariant for RustSec advisories
+- **ipc**: Retry Windows reset deletion while the daemon exits
 
 ## [0.10.2] - 2026-12-28
 
