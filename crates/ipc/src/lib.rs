@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -122,11 +123,7 @@ impl Profile {
             self.desktop_path(),
             self.startup_error_path(),
         ] {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+            remove_file_retry(&path)?;
         }
         // Schema migrations keep sibling backups of the database while it was
         // older. They contain the same watchlist and settings, so a reset that
@@ -135,15 +132,40 @@ impl Profile {
             let entry = entry?;
             let path = entry.path();
             if path.is_file() && is_migration_backup(&entry.file_name().to_string_lossy()) {
-                match std::fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
+                remove_file_retry(&path)?;
             }
         }
         Ok(())
     }
+}
+
+/// On Windows a daemon that has just released the profile lock may still be
+/// exiting with the SQLite file handle open. Deletion then fails with a
+/// sharing violation; retry briefly while the process finishes exiting. Unix
+/// unlink is not affected by an open descriptor.
+fn remove_file_retry(path: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if is_transient_remove_error(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_transient_remove_error(error: &io::Error) -> bool {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+    matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+#[cfg(not(windows))]
+fn is_transient_remove_error(_error: &io::Error) -> bool {
+    false
 }
 
 fn is_migration_backup(name: &str) -> bool {
