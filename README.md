@@ -81,6 +81,8 @@ panban --help
 
 独立安装包也可在发布页下载；Agent 与脚本使用说明见[命令行指南](skills/panban/SKILL.md)。
 
+排查版本与连接问题时，可运行只读诊断 `panban doctor`（或 `panban doctor --json`）。它不会启动、升级、重启 daemon，也不会触发数据库迁移。
+
 </details>
 
 ## 行情与数据边界
@@ -98,11 +100,13 @@ panban --help
 - **异常可见**：行情延迟、陈旧、缺失或接口失败时，界面会保留最近可用数据并标明“延迟”“旧价”或“无报价”，不会把旧值显示成正常更新。
 - **查询范围**：查询行情时仅向所选数据源发送相关股票代码，搜索时仅发送搜索词；自选股与设置保存在本机。
 
-## 本地数据与重置
+## 本地数据与恢复
 
-自选股、设置和行情缓存只保存在本机。当前数据库 schema 为 4。schema 3 升级到 4 时会先在同目录保存 `panban.sqlite3.v3.bak`，再自动迁移自选股、共享设置（数据源和刷新周期）及修订号；旧行情缓存和 SQLite 内的窗口状态会被丢弃（窗口状态现在保存在 `desktop.json`）。更旧或更高的 schema 仍不兼容，原文件保持不变，需要重置；daemon 会在本地记录具体原因，并在窗口里显示出来。
+自选股、设置和行情缓存只保存在本机。当前数据库 schema 为 4，从 schema 3 开始通过连续、单向的 Migration 升级。升级前会在同目录保存一次 `VACUUM INTO` 快照（例如 `panban.sqlite3.v3.bak`），随后在单个事务中逐级迁移；schema 3 升级到 4 时会保留自选股、共享设置（数据源和刷新周期）及修订号，旧行情缓存和 SQLite 内的窗口状态会被丢弃（窗口状态现在保存在 `desktop.json`）。
 
-需要清空时，在「设置 → 通用 → 重置本地数据」确认，或运行 `panban reset --yes`。重置会停止 daemon，删除当前 profile 的自选股、共享设置、行情缓存、schema 迁移备份和 Desktop 配置；日志会保留。Desktop 完成重置后退出，下次打开时使用空的当前 schema。
+更高 schema 的数据库会被拒绝打开，并提示升级 PanBan；不支持的历史 schema 或无法读取的数据库会保留原文件与备份，并提示恢复路径。迁移失败会回滚事务、保留原文件和备份，错误中会给出备份位置。版本不兼容不会引导或自动重置数据；需要清空时，仍由用户显式在「设置 → 通用 → 重置本地数据」确认，或运行 `panban reset --yes`。重置会停止 daemon，删除当前 profile 的自选股、共享设置、行情缓存、schema 迁移备份和 Desktop 配置；日志会保留。
+
+Desktop 和 CLI 可以运行不同软件版本，只要 IPC 协议一致；可选功能由 daemon 的 capabilities 判断。更新时旧程序会保留到新 daemon 成功打开数据库并返回首个快照之后；如果其他客户端仍在订阅，已暂存的更新包会保留以便稍后重试。完整规则见[版本与兼容性](docs/versioning.md)。
 
 排查问题时，Desktop 日志位于 `~/Library/Logs/PanBan/panban.log`（macOS）或 `%LOCALAPPDATA%\PanBan\logs\panban.log`（Windows）；daemon 日志和最近一次启动失败记录位于 profile 根目录的 `daemon.log` / `daemon.error`（默认 profile 为 `~/Library/Application Support/PanBan` 或 `%APPDATA%\PanBan`）。
 

@@ -19,6 +19,14 @@ const EVENT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Local clients are few; this only prevents a runaway process from
 /// exhausting the daemon's task list.
 const MAX_CONNECTIONS: usize = 64;
+/// Released v0.10.2 clients compare `daemon_version` with their own app
+/// version before every auto-starting request and try to replace a mismatch.
+/// Their probe has no `client_version`, so answer that legacy probe with the
+/// version they expect. This keeps a same-protocol v0.10.2 client working;
+/// real compatibility still comes from the protocol version, and lifecycle
+/// operations from such clients are refused so they cannot downgrade a newer
+/// daemon.
+const LEGACY_V0_10_2_VERSION: &str = "0.10.2";
 
 pub async fn run(profile: Profile, provider_factory: ProviderFactory) -> io::Result<()> {
     let _lock = profile.acquire_lock()?;
@@ -126,21 +134,43 @@ async fn handle_connection(
                 return Ok(());
             }
         };
-    if request.protocol_version != panban_protocol::PROTOCOL_VERSION {
+    let daemon_protocol = panban_protocol::PROTOCOL_VERSION;
+    // Status and Ping are the frozen probe: every daemon answers them for any
+    // protocol version so a client can discover what it is talking to.
+    if !request.is_probe() && request.protocol_version != daemon_protocol {
         let response = Response::error(
             request.request_id,
             ProtocolError::new(
                 ErrorCode::ProtocolMismatch,
                 format!(
-                    "client protocol {}, daemon protocol {}",
-                    request.protocol_version,
-                    panban_protocol::PROTOCOL_VERSION
+                    "daemon 使用 IPC 协议 {daemon_protocol}，客户端使用协议 {}；请升级客户端后再试",
+                    request.protocol_version
                 ),
             ),
         );
         return send_with_timeout(connection.send(&response)).await;
     }
+    // v0.10.2 and earlier clients compare the app version and try to replace a
+    // newer daemon. They cannot send `client_version`; refusing lifecycle
+    // operations from such clients is what keeps them from downgrading this
+    // daemon. New clients always identify themselves and send lifecycle
+    // requests with the daemon's own protocol version.
+    if matches!(
+        request.operation,
+        Operation::Shutdown | Operation::ShutdownIfIdle
+    ) && request.client_version.is_none()
+    {
+        let response = Response::error(
+            request.request_id,
+            ProtocolError::new(
+                ErrorCode::ProtocolMismatch,
+                "客户端缺少版本标识，不能停止较新的 daemon；请升级客户端",
+            ),
+        );
+        return send_with_timeout(connection.send(&response)).await;
+    }
     let request_id = request.request_id.clone();
+    let legacy_client = request.client_version.is_none();
     if *shutdown.borrow() && !matches!(request.operation, Operation::Ping | Operation::Status) {
         return connection
             .send(&Response::error(
@@ -197,7 +227,7 @@ async fn handle_connection(
             Ok(())
         }
         operation => {
-            let result = dispatch(operation, service.clone()).await;
+            let result = dispatch(operation, service.clone(), legacy_client).await;
             let response = match result {
                 Ok(data) => Response::ok(request_id, data),
                 Err(error) => Response::error(request_id, error),
@@ -210,17 +240,27 @@ async fn handle_connection(
 async fn dispatch(
     operation: Operation,
     service: ServiceHandle,
+    legacy_client: bool,
 ) -> Result<ResponseData, ProtocolError> {
     match operation {
         Operation::Ping => {
-            let status = service.status().await?;
+            let mut status = service.status().await?;
+            if legacy_client {
+                status.daemon_version = LEGACY_V0_10_2_VERSION.into();
+            }
             Ok(ResponseData::Pong {
                 instance_id: status.instance_id,
                 daemon_version: status.daemon_version,
                 protocol_version: status.protocol_version,
             })
         }
-        Operation::Status => Ok(ResponseData::Status(service.status().await?)),
+        Operation::Status => {
+            let mut status = service.status().await?;
+            if legacy_client {
+                status.daemon_version = LEGACY_V0_10_2_VERSION.into();
+            }
+            Ok(ResponseData::Status(status))
+        }
         Operation::Snapshot => Ok(ResponseData::Snapshot(service.snapshot().await)),
         Operation::Shutdown => {
             service.stop();
@@ -231,25 +271,7 @@ async fn dispatch(
             Ok(ResponseData::Shutdown)
         }
         Operation::Capabilities => Ok(ResponseData::Capabilities(
-            [
-                "watchlist.list",
-                "watchlist.add",
-                "watchlist.remove",
-                "watchlist.restore",
-                "watchlist.reorder",
-                "quotes.get",
-                "quotes.subscribe",
-                "symbols.search",
-                "charts.intraday",
-                "charts.kline",
-                "settings.get",
-                "settings.update",
-                "health.get",
-                "state.snapshot",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+            panban_protocol::daemon_capabilities(),
         )),
         Operation::WatchlistList => Ok(ResponseData::Watchlist(service.watchlist().await)),
         Operation::WatchlistAdd { item } => {
@@ -385,6 +407,12 @@ mod tests {
         connection.receive().await.unwrap().unwrap()
     }
 
+    async fn send_request(endpoint: &Endpoint, request: Request) -> Response {
+        let mut connection = Connection::connect(endpoint).await.unwrap();
+        connection.send(&request).await.unwrap();
+        connection.receive().await.unwrap().unwrap()
+    }
+
     async fn wait_ready(endpoint: &Endpoint) {
         for _ in 0..50 {
             if let Ok(mut connection) = Connection::connect(endpoint).await {
@@ -509,6 +537,114 @@ mod tests {
         assert!(matches!(response.result, Ok(ResponseData::Shutdown)));
         daemon.await.unwrap().unwrap();
         assert!(profile.acquire_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn status_and_ping_remain_probes_for_other_protocol_versions() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let endpoint = Endpoint::new(profile.clone());
+        let daemon = tokio::spawn(run(profile.clone(), mock_factory()));
+        wait_ready(&endpoint).await;
+
+        for protocol in [
+            panban_protocol::PROBE_PROTOCOL_VERSION,
+            panban_protocol::PROTOCOL_VERSION + 1,
+        ] {
+            let response = send_request(
+                &endpoint,
+                Request::with_protocol(protocol, "probe-status", Operation::Status),
+            )
+            .await;
+            match response.result.unwrap() {
+                ResponseData::Status(status) => {
+                    assert_eq!(status.protocol_version, panban_protocol::PROTOCOL_VERSION);
+                    assert_eq!(status.daemon_version, env!("CARGO_PKG_VERSION"));
+                    assert!(!status.capabilities.is_empty());
+                }
+                other => panic!("unexpected probe response: {other:?}"),
+            }
+            let response = send_request(
+                &endpoint,
+                Request::with_protocol(protocol, "probe-ping", Operation::Ping),
+            )
+            .await;
+            assert!(matches!(response.result, Ok(ResponseData::Pong { .. })));
+        }
+
+        let response = send_request(
+            &endpoint,
+            Request::with_protocol(
+                panban_protocol::PROTOCOL_VERSION + 1,
+                "future-op",
+                Operation::WatchlistList,
+            ),
+        )
+        .await;
+        assert!(matches!(
+            response.result,
+            Err(error) if error.code == ErrorCode::ProtocolMismatch
+        ));
+
+        request(&endpoint, Operation::Shutdown).await;
+        daemon.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn released_clients_without_client_version_cannot_stop_the_daemon() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let endpoint = Endpoint::new(profile.clone());
+        let daemon = tokio::spawn(run(profile.clone(), mock_factory()));
+        wait_ready(&endpoint).await;
+
+        // v0.10.2 sends protocol_version/request_id/operation and no
+        // client_version. It probes Status, then tries ShutdownIfIdle.
+        let status = send_request(
+            &endpoint,
+            Request::with_protocol(
+                panban_protocol::PROBE_PROTOCOL_VERSION,
+                "legacy-status",
+                Operation::Status,
+            ),
+        )
+        .await;
+        match status.result.unwrap() {
+            ResponseData::Status(status) => {
+                // The released client compares this string with its own
+                // version and skips the replacement path when they match.
+                assert_eq!(status.daemon_version, "0.10.2");
+            }
+            other => panic!("unexpected legacy probe response: {other:?}"),
+        }
+
+        // Normal operations from the released same-protocol client still work.
+        let mut legacy_list = Request::with_protocol(
+            panban_protocol::PROTOCOL_VERSION,
+            "legacy-list",
+            Operation::WatchlistList,
+        );
+        legacy_list.client_version = None;
+        let response = send_request(&endpoint, legacy_list).await;
+        assert!(matches!(response.result, Ok(ResponseData::Watchlist(_))));
+
+        let mut legacy = Request::with_protocol(
+            panban_protocol::PROTOCOL_VERSION,
+            "legacy-stop",
+            Operation::ShutdownIfIdle,
+        );
+        legacy.client_version = None;
+        let response = send_request(&endpoint, legacy).await;
+        assert!(matches!(
+            response.result,
+            Err(error) if error.code == ErrorCode::ProtocolMismatch
+        ));
+        // The daemon is still alive and serving.
+        let response = request(&endpoint, Operation::Status).await;
+        assert!(matches!(response.result, Ok(ResponseData::Status(_))));
+
+        request(&endpoint, Operation::Shutdown).await;
+        daemon.await.unwrap().unwrap();
     }
 
     #[tokio::test]

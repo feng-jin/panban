@@ -492,9 +492,14 @@ if ([version]$info.ProductVersion.Trim() -ne [version]$Version) { throw "setup v
                 .collect::<Vec<_>>()
                 .join(" ");
             let setup = Self::quote_command_part(setup.as_os_str());
-            let current_exe = Self::quote_command_part(current_exe.as_os_str());
+            let current_exe_quoted = Self::quote_command_part(current_exe.as_os_str());
+            let helper = current_exe
+                .parent()
+                .map(|directory| directory.join("panban.exe"))
+                .map(|path| Self::quote_command_part(path.as_os_str()))
+                .unwrap_or_else(|| "\"panban.exe\"".into());
             let success_relaunch = if custom_profile {
-                format!("start \"\" {current_exe}\n")
+                format!("start \"\" {current_exe_quoted}\n")
             } else {
                 String::new()
             };
@@ -502,21 +507,33 @@ if ([version]$info.ProductVersion.Trim() -ne [version]$Version) { throw "setup v
                 r#"@echo off
 setlocal
 chcp 65001 >nul
+set "backup=%~dp0previous"
 for /L %%i in (1,1,100) do @(
 tasklist /FI "PID eq {pid}" /FO CSV /NH | findstr /C:"\"{pid}\"" >nul
 if errorlevel 1 goto install
 timeout /t 1 /nobreak >nul
 )
-start "" {current_exe}
+start "" {current_exe_quoted}
 exit /b 1
 :install
+if not exist "%backup%" mkdir "%backup%"
+copy /Y {current_exe_quoted} "%backup%\PanBanDesktop.exe" >nul
+if errorlevel 1 goto backup_failed
+if exist {helper} copy /Y {helper} "%backup%\panban.exe" >nul
+if errorlevel 1 goto backup_failed
 start "" /wait {setup} {arguments}
 if errorlevel 1 goto install_failed
 {success_relaunch}del /q {setup}
 exit /b 0
+:backup_failed
+start "" {current_exe_quoted}
+del /q {setup}
+exit /b 1
 :install_failed
 set "update_error=%errorlevel%"
-start "" {current_exe}
+if exist "%backup%\PanBanDesktop.exe" copy /Y "%backup%\PanBanDesktop.exe" {current_exe_quoted} >nul
+if exist "%backup%\panban.exe" copy /Y "%backup%\panban.exe" {helper} >nul
+start "" {current_exe_quoted}
 del /q {setup}
 exit /b %update_error%"#
             )
@@ -661,6 +678,15 @@ exit /b %update_error%"#
             assert!(command.contains(r#""/DIR=C:\Program Files\PanBan""#));
             assert!(command.contains(":install_failed"));
             assert!(command.contains("del /q"));
+            // Keep the previous executables so an installer or first-launch
+            // failure has a recovery path, and restore them on install error.
+            assert!(command.contains(r#"copy /Y "C:\Program Files\PanBan\PanBanDesktop.exe" "%backup%\PanBanDesktop.exe""#));
+            assert!(
+                command.contains(
+                    r#"copy /Y "C:\Program Files\PanBan\panban.exe" "%backup%\panban.exe""#
+                )
+            );
+            assert!(command.contains(r#"copy /Y "%backup%\PanBanDesktop.exe" "C:\Program Files\PanBan\PanBanDesktop.exe""#));
         }
 
         #[test]
@@ -683,7 +709,7 @@ exit /b %update_error%"#
                 command
                     .matches(r#"start "" "C:\Temp\PanBanDesktop.exe""#)
                     .count(),
-                3
+                4
             );
             assert!(command.contains("if errorlevel 1 goto install_failed"));
         }

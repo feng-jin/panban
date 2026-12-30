@@ -179,3 +179,32 @@ fn skill_prints_the_embedded_agent_guide_without_a_daemon() {
         assert!(!profile.path().join("run").exists());
     }
 }
+
+#[test]
+fn doctor_reports_versions_without_starting_a_daemon() {
+    let profile = DaemonProfile::new();
+    let report = json(&profile.run(&["doctor", "--json"]));
+    assert_eq!(report["data"]["cli_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(report["data"]["daemon_running"], false);
+    assert_eq!(report["data"]["client_protocol"], 2);
+    assert_eq!(report["data"]["daemon_protocol"], serde_json::Value::Null);
+    assert_eq!(report["data"]["compatibility"], serde_json::Value::Null);
+    assert!(!profile.path().join("panban.sqlite3").exists());
+    assert!(!profile.path().join("daemon.stopped").exists());
+
+    // A normal request starts the daemon; doctor only observes the next state.
+    json(&profile.run(&["list", "--json"]));
+    let report = json(&profile.run(&["doctor", "--json"]));
+    assert_eq!(report["data"]["daemon_running"], true);
+    assert_eq!(report["data"]["compatibility"], "compatible");
+    assert_eq!(report["data"]["client_protocol"], 2);
+    assert_eq!(report["data"]["daemon_protocol"], 2);
+    assert_eq!(report["data"]["schema_version"], 4);
+    assert!(
+        report["data"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|capability| capability == "watchlist.list")
+    );
+}

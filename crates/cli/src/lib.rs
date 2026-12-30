@@ -4,7 +4,7 @@ use std::{fmt::Write as _, io::Write, path::PathBuf, time::Duration};
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use panban_chart::Adjustment;
-use panban_client::{Client, ClientError};
+use panban_client::{Client, ClientError, DaemonCompatibility};
 use panban_core::{DataSource, clock};
 use panban_protocol::{ErrorCode, EventKind, Operation, PROTOCOL_VERSION, ResponseData};
 use panban_watchlist::{Symbol, WatchItem, Watchlist};
@@ -20,6 +20,7 @@ const ROOT_EXAMPLES: &str = "常用示例：
   panban kline 600519 --days 240
   panban quote 600519 --watch --jsonl
   panban daemon status
+  panban doctor
 
 脚本与 Agent：
   panban capabilities --json
@@ -265,6 +266,11 @@ daemon 重启或重连后会发送新的完整快照，调用方应替换本地�
     Capabilities,
     #[command(about = "显示应用、IPC 协议和 JSON 输出协议版本")]
     Version,
+    #[command(
+        about = "诊断 CLI、Desktop、daemon 与数据库版本，不启动、升级或重启 daemon",
+        after_help = "doctor 只读取已运行 daemon 的状态；daemon 未运行时不会启动它。\n它不会触发升级、重启或数据库迁移，适合用户和 Agent 排查版本兼容问题。"
+    )]
+    Doctor,
     #[command(about = "打印供 Agent 读取的 Markdown 使用说明（始终为 Markdown）")]
     Skill,
     #[command(about = "生成 Shell 自动补全脚本并写入 stdout")]
@@ -353,6 +359,213 @@ fn version(json: bool) -> Result<(), ClientError> {
         print_text(format_args!("panban {}", env!("CARGO_PKG_VERSION")))?;
         Ok(())
     }
+}
+
+async fn doctor_report(client: &Client) -> serde_json::Value {
+    let profile = client.profile();
+    let status = client.status().await;
+    let (
+        daemon_running,
+        daemon_version,
+        daemon_protocol,
+        schema_version,
+        daemon_state,
+        subscriptions,
+        capabilities,
+        compatibility,
+        daemon_error,
+    ) = match status {
+        Ok(status) => {
+            let compatibility = Client::compatibility(&status);
+            (
+                true,
+                Some(status.daemon_version),
+                Some(status.protocol_version),
+                Some(status.schema_version),
+                Some(status.state),
+                Some(status.subscriptions),
+                status.capabilities,
+                Some(compatibility),
+                None,
+            )
+        }
+        Err(error) => {
+            let startup_error = std::fs::read_to_string(profile.startup_error_path())
+                .ok()
+                .map(|message| message.trim().to_owned())
+                .filter(|message| !message.is_empty());
+            let message = match (startup_error, error.code == ErrorCode::Unavailable) {
+                (Some(startup), true) => Some(startup),
+                (_, true) => Some(error.message),
+                (Some(startup), false) => Some(format!("{}；{}", error.message, startup)),
+                (None, false) => Some(error.message),
+            };
+            (
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+                None,
+                message,
+            )
+        }
+    };
+    let backups = profile
+        .migration_backups()
+        .map(|paths| {
+            paths
+                .into_iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    serde_json::json!({
+        "cli_version": env!("CARGO_PKG_VERSION"),
+        "desktop_version": desktop_version(),
+        "daemon_running": daemon_running,
+        "daemon_version": daemon_version,
+        "client_protocol": PROTOCOL_VERSION,
+        "daemon_protocol": daemon_protocol,
+        "schema_version": schema_version,
+        "daemon_state": daemon_state,
+        "compatibility": compatibility.map(compatibility_label),
+        "active_subscriptions": subscriptions,
+        "capabilities": capabilities,
+        "cli_installation": cli_installation(),
+        "migration_backups": backups,
+        "daemon_error": daemon_error,
+    })
+}
+
+fn compatibility_label(compatibility: DaemonCompatibility) -> &'static str {
+    match compatibility {
+        DaemonCompatibility::Compatible => "compatible",
+        DaemonCompatibility::DaemonOlder { .. } => "daemon_older",
+        DaemonCompatibility::DaemonNewer { .. } => "daemon_newer",
+    }
+}
+
+fn print_doctor(report: &serde_json::Value) -> Result<(), ClientError> {
+    let value = |key: &str| -> String {
+        match report.get(key) {
+            Some(serde_json::Value::String(value)) => value.clone(),
+            Some(serde_json::Value::Null) | None => "--".into(),
+            Some(value) => value.to_string(),
+        }
+    };
+    let compatibility = match report.get("compatibility").and_then(|value| value.as_str()) {
+        Some("compatible") => "Compatible",
+        Some("daemon_older") => "Daemon older (upgrade available)",
+        Some("daemon_newer") => "Daemon newer (upgrade client)",
+        _ => "Daemon not running",
+    };
+    let rows = [
+        ("CLI Version", value("cli_version")),
+        ("Desktop Version", value("desktop_version")),
+        ("Daemon Version", value("daemon_version")),
+        ("Client Protocol", value("client_protocol")),
+        ("Daemon Protocol", value("daemon_protocol")),
+        ("Database Schema", value("schema_version")),
+        ("Compatibility", compatibility.into()),
+        ("Active Subscriptions", value("active_subscriptions")),
+        ("CLI Installation", value("cli_installation")),
+    ];
+    for (label, value) in rows {
+        print_text(format_args!("{label:<22}{value}"))?;
+    }
+    if let Some(error) = report.get("daemon_error").and_then(|value| value.as_str()) {
+        print_text(format_args!("{:<22}{}", "Daemon Error", error))?;
+    }
+    let backups = report
+        .get("migration_backups")
+        .and_then(|value| value.as_array())
+        .map(|backups| backups.len())
+        .unwrap_or(0);
+    if backups > 0 {
+        print_text(format_args!("{:<22}{backups}", "Migration Backups"))?;
+    }
+    Ok(())
+}
+
+fn cli_installation() -> &'static str {
+    let Ok(executable) = std::env::current_exe() else {
+        return "unknown";
+    };
+    let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
+    #[cfg(target_os = "macos")]
+    {
+        if executable
+            .ancestors()
+            .any(|path| path.extension().is_some_and(|extension| extension == "app"))
+        {
+            "desktop_managed"
+        } else {
+            "standalone"
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if executable
+            .parent()
+            .map(|directory| directory.join("PanBanDesktop.exe"))
+            .is_some_and(|path| path.is_file())
+        {
+            "desktop_managed"
+        } else {
+            "standalone"
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = executable;
+        "standalone"
+    }
+}
+
+fn desktop_version() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut candidates = Vec::new();
+        if let Ok(executable) = std::env::current_exe() {
+            let executable = std::fs::canonicalize(&executable).unwrap_or(executable);
+            if let Some(bundle) = executable
+                .ancestors()
+                .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+            {
+                candidates.push(bundle.to_path_buf());
+            }
+        }
+        candidates.push(PathBuf::from("/Applications/PanBan.app"));
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(PathBuf::from(home).join("Applications/PanBan.app"));
+        }
+        for bundle in candidates {
+            let Ok(plist) = std::fs::read_to_string(bundle.join("Contents/Info.plist")) else {
+                continue;
+            };
+            if let Some(version) = plist_string(&plist, "CFBundleShortVersionString") {
+                return Some(version);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn plist_string(plist: &str, key: &str) -> Option<String> {
+    let marker = format!("<key>{key}</key>");
+    let rest = plist.split_once(&marker)?.1;
+    let start = rest.find("<string>")? + "<string>".len();
+    let end = rest[start..].find("</string>")? + start;
+    let value = rest[start..end].trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 pub async fn execute(command: Command, client: Client, json: bool) -> Result<(), ClientError> {
@@ -561,6 +774,14 @@ pub async fn execute(command: Command, client: Client, json: bool) -> Result<(),
                 ))?;
             }
         }
+        Command::Doctor => {
+            let report = doctor_report(&client).await;
+            if json {
+                print_json(&report)?;
+            } else {
+                print_doctor(&report)?;
+            }
+        }
         Command::Capabilities => {
             let capabilities = client.request(Operation::Capabilities).await?;
             if json {
@@ -618,8 +839,13 @@ pub async fn daemon_command(
                 print_json(&status)?;
             } else {
                 print_text(format_args!(
-                    "{} {} {:?}",
-                    status.instance_id, status.daemon_version, status.state
+                    "instance={} version={} protocol={} schema={} state={} subscriptions={}",
+                    status.instance_id,
+                    status.daemon_version,
+                    status.protocol_version,
+                    status.schema_version,
+                    daemon_state_label(status.state),
+                    status.subscriptions
                 ))?;
             }
         }

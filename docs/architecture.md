@@ -2,7 +2,7 @@
 
 > Reader: anyone changing code under `apps/` or `crates/`.
 > Read it before: adding a crate, a capability, or a module boundary.
-> Last verified: 2026-12-27.
+> Last verified: 2026-12-30.
 
 PanBan has two user interfaces over one user-local daemon. CLI and Desktop
 consume the same operations; no client writes the shared SQLite database or
@@ -91,18 +91,30 @@ its layer edge is explicitly approved in `scripts/arch-guard.sh`.
   without changing the running app. Before applying it, Desktop drops its own
   subscription, writes the stop marker to block a concurrent auto-start, and the
   daemon atomically refuses to stop while another subscription remains. A
-  refusal or failed installer handoff restores the previous daemon state and
-  Desktop subscription. macOS swaps its bundle only after this handoff begins;
-  a marker written by that replacement authorises the new build to remove the
-  old bundle and staging directory, and only after its main window attaches.
-  Without the marker a user-created `.app.old` is left alone, and a failed
-  first launch still has the previous app.
-- On its first auto-starting request, a client compares the daemon's reported
-  version with its own and replaces an idle daemon left running by an older app.
-  A newer daemon is never stopped: an older client gets an explicit
-  "upgrade this app" error instead of bouncing the helper between versions.
-  A daemon with active subscriptions is never stopped by this check; the caller
-  gets the same busy error as the update handoff.
+  `Busy` refusal keeps the staged package and returns a retryable state; a
+  failed installer handoff restores the previous daemon state and Desktop
+  subscription. macOS swaps its bundle only after this handoff begins; a marker
+  written by that replacement authorises the new build to remove the old bundle
+  and staging directory, and only after a daemon with the new app version has
+  returned its first snapshot. Without the marker a user-created `.app.old` is
+  left alone, and a failed migration or first launch still has the previous
+  app. Windows copies the previous executables into the update staging
+  `previous` directory before running the installer and restores them if the
+  installer fails.
+- Compatibility is decided by IPC protocol, not app version. A client probes
+  `Status` before an auto-starting request and replaces an idle daemon only when
+  the daemon speaks an older protocol. A newer-protocol daemon is never stopped;
+  an older client gets an explicit "upgrade this client" error. A same-protocol
+  daemon from another app release keeps serving. The check is re-probed on every
+  request and recorded against the daemon's `instance_id`. A daemon with active
+  subscriptions is never stopped; the caller gets the same busy error as the
+  update handoff. `Status` and `Ping` are the frozen probe answered for any
+  protocol version. Lifecycle operations require `client_version`, so released
+  `v0.10.2` clients cannot stop a newer daemon even when the protocol matches.
+  A probe without `client_version` reports `daemon_version: "0.10.2"` so the
+  released same-protocol client keeps using the daemon instead of replacing it;
+  new clients send `client_version` and get the real version. See
+  [versioning](versioning.md).
 
 ## CLI registration
 
@@ -146,12 +158,15 @@ periodic maintenance task, not only at startup.
 
 The current schema is installed once under `BEGIN IMMEDIATE`. `user_version` is
 checked before WAL or any other write PRAGMA and checked again inside that
-transaction. Schema 3 is migrated once to schema 4: a `VACUUM INTO` backup is
-written next to the database, then one transaction copies the watchlist, shared
-settings and revisions and replaces the cache tables; old caches and
-`window_state` are dropped. Other older and future schemas are rejected without
-modifying the file; resetting local data is explicit. Protocol mismatches are
-refused at handshake.
+transaction. Existing databases follow the contiguous chain in
+`crates/storage/src/migrations`: schema 3 is the baseline, and each published
+step is immutable and writes its own target version. A multi-step upgrade takes
+one `VACUUM INTO` backup next to the database, then runs every step in one
+transaction. A newer schema is refused with an upgrade instruction; an
+unsupported older or unreadable schema is preserved with recovery guidance,
+never a reset suggestion. A failed migration rolls back and reports the backup
+path. Protocol mismatches are refused at handshake except for the frozen
+`Status`/`Ping` probe; non-probe operations require an exact protocol match.
 
 An explicit reset writes the stop marker, stops and drains the daemon, then waits
 for the profile lock. `Profile::reset_local_data` removes the SQLite main file and

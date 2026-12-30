@@ -4,7 +4,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -18,7 +18,8 @@ use panban_core::{DataSource, FeedHealth, SearchHit};
 use panban_ipc::{Connection, Endpoint, Profile};
 use panban_protocol::{
     ChartBatch, DaemonSnapshot, DaemonStatus, ErrorCode, Event, EventKind, Operation,
-    ProtocolError, QuoteBatch, Request, Response, ResponseData, SharedSettings, WatchlistSnapshot,
+    PROTOCOL_VERSION, ProtocolError, QuoteBatch, Request, Response, ResponseData, SharedSettings,
+    WatchlistSnapshot,
 };
 use panban_watchlist::{Symbol, WatchItem};
 
@@ -31,22 +32,59 @@ fn unavailable(error: io::Error) -> ClientError {
     )
 }
 
-fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = value.trim().trim_start_matches('v').split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    (parts.next().is_none()).then_some((major, minor, patch))
+/// Whether a client and daemon can exchange the full protocol. Software
+/// versions are deliberately not part of this decision: a patch or minor
+/// release that keeps the same protocol stays compatible, while optional
+/// features are gated by capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonCompatibility {
+    Compatible,
+    DaemonOlder {
+        daemon_protocol: u16,
+        client_protocol: u16,
+    },
+    DaemonNewer {
+        daemon_protocol: u16,
+        client_protocol: u16,
+    },
 }
 
-/// True only when both versions parse and the daemon is strictly older.
-/// Unknown formats are treated as not older, so we never stop a helper we do
-/// not understand.
-fn daemon_is_older(daemon: &str, current: &str) -> bool {
-    matches!(
-        (parse_version(daemon), parse_version(current)),
-        (Some(daemon), Some(current)) if daemon < current
+impl DaemonCompatibility {
+    pub fn is_compatible(self) -> bool {
+        matches!(self, Self::Compatible)
+    }
+}
+
+pub fn protocol_compatibility(daemon_protocol: u16) -> DaemonCompatibility {
+    let client_protocol = PROTOCOL_VERSION;
+    if daemon_protocol == client_protocol {
+        DaemonCompatibility::Compatible
+    } else if daemon_protocol < client_protocol {
+        DaemonCompatibility::DaemonOlder {
+            daemon_protocol,
+            client_protocol,
+        }
+    } else {
+        DaemonCompatibility::DaemonNewer {
+            daemon_protocol,
+            client_protocol,
+        }
+    }
+}
+
+fn newer_daemon_error(daemon_protocol: u16) -> ClientError {
+    ClientError::new(
+        ErrorCode::Unsupported,
+        format!(
+            "本地 daemon 使用 IPC 协议 {daemon_protocol}，当前客户端只支持协议 {PROTOCOL_VERSION}；请升级 PanBan 客户端，daemon 未被停止"
+        ),
     )
+}
+
+#[derive(Debug, Clone)]
+struct CheckedDaemon {
+    instance_id: String,
+    protocol_version: u16,
 }
 
 #[derive(Clone)]
@@ -54,7 +92,10 @@ pub struct Client {
     endpoint: Endpoint,
     auto_start: bool,
     next_id: Arc<AtomicU64>,
-    version_checked: Arc<AtomicBool>,
+    /// Last daemon instance whose protocol was checked. Every auto-starting
+    /// request probes again, so a daemon replaced between requests can never
+    /// inherit an earlier compatibility result.
+    checked_daemon: Arc<Mutex<Option<CheckedDaemon>>>,
     timeout: Duration,
     daemon_executable: Option<PathBuf>,
 }
@@ -71,7 +112,7 @@ impl Client {
             endpoint: Endpoint::new(profile),
             auto_start: true,
             next_id: Arc::new(AtomicU64::new(1)),
-            version_checked: Arc::new(AtomicBool::new(false)),
+            checked_daemon: Arc::new(Mutex::new(None)),
             timeout: Duration::from_secs(30),
             daemon_executable: std::env::var_os("PANBAN_DAEMON_PATH").map(PathBuf::from),
         }
@@ -96,6 +137,17 @@ impl Client {
         self.endpoint.profile()
     }
 
+    /// The daemon instance and protocol observed by the most recent probe.
+    /// Exposed for diagnostics; compatibility decisions are always re-probed
+    /// rather than trusted from this cache.
+    pub fn last_checked_daemon(&self) -> Option<(String, u16)> {
+        self.checked_daemon
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|daemon| (daemon.instance_id.clone(), daemon.protocol_version))
+    }
+
     pub async fn request(&self, operation: Operation) -> Result<ResponseData, ClientError> {
         self.request_with_policy(operation, self.auto_start).await
     }
@@ -118,11 +170,39 @@ impl Client {
     ) -> Result<ResponseData, ClientError> {
         let request_id = self.next_request_id();
         let write = operation.is_write();
+        let request = Request::new(request_id.clone(), operation);
+        self.send_request(request, request_id, write, auto_start)
+            .await
+    }
+
+    /// Sends an operation with the daemon's own protocol version. Used only
+    /// for the frozen lifecycle operations that let a newer client ask an
+    /// older daemon to step aside during a coordinated upgrade.
+    async fn request_with_protocol(
+        &self,
+        protocol_version: u16,
+        operation: Operation,
+        auto_start: bool,
+    ) -> Result<ResponseData, ClientError> {
+        let request_id = self.next_request_id();
+        let write = operation.is_write();
+        let request = Request::with_protocol(protocol_version, request_id.clone(), operation);
+        self.send_request(request, request_id, write, auto_start)
+            .await
+    }
+
+    async fn send_request(
+        &self,
+        request: Request,
+        request_id: String,
+        write: bool,
+        auto_start: bool,
+    ) -> Result<ResponseData, ClientError> {
         // A transport failure before the request reaches the daemon is a
         // definite failure. Only once the request has been handed to the
         // socket may a write have committed without us seeing the response.
         let sent = Arc::new(AtomicBool::new(false));
-        let future = self.request_once(&request_id, operation, auto_start, sent.clone());
+        let future = self.request_once(request, auto_start, sent.clone());
         let response = match tokio::time::timeout(self.timeout, future).await {
             Err(_) => {
                 let error = ClientError::new(ErrorCode::Timeout, "daemon 请求超时");
@@ -145,8 +225,7 @@ impl Client {
 
     async fn request_once(
         &self,
-        request_id: &str,
-        operation: Operation,
+        request: Request,
         auto_start: bool,
         sent: Arc<AtomicBool>,
     ) -> Result<Response, ClientError> {
@@ -161,16 +240,45 @@ impl Client {
             Err(error) => return Err(unavailable(error)),
         };
         sent.store(true, Ordering::Release);
-        connection
-            .send(&Request::new(request_id, operation))
-            .await
-            .map_err(unavailable)?;
+        connection.send(&request).await.map_err(unavailable)?;
         let response = connection
             .receive::<Response>()
             .await
             .map_err(unavailable)?
             .ok_or_else(|| ClientError::new(ErrorCode::Closed, "daemon 在返回结果前关闭了连接"))?;
         Ok(response)
+    }
+
+    async fn probe_status(&self) -> Result<ResponseData, ClientError> {
+        let request_id = self.next_request_id();
+        let request = Request::probe_status(request_id.clone());
+        self.send_request(request, request_id, false, false).await
+    }
+
+    async fn probe_ping(&self, auto_start: bool) -> Result<ResponseData, ClientError> {
+        let request_id = self.next_request_id();
+        let request = Request::probe_ping(request_id.clone());
+        self.send_request(request, request_id, false, auto_start)
+            .await
+    }
+
+    fn remember_daemon(&self, status: &DaemonStatus) {
+        let mut checked = self
+            .checked_daemon
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *checked = Some(CheckedDaemon {
+            instance_id: status.instance_id.clone(),
+            protocol_version: status.protocol_version,
+        });
+    }
+
+    fn forget_daemon(&self) {
+        let mut checked = self
+            .checked_daemon
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *checked = None;
     }
 
     fn spawn_daemon(&self) -> Result<(), ClientError> {
@@ -219,71 +327,57 @@ impl Client {
         }
     }
 
-    /// Replaces a detached daemon left running by an older PanBan app.
+    /// Ensures the running daemon can speak this client's protocol.
     ///
-    /// An app update can replace the bundle and relaunch Desktop while the
-    /// previous daemon keeps serving the profile. The wire protocol may not
-    /// have changed, so the handshake alone cannot catch it; compare the
-    /// daemon's reported version and restart it while it is idle. A busy
-    /// daemon keeps serving other clients and the caller gets the existing
-    /// "stop the other client" error instead of losing its subscription. A
-    /// daemon from a NEWER app is left alone: an older client must ask the
-    /// user to upgrade rather than downgrade the shared helper, otherwise an
-    /// old standalone CLI and a fresh Desktop would replace each other on
-    /// every request.
+    /// Compatibility is protocol-based, not app-version-based: a daemon from
+    /// another PanBan release that speaks the same protocol keeps serving
+    /// every request. Optional features are discovered through capabilities.
+    /// An older-protocol daemon is replaced while idle; a newer-protocol
+    /// daemon is never stopped. The decision is re-probed on every
+    /// auto-starting request and recorded against the daemon's `instance_id`,
+    /// so a restarted process cannot reuse an earlier result.
     async fn ensure_daemon_version(&self) -> Result<(), ClientError> {
-        if !self.auto_start || self.version_checked.load(Ordering::Acquire) {
+        if !self.auto_start {
             return Ok(());
         }
-        let status = match self.request_unchecked(Operation::Status, false).await {
+        let status = match self.probe_status().await {
             Ok(ResponseData::Status(status)) => status,
-            Ok(_) => {
-                self.version_checked.store(true, Ordering::Release);
-                return Ok(());
-            }
+            Ok(_) => return Ok(()),
             Err(error) if error.code == ErrorCode::Unavailable => {
                 // No daemon yet; the caller's request starts the current helper.
-                self.version_checked.store(true, Ordering::Release);
+                self.forget_daemon();
                 return Ok(());
             }
             Err(error) => return Err(error),
         };
-        if status.daemon_version == env!("CARGO_PKG_VERSION") {
-            self.version_checked.store(true, Ordering::Release);
-            return Ok(());
-        }
-        let previous = status.daemon_version;
-        if !daemon_is_older(&previous, env!("CARGO_PKG_VERSION")) {
-            return Err(ClientError::new(
-                ErrorCode::Unsupported,
-                format!(
-                    "本地 daemon 版本 {previous} 比当前应用版本 {} 新；请升级当前应用，daemon 未被停止",
-                    env!("CARGO_PKG_VERSION")
-                ),
-            ));
-        }
-        self.stop_for_update().await.map_err(|error| {
-            if error.code == ErrorCode::Busy {
-                ClientError::new(
-                    error.code,
-                    format!(
-                        "本地 daemon 版本 {previous} 与当前应用版本 {} 不一致，且无法自动重启：{}",
-                        env!("CARGO_PKG_VERSION"),
-                        error.message
-                    ),
-                )
-            } else {
-                error
+        self.remember_daemon(&status);
+        match protocol_compatibility(status.protocol_version) {
+            DaemonCompatibility::Compatible => Ok(()),
+            DaemonCompatibility::DaemonNewer { .. } => {
+                Err(newer_daemon_error(status.protocol_version))
             }
-        })?;
-        // Mark checked before start_daemon so its Ping does not re-enter this
-        // check. If the replacement cannot start, retry on the next request.
-        self.version_checked.store(true, Ordering::Release);
-        if let Err(error) = self.start_daemon_unchecked().await {
-            self.version_checked.store(false, Ordering::Release);
-            return Err(error);
+            DaemonCompatibility::DaemonOlder { .. } => {
+                let previous = status.protocol_version;
+                self.stop_for_update().await.map_err(|error| {
+                    if error.code == ErrorCode::Busy {
+                        ClientError::new(
+                            error.code,
+                            format!(
+                                "本地 daemon 使用较旧的 IPC 协议 {previous}（当前客户端协议 {PROTOCOL_VERSION}），且无法自动升级：{}",
+                                error.message
+                            ),
+                        )
+                    } else {
+                        error
+                    }
+                })?;
+                // stop_for_update wrote the stop marker. Starting the current
+                // helper clears it and pings the new daemon. If startup fails,
+                // the next request retries the whole decision.
+                self.forget_daemon();
+                self.start_daemon_unchecked().await
+            }
         }
-        Ok(())
     }
 
     async fn wait_until_ready(&self) -> Result<Connection, ClientError> {
@@ -308,10 +402,35 @@ impl Client {
     }
 
     pub async fn status(&self) -> Result<DaemonStatus, ClientError> {
-        match self.request_unchecked(Operation::Status, false).await? {
+        match self.probe_status().await? {
             ResponseData::Status(status) => Ok(status),
             _ => Err(unexpected_response()),
         }
+    }
+
+    /// The compatibility decision for a status returned by the daemon. This
+    /// only compares protocol versions; software versions do not participate.
+    pub fn compatibility(status: &DaemonStatus) -> DaemonCompatibility {
+        protocol_compatibility(status.protocol_version)
+    }
+
+    pub async fn capabilities(&self) -> Result<Vec<String>, ClientError> {
+        match self.request(Operation::Capabilities).await? {
+            ResponseData::Capabilities(capabilities) => Ok(capabilities),
+            _ => Err(unexpected_response()),
+        }
+    }
+
+    /// Feature gate for clients that need an operation introduced after the
+    /// protocol was frozen. A compatible daemon that does not advertise the
+    /// capability should be upgraded instead of restarting it on a version
+    /// mismatch.
+    pub async fn supports(&self, capability: &str) -> Result<bool, ClientError> {
+        Ok(self
+            .capabilities()
+            .await?
+            .iter()
+            .any(|available| available == capability))
     }
 
     pub async fn snapshot(&self) -> Result<DaemonSnapshot, ClientError> {
@@ -322,7 +441,21 @@ impl Client {
     }
 
     pub async fn stop(&self) -> Result<(), ClientError> {
-        match self.request_unchecked(Operation::Shutdown, false).await {
+        let status = match self.status().await {
+            Ok(status) => status,
+            Err(error) if error.code == ErrorCode::Unavailable => {
+                self.mark_stopped()?;
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if status.protocol_version > PROTOCOL_VERSION {
+            return Err(newer_daemon_error(status.protocol_version));
+        }
+        match self
+            .request_with_protocol(status.protocol_version, Operation::Shutdown, false)
+            .await
+        {
             Ok(ResponseData::Shutdown) => self.mark_stopped(),
             Ok(_) => Err(unexpected_response()),
             // `daemon stop` is idempotent from the user's point of view: a
@@ -371,11 +504,18 @@ impl Client {
             Err(error) if error.code == ErrorCode::Unavailable => return Ok(false),
             Err(error) => return Err(error),
         };
+        if status.protocol_version > PROTOCOL_VERSION {
+            return Err(newer_daemon_error(status.protocol_version));
+        }
         let started = std::time::Instant::now();
         loop {
             if status.subscriptions == 0 {
                 return match self
-                    .request_unchecked(Operation::ShutdownIfIdle, false)
+                    .request_with_protocol(
+                        status.protocol_version,
+                        Operation::ShutdownIfIdle,
+                        false,
+                    )
                     .await
                 {
                     Ok(ResponseData::Shutdown) => Ok(true),
@@ -396,6 +536,9 @@ impl Client {
                 Err(error) if error.code == ErrorCode::Unavailable => return Ok(true),
                 Err(error) => return Err(error),
             };
+            if status.protocol_version > PROTOCOL_VERSION {
+                return Err(newer_daemon_error(status.protocol_version));
+            }
         }
     }
 
@@ -449,9 +592,7 @@ impl Client {
 
     async fn start_daemon_unchecked(&self) -> Result<(), ClientError> {
         self.clear_stop_marker()?;
-        self.request_unchecked(Operation::Ping, true)
-            .await
-            .map(|_| ())
+        self.probe_ping(true).await.map(|_| ())
     }
 
     async fn wait_until_daemon_stopped(&self) -> Result<(), ClientError> {
@@ -745,6 +886,7 @@ impl Subscription {
 
     async fn reconnect(&mut self) -> Result<(), ClientError> {
         if self.client.auto_start {
+            self.client.ensure_daemon_version().await?;
             self.client.spawn_daemon()?;
         }
         let started = std::time::Instant::now();
@@ -831,29 +973,58 @@ mod tests {
         })
     }
 
-    fn fake_status(version: &str) -> ResponseData {
+    fn fake_status_with(
+        version: &str,
+        protocol_version: u16,
+        subscriptions: usize,
+    ) -> ResponseData {
         ResponseData::Status(DaemonStatus {
             instance_id: "fake".into(),
             daemon_version: version.into(),
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version,
             schema_version: 4,
             state: DaemonState::Running,
-            subscriptions: 0,
+            subscriptions,
+            capabilities: panban_protocol::daemon_capabilities(),
         })
     }
 
+    fn fake_status(version: &str) -> ResponseData {
+        fake_status_with(version, PROTOCOL_VERSION, 0)
+    }
+
     #[test]
-    fn version_policy_only_replaces_an_older_daemon() {
-        assert!(daemon_is_older("0.9.9", "0.10.2"));
-        assert!(daemon_is_older("0.10.1", "0.10.2"));
-        assert!(!daemon_is_older("0.10.2", "0.10.2"));
-        assert!(!daemon_is_older("0.11.0", "0.10.2"));
-        assert!(!daemon_is_older("nightly", "0.10.2"));
-        assert!(!daemon_is_older("0.10", "0.10.2"));
+    fn compatibility_depends_only_on_the_protocol_version() {
+        assert_eq!(
+            protocol_compatibility(PROTOCOL_VERSION),
+            DaemonCompatibility::Compatible
+        );
+        assert_eq!(
+            protocol_compatibility(PROTOCOL_VERSION - 1),
+            DaemonCompatibility::DaemonOlder {
+                daemon_protocol: PROTOCOL_VERSION - 1,
+                client_protocol: PROTOCOL_VERSION,
+            }
+        );
+        assert_eq!(
+            protocol_compatibility(PROTOCOL_VERSION + 1),
+            DaemonCompatibility::DaemonNewer {
+                daemon_protocol: PROTOCOL_VERSION + 1,
+                client_protocol: PROTOCOL_VERSION,
+            }
+        );
+        assert!(DaemonCompatibility::Compatible.is_compatible());
+        assert!(
+            !DaemonCompatibility::DaemonOlder {
+                daemon_protocol: 1,
+                client_protocol: 2,
+            }
+            .is_compatible()
+        );
     }
 
     #[tokio::test]
-    async fn a_stale_daemon_is_replaced_before_serving_requests() {
+    async fn an_older_protocol_daemon_is_replaced_before_serving_requests() {
         let directory = tempfile::tempdir().unwrap();
         let profile = Profile::new(directory.path()).unwrap();
         let endpoint = Endpoint::new(profile.clone());
@@ -868,11 +1039,16 @@ mod tests {
                 match request.operation {
                     Operation::Status => {
                         connection
-                            .send(&Response::ok(request.request_id, fake_status("0.0.1")))
+                            .send(&Response::ok(
+                                request.request_id,
+                                fake_status_with("0.0.1", PROTOCOL_VERSION - 1, 0),
+                            ))
                             .await
                             .unwrap();
                     }
                     Operation::ShutdownIfIdle => {
+                        assert_eq!(request.protocol_version, PROTOCOL_VERSION - 1);
+                        assert!(request.client_version.is_some());
                         connection
                             .send(&Response::ok(request.request_id, ResponseData::Shutdown))
                             .await
@@ -938,7 +1114,10 @@ mod tests {
             match request.operation {
                 Operation::Status => {
                     connection
-                        .send(&Response::ok(request.request_id, fake_status("99.0.0")))
+                        .send(&Response::ok(
+                            request.request_id,
+                            fake_status_with("99.0.0", PROTOCOL_VERSION + 1, 0),
+                        ))
                         .await
                         .unwrap();
                 }
@@ -957,6 +1136,171 @@ mod tests {
         let error = client.watchlist().await.unwrap_err();
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert!(error.message.contains("daemon 未被停止"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_same_protocol_with_a_different_app_version_does_not_restart_the_daemon() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let endpoint = Endpoint::new(profile.clone());
+        let mut listener = Listener::bind(&endpoint).unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let mut connection = listener.accept().await.unwrap();
+                let request: Request = connection.receive().await.unwrap().unwrap();
+                let data = match request.operation {
+                    Operation::Status => fake_status_with("0.0.1", PROTOCOL_VERSION, 0),
+                    Operation::WatchlistList => ResponseData::Watchlist(WatchlistSnapshot {
+                        revision: 0,
+                        items: Vec::new(),
+                    }),
+                    other => panic!("compatible daemon was asked to do {other:?}"),
+                };
+                connection
+                    .send(&Response::ok(request.request_id, data))
+                    .await
+                    .unwrap();
+                if matches!(request.operation, Operation::WatchlistList) {
+                    break;
+                }
+            }
+        });
+
+        let client = Client::new(profile).with_daemon_executable(std::env::current_exe().unwrap());
+        let snapshot = client.watchlist().await.unwrap();
+        assert!(snapshot.items.is_empty());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_busy_older_protocol_daemon_is_not_stopped() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let endpoint = Endpoint::new(profile.clone());
+        let mut listener = Listener::bind(&endpoint).unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let mut connection = listener.accept().await.unwrap();
+                let request: Request = connection.receive().await.unwrap().unwrap();
+                match request.operation {
+                    Operation::Status => {
+                        connection
+                            .send(&Response::ok(
+                                request.request_id,
+                                fake_status_with("0.0.1", PROTOCOL_VERSION - 1, 1),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    Operation::ShutdownIfIdle => {
+                        panic!("busy older daemon must not be asked to shut down")
+                    }
+                    other => panic!("unexpected operation: {other:?}"),
+                }
+            }
+        });
+
+        let client = Client::new(profile).with_daemon_executable(std::env::current_exe().unwrap());
+        let error = client.watchlist().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Busy);
+        assert!(error.message.contains("较旧的 IPC 协议"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn compatibility_is_rechecked_after_the_daemon_instance_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let endpoint = Endpoint::new(profile.clone());
+        let mut listener = Listener::bind(&endpoint).unwrap();
+        let server = tokio::spawn(async move {
+            let mut status_calls = 0;
+            loop {
+                let mut connection = listener.accept().await.unwrap();
+                let request: Request = connection.receive().await.unwrap().unwrap();
+                match request.operation {
+                    Operation::Status => {
+                        assert_eq!(
+                            request.protocol_version,
+                            panban_protocol::PROBE_PROTOCOL_VERSION
+                        );
+                        status_calls += 1;
+                        let status = if status_calls == 1 {
+                            fake_status_with("0.11.0", PROTOCOL_VERSION, 0)
+                        } else {
+                            // A new process with an older protocol. The previous
+                            // instance was compatible, so only an instance-bound
+                            // check notices this change.
+                            ResponseData::Status(DaemonStatus {
+                                instance_id: "restarted".into(),
+                                daemon_version: "0.10.2".into(),
+                                protocol_version: PROTOCOL_VERSION - 1,
+                                schema_version: 4,
+                                state: DaemonState::Running,
+                                subscriptions: 0,
+                                capabilities: Vec::new(),
+                            })
+                        };
+                        connection
+                            .send(&Response::ok(request.request_id, status))
+                            .await
+                            .unwrap();
+                    }
+                    Operation::ShutdownIfIdle => {
+                        connection
+                            .send(&Response::error(
+                                request.request_id,
+                                ProtocolError::new(ErrorCode::Busy, "keep me busy"),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    other => panic!("unexpected operation: {other:?}"),
+                }
+            }
+        });
+
+        let client = Client::new(profile).with_daemon_executable(std::env::current_exe().unwrap());
+        client.ensure_daemon_version().await.unwrap();
+        assert_eq!(client.last_checked_daemon().unwrap().0.as_str(), "fake");
+        let error = client.ensure_daemon_version().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Busy);
+        assert_eq!(
+            client.last_checked_daemon().unwrap().0.as_str(),
+            "restarted"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn capabilities_are_available_without_restarting_a_compatible_daemon() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        let endpoint = Endpoint::new(profile.clone());
+        let mut listener = Listener::bind(&endpoint).unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let mut connection = listener.accept().await.unwrap();
+                let request: Request = connection.receive().await.unwrap().unwrap();
+                let data = match request.operation {
+                    Operation::Status => fake_status("0.0.1"),
+                    Operation::Capabilities => ResponseData::Capabilities(vec![
+                        "watchlist.list".into(),
+                        "watchlist.group".into(),
+                    ]),
+                    other => panic!("unexpected operation: {other:?}"),
+                };
+                connection
+                    .send(&Response::ok(request.request_id, data))
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let client = Client::new(profile).with_daemon_executable(std::env::current_exe().unwrap());
+        assert!(client.supports("watchlist.group").await.unwrap());
+        assert!(!client.supports("quotes.alert").await.unwrap());
         server.await.unwrap();
     }
 

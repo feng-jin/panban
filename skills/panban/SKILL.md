@@ -14,6 +14,7 @@ panban skill
 panban capabilities --json
 panban version --json
 panban daemon status --json
+panban doctor --json
 ```
 
 `panban skill` prints this guide, embedded in the CLI so it works from an
@@ -24,6 +25,10 @@ are the callable surface.
 `watchlist.restore` is the Desktop undo primitive and restores both the item and
 its original position; scripts normally use `add`, `remove`, and `move`.
 `daemon status` and `daemon stop` never start a stopped daemon.
+`doctor` is read-only: it reports CLI/Desktop/daemon versions, protocol and
+schema versions, compatibility, active subscriptions, CLI installation kind,
+migration backups and the last daemon startup error. It never starts, upgrades,
+restarts or migrates anything.
 
 ## Read data
 
@@ -95,6 +100,12 @@ Use `panban daemon start` after a manual stop, and `panban daemon restart` for a
 
 To permanently clear the current profile, stop other clients and run `panban reset --yes --json`. This deletes the watchlist, shared settings, chart caches, schema-migration backups, `desktop.json`, and the recorded startup error without reading the database schema; logs are retained. The next data command initializes an empty current-schema database. Reset is never automatic and `--yes` is required.
 
-If a command reports `unsupported` because the local daemon is newer than the
-installed CLI, upgrade the CLI (or the Desktop app that bundles it); do not
-stop or replace the newer daemon by hand.
+Compatibility is decided by the IPC protocol, not the app version: a daemon
+from another PanBan release may still be usable. Check `panban doctor --json`
+for `compatibility`, `client_protocol`, `daemon_protocol`, `schema_version` and
+the daemon's capabilities. If it reports `daemon_newer`, upgrade the CLI (or
+the Desktop app that bundles it); do not stop or replace the newer daemon by
+hand. If it reports `daemon_older`, an idle daemon can be upgraded by a normal
+request, while a `busy` result means another client is subscribed and must exit
+first. A schema that is newer than the installed app requires upgrading the
+app; do not delete the database to work around it.

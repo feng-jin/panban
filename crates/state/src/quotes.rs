@@ -186,6 +186,7 @@ impl PanBanApp {
                     Ok(snapshot) => this
                         .update(cx, |app, cx| {
                             app.apply_daemon_snapshot(snapshot, cx);
+                            app.confirm_updated_startup(cx);
                             app.symbols()
                         })
                         .ok(),

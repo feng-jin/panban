@@ -52,7 +52,8 @@ fn provider_error(error: MarketError) -> ProtocolError {
 fn storage_error(error: panban_storage::StorageError) -> ProtocolError {
     let code = match error {
         panban_storage::StorageError::Conflict => ErrorCode::Conflict,
-        panban_storage::StorageError::UnsupportedVersion(_) => ErrorCode::Unsupported,
+        panban_storage::StorageError::UnsupportedVersion(_)
+        | panban_storage::StorageError::NewerSchema { .. } => ErrorCode::Unsupported,
         _ => ErrorCode::Storage,
     };
     ProtocolError::new(code, error.to_string())
@@ -263,6 +264,7 @@ impl ServiceHandle {
                 DaemonState::Running
             },
             subscriptions: service.session.subscriptions.len(),
+            capabilities: panban_protocol::daemon_capabilities(),
         })
     }
 

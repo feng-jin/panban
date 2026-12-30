@@ -872,6 +872,7 @@ impl SettingsWindow {
         let update_action = match &app.update {
             panban_state::UpdateStatus::Available { .. } => "下载并更新",
             panban_state::UpdateStatus::ReadyToRestart { .. } => "重启并更新",
+            panban_state::UpdateStatus::Blocked { .. } => "重试更新",
             panban_state::UpdateStatus::Checking => "检查中…",
             panban_state::UpdateStatus::Downloading { .. } => "下载中…",
             panban_state::UpdateStatus::Restarting { .. } => "正在重启…",
@@ -891,6 +892,9 @@ impl SettingsWindow {
                 format!("{version} 已就绪，重启完成更新"),
                 cx.theme().primary,
             ),
+            panban_state::UpdateStatus::Blocked { message, .. } => {
+                (message.clone(), cx.theme().warning_foreground)
+            }
             panban_state::UpdateStatus::Restarting { version } => (
                 format!("正在协调 {version} 更新…"),
                 cx.theme().muted_foreground,
@@ -966,7 +970,8 @@ impl SettingsWindow {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.app.update(cx, |app, cx| match &app.update {
                         panban_state::UpdateStatus::Available { .. } => app.download_and_stage(cx),
-                        panban_state::UpdateStatus::ReadyToRestart { .. } => {
+                        panban_state::UpdateStatus::ReadyToRestart { .. }
+                        | panban_state::UpdateStatus::Blocked { .. } => {
                             app.relaunch_after_update(cx)
                         }
                         _ => app.check_updates(cx),

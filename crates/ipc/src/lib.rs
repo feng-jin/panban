@@ -88,6 +88,22 @@ impl Profile {
         self.root.join("run")
     }
 
+    /// Pre-migration snapshots left in this profile. Read-only: doctor uses
+    /// this to point at recovery resources without opening the database.
+    pub fn migration_backups(&self) -> io::Result<Vec<PathBuf>> {
+        let mut backups = Vec::new();
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file()
+                && is_migration_backup(&entry.file_name().to_string_lossy())
+            {
+                backups.push(entry.path());
+            }
+        }
+        backups.sort();
+        Ok(backups)
+    }
+
     pub fn acquire_lock(&self) -> io::Result<ProfileLock> {
         let file = File::create(self.lock_path())?;
         file.try_lock()?;
@@ -350,6 +366,30 @@ mod tests {
         assert!(profile.acquire_lock().is_err());
         drop(lock);
         assert!(profile.acquire_lock().is_ok());
+    }
+
+    #[test]
+    fn migration_backups_lists_only_snapshot_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = Profile::new(directory.path()).unwrap();
+        for name in [
+            "panban.sqlite3.v3.bak",
+            "panban.sqlite3.v3.bak.1",
+            "panban.sqlite3.manual.bak",
+            "panban.sqlite3.v3.bak.notes",
+        ] {
+            std::fs::write(profile.root().join(name), b"data").unwrap();
+        }
+        let backups: Vec<_> = profile
+            .migration_backups()
+            .unwrap()
+            .into_iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            backups,
+            ["panban.sqlite3.v3.bak", "panban.sqlite3.v3.bak.1"]
+        );
     }
 
     #[test]

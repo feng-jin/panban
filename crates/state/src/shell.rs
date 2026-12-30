@@ -293,10 +293,6 @@ impl PanBanApp {
             self.shell.set_hidden(true);
         }
         self.apply_settings();
-        // A new build only removes its previous bundle after this window was
-        // actually created. If GPUI's asynchronous open fails, the backup and
-        // update marker remain for a manual recovery/next launch.
-        crate::cleanup_update_leftovers();
     }
 
     pub fn begin_panel(&mut self, kind: PanelKind, cx: &mut Context<Self>) -> u64 {

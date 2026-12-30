@@ -244,6 +244,10 @@ pub struct PanBanApp {
     pub storage_error: Option<String>,
     reset_error: Option<String>,
     resetting: bool,
+    /// Set while the first daemon snapshot after an update is being checked.
+    /// The old bundle is removed only after a daemon with this app's version
+    /// has opened the database and returned that snapshot.
+    pub(crate) update_cleanup_confirmed: bool,
     pub hotkey_label: String,
     pub hotkey_error: Option<String>,
     /// Last launch-at-login failure, surfaced in settings.
@@ -425,6 +429,7 @@ impl PanBanApp {
             storage_error,
             reset_error: None,
             resetting: false,
+            update_cleanup_confirmed: false,
             _hotkey: None,
             _tray: None,
             _window_closed: window_closed,

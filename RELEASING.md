@@ -7,6 +7,12 @@ workflow. There is no local "build and upload by hand" step.
 
 - SemVer `MAJOR.MINOR.PATCH`. The single source of truth is
   `[workspace.package].version` in `Cargo.toml`; the tag is `vX.Y.Z`.
+- App Version, Protocol Version (`panban_protocol::PROTOCOL_VERSION`) and
+  Schema Version (`panban_storage::CURRENT_SCHEMA_VERSION`) evolve
+  independently. Bump the protocol only for an incompatible IPC change, and the
+  schema only with a new immutable migration. See
+  [docs/versioning.md](docs/versioning.md) for the compatibility and migration
+  rules.
 - The workflow fails if the tag and `Cargo.toml` disagree, so a release cannot
   be built from a half-bumped tree.
 - Only stable releases are supported. Tags with a pre-release or build suffix

@@ -5,23 +5,93 @@ use panban_core::{DataSource, FeedHealth, Quote, SearchHit};
 use panban_watchlist::{Symbol, WatchItem};
 use serde::{Deserialize, Serialize};
 
+/// Version of the full request/response protocol. Increment it only when an
+/// existing operation changes incompatibly. Adding an optional field or a new
+/// operation is additive and does not require a bump.
 pub const PROTOCOL_VERSION: u16 = 2;
+
+/// Wire version of the frozen `Status` / `Ping` probe. Every future daemon must
+/// keep accepting this exact request shape, even when `PROTOCOL_VERSION` moves
+/// on. New clients always send probes with this version so they can still ask
+/// an old daemon which protocol it speaks before deciding what to do.
+pub const PROBE_PROTOCOL_VERSION: u16 = 2;
+
+/// Operations advertised through `Operation::Capabilities` and
+/// `DaemonStatus::capabilities`. Clients use these names to decide whether an
+/// optional feature is available without restarting a compatible daemon.
+pub const DAEMON_CAPABILITIES: &[&str] = &[
+    "watchlist.list",
+    "watchlist.add",
+    "watchlist.remove",
+    "watchlist.restore",
+    "watchlist.reorder",
+    "quotes.get",
+    "quotes.subscribe",
+    "symbols.search",
+    "charts.intraday",
+    "charts.kline",
+    "settings.get",
+    "settings.update",
+    "health.get",
+    "state.snapshot",
+];
+
+pub fn daemon_capabilities() -> Vec<String> {
+    DAEMON_CAPABILITIES
+        .iter()
+        .map(|capability| (*capability).to_owned())
+        .collect()
+}
+
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {
     pub protocol_version: u16,
+    /// Absent on requests from already-released clients. A daemon requires it
+    /// for lifecycle operations so an old client cannot stop (and thereby
+    /// downgrade) a newer daemon even when both speak the same protocol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
     pub request_id: String,
     pub operation: Operation,
 }
 
 impl Request {
     pub fn new(request_id: impl Into<String>, operation: Operation) -> Self {
+        Self::with_protocol(PROTOCOL_VERSION, request_id, operation)
+    }
+
+    /// Builds a request that speaks the daemon's protocol. A newer client uses
+    /// the version reported by `Status` when asking an older daemon to shut
+    /// down; the operation itself must remain wire-compatible.
+    pub fn with_protocol(
+        protocol_version: u16,
+        request_id: impl Into<String>,
+        operation: Operation,
+    ) -> Self {
         Self {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version,
+            client_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             request_id: request_id.into(),
             operation,
         }
+    }
+
+    /// A frozen probe request. It deliberately carries
+    /// [`PROBE_PROTOCOL_VERSION`] rather than the client's current protocol.
+    pub fn probe_status(request_id: impl Into<String>) -> Self {
+        Self::with_protocol(PROBE_PROTOCOL_VERSION, request_id, Operation::Status)
+    }
+
+    pub fn probe_ping(request_id: impl Into<String>) -> Self {
+        Self::with_protocol(PROBE_PROTOCOL_VERSION, request_id, Operation::Ping)
+    }
+
+    /// Whether the daemon must answer this request regardless of protocol
+    /// version. The response shapes for `Status` and `Pong` are frozen too.
+    pub fn is_probe(&self) -> bool {
+        matches!(self.operation, Operation::Status | Operation::Ping)
     }
 }
 
@@ -156,6 +226,9 @@ pub struct DaemonStatus {
     pub schema_version: i64,
     pub state: DaemonState,
     pub subscriptions: usize,
+    /// Additive field: older daemons omit it and older clients ignore it.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,5 +380,60 @@ mod tests {
         let decoded: Event = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded.sequence, 7);
         assert!(matches!(decoded.kind, EventKind::Settings(_)));
+    }
+
+    #[test]
+    fn probes_keep_the_frozen_wire_version() {
+        let status = Request::probe_status("probe");
+        assert_eq!(status.protocol_version, PROBE_PROTOCOL_VERSION);
+        assert!(status.is_probe());
+        let encoded = serde_json::to_value(&status).unwrap();
+        assert_eq!(encoded["protocol_version"], PROBE_PROTOCOL_VERSION);
+        assert_eq!(encoded["operation"]["method"], "status");
+        assert_eq!(encoded["client_version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn requests_from_released_clients_without_client_version_still_parse() {
+        // This is the shape v0.10.2 sends: protocol_version, request_id and
+        // operation, with no client_version field.
+        let legacy = serde_json::json!({
+            "protocol_version": 2,
+            "request_id": "legacy",
+            "operation": {"method": "shutdown_if_idle"}
+        });
+        let decoded: Request = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded.protocol_version, 2);
+        assert_eq!(decoded.client_version, None);
+        assert!(matches!(decoded.operation, Operation::ShutdownIfIdle));
+    }
+
+    #[test]
+    fn status_capabilities_are_stable_and_additive() {
+        let status = DaemonStatus {
+            instance_id: "d".into(),
+            daemon_version: "0.11.0".into(),
+            protocol_version: PROTOCOL_VERSION,
+            schema_version: 4,
+            state: DaemonState::Running,
+            subscriptions: 0,
+            capabilities: daemon_capabilities(),
+        };
+        let decoded: DaemonStatus = serde_json::from_value(serde_json::json!({
+            "instance_id": "d",
+            "daemon_version": "0.10.2",
+            "protocol_version": 2,
+            "schema_version": 4,
+            "state": "running",
+            "subscriptions": 0
+        }))
+        .unwrap();
+        assert!(decoded.capabilities.is_empty());
+        assert!(
+            status
+                .capabilities
+                .iter()
+                .any(|value| value == "watchlist.list")
+        );
     }
 }

@@ -8,8 +8,9 @@ use gpui_kit::prelude::*;
 
 use crate::PanBanApp;
 
-/// Finish the updater's deferred cleanup once the new build has started its
-/// normal UI path. A no-op when the last launch was not an update.
+/// Finish the updater's deferred cleanup once the new build's daemon has
+/// opened the database and returned its first snapshot. A no-op when the last
+/// launch was not an update.
 pub fn cleanup_update_leftovers() {
     panban_updater::installer::cleanup_after_startup();
 }
@@ -31,6 +32,13 @@ pub enum UpdateStatus {
     ReadyToRestart {
         version: String,
     },
+    /// The package is already staged, but the daemon could not be stopped
+    /// because another client still has a subscription. The staged package is
+    /// kept so the user can retry without downloading again.
+    Blocked {
+        version: String,
+        message: String,
+    },
     Restarting {
         version: String,
     },
@@ -49,7 +57,12 @@ impl UpdateStatus {
 impl PanBanApp {
     /// Runs the update check on a background thread and reports back here.
     pub fn check_updates(&mut self, cx: &mut Context<Self>) {
-        if self.update.is_busy() {
+        if self.update.is_busy()
+            || matches!(
+                self.update,
+                UpdateStatus::ReadyToRestart { .. } | UpdateStatus::Blocked { .. }
+            )
+        {
             return;
         }
         self.update = UpdateStatus::Checking;
@@ -116,10 +129,15 @@ impl PanBanApp {
     /// Applies the staged update only after the daemon cannot be restarted by
     /// another client, then exits after the platform handoff succeeds.
     pub fn relaunch_after_update(&mut self, cx: &mut Context<Self>) {
-        let UpdateStatus::ReadyToRestart { version } = self.update.clone() else {
-            return;
+        let version = match self.update.clone() {
+            UpdateStatus::ReadyToRestart { version } | UpdateStatus::Blocked { version, .. } => {
+                version
+            }
+            _ => return,
         };
-        self.update = UpdateStatus::Restarting { version };
+        self.update = UpdateStatus::Restarting {
+            version: version.clone(),
+        };
         cx.notify();
         let client = self.client.clone();
         let had_subscription = self.quote_subscription_task.take().is_some();
@@ -127,8 +145,9 @@ impl PanBanApp {
             let preparation = match client.stop_for_update().await {
                 Ok(preparation) => preparation,
                 Err(error) => {
+                    let status = stop_failure_status(version, error);
                     let _ = this.update(cx, |app, cx| {
-                        app.update = UpdateStatus::Failed(error.message);
+                        app.update = status;
                         if had_subscription {
                             app.restart_quote_subscription(cx);
                         }
@@ -166,11 +185,52 @@ impl PanBanApp {
         self.update = UpdateStatus::Failed(error.to_string());
         cx.notify();
     }
+
+    /// Confirms the updated build actually opened the shared database through
+    /// its own daemon. The previous app bundle is removed only after this
+    /// snapshot succeeds, so a failed migration or startup keeps the old app
+    /// and the database backup available for recovery.
+    pub(crate) fn confirm_updated_startup(&mut self, cx: &mut Context<Self>) {
+        if self.update_cleanup_confirmed {
+            return;
+        }
+        self.update_cleanup_confirmed = true;
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let confirmed = match client.status().await {
+                Ok(status) => daemon_version_confirms_update(&status),
+                Err(_) => false,
+            };
+            if confirmed {
+                cleanup_update_leftovers();
+            } else {
+                // A compatible daemon from another release may still be
+                // serving. Try again after the next successful snapshot.
+                let _ = this.update(cx, |app, _| app.update_cleanup_confirmed = false);
+            }
+        })
+        .detach();
+    }
+}
+
+fn daemon_version_confirms_update(status: &panban_protocol::DaemonStatus) -> bool {
+    status.daemon_version == env!("CARGO_PKG_VERSION")
+}
+
+fn stop_failure_status(version: String, error: panban_client::ClientError) -> UpdateStatus {
+    if error.code == panban_protocol::ErrorCode::Busy {
+        UpdateStatus::Blocked {
+            version,
+            message: error.message,
+        }
+    } else {
+        UpdateStatus::Failed(error.message)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::UpdateStatus;
+    use super::{UpdateStatus, daemon_version_confirms_update, stop_failure_status};
 
     #[test]
     fn busy_states_reject_another_check_or_download() {
@@ -190,11 +250,61 @@ mod tests {
             .is_busy()
         );
         assert!(
+            !UpdateStatus::Blocked {
+                version: "1.0.0".into(),
+                message: "busy".into()
+            }
+            .is_busy()
+        );
+        assert!(
             UpdateStatus::Restarting {
                 version: "1.0.0".into()
             }
             .is_busy()
         );
         assert!(!UpdateStatus::Failed("network".into()).is_busy());
+    }
+
+    #[test]
+    fn a_busy_daemon_keeps_the_staged_package_retryable() {
+        let busy = stop_failure_status(
+            "1.2.3".into(),
+            panban_client::ClientError::new(
+                panban_protocol::ErrorCode::Busy,
+                "another client is subscribed",
+            ),
+        );
+        assert!(matches!(
+            busy,
+            UpdateStatus::Blocked { ref version, ref message }
+                if version == "1.2.3" && message.contains("subscribed")
+        ));
+        assert!(!busy.is_busy());
+
+        let other = stop_failure_status(
+            "1.2.3".into(),
+            panban_client::ClientError::new(
+                panban_protocol::ErrorCode::Unavailable,
+                "daemon failed",
+            ),
+        );
+        assert!(matches!(other, UpdateStatus::Failed(_)));
+    }
+
+    #[test]
+    fn only_this_builds_daemon_confirms_an_updated_startup() {
+        let status = |version: &str| panban_protocol::DaemonStatus {
+            instance_id: "daemon".into(),
+            daemon_version: version.into(),
+            protocol_version: panban_protocol::PROTOCOL_VERSION,
+            schema_version: 4,
+            state: panban_protocol::DaemonState::Running,
+            subscriptions: 0,
+            capabilities: Vec::new(),
+        };
+        assert!(daemon_version_confirms_update(&status(env!(
+            "CARGO_PKG_VERSION"
+        ))));
+        assert!(!daemon_version_confirms_update(&status("0.0.1")));
     }
 }

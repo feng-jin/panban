@@ -1,8 +1,11 @@
 //! Daemon-owned SQLite persistence: watchlist, shared settings and chart caches.
 //!
-//! The current schema is installed in one transaction. Schema 3 is migrated
-//! once to schema 4 after saving a backup; other older schemas are rejected
-//! without modifying the file and reset the local profile to start fresh.
+//! A brand-new database is created at the latest schema in one transaction.
+//! Existing databases move forward through the continuous chain in
+//! [`migrations`] after one `VACUUM INTO` backup; every step shares the same
+//! transaction. A database newer than this build is refused with an upgrade
+//! instruction, and an unsupported old or unreadable database is preserved
+//! with recovery guidance. Nothing here resets user data.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -12,9 +15,10 @@ use panban_watchlist::{Market, Symbol, WatchItem};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 4;
-/// The only older schema that can be migrated in place.
-const MIGRATABLE_SCHEMA_VERSION: i64 = 3;
+mod migrations;
+mod schema;
+
+pub use schema::CURRENT_SCHEMA_VERSION;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -26,8 +30,29 @@ pub enum StorageError {
     Corrupt(String),
     #[error("数据已在其他客户端变化，请重新加载后重试")]
     Conflict,
-    #[error("数据库版本 {0} 与当前应用不兼容；原文件未被修改，请重置本地数据")]
+    #[error(
+        "数据库版本 {0} 太旧，无法自动迁移；原文件未被修改。请保留数据库及同目录备份，并使用支持该版本的 PanBan 或从迁移备份恢复"
+    )]
     UnsupportedVersion(i64),
+    #[error(
+        "数据库 schema {found} 高于当前应用支持的 {current}；原文件未被修改。请升级 PanBan 后再打开该数据"
+    )]
+    NewerSchema { found: i64, current: i64 },
+    #[error(
+        "数据库从 schema {from} 升级到 {to} 失败，事务已回滚，数据库保持升级前版本；升级前备份位于 {backup}。错误：{message}"
+    )]
+    MigrationFailed {
+        from: i64,
+        to: i64,
+        backup: PathBuf,
+        message: String,
+    },
+    #[error("无法读取 {0} 的数据库版本；原文件未被修改。请保留该文件及同目录备份，并参考恢复指引")]
+    UnreadableSchema(PathBuf),
+    #[error(
+        "数据库文件 {path} 无法读取，可能已损坏；原文件未被修改。请保留该文件及同目录备份，并参考恢复指引：{message}"
+    )]
+    CorruptDatabase { path: PathBuf, message: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +77,7 @@ pub struct Store {
     conn: Connection,
 }
 
-fn is_busy(error: &rusqlite::Error) -> bool {
+pub(crate) fn is_busy(error: &rusqlite::Error) -> bool {
     matches!(
         error,
         rusqlite::Error::SqliteFailure(code, _)
@@ -83,6 +108,25 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
 
 fn sidecar_present(path: &Path, suffix: &str) -> bool {
     std::fs::metadata(sidecar(path, suffix)).is_ok_and(|meta| meta.len() > 0)
+}
+
+fn validate_version(version: i64) -> Result<(), StorageError> {
+    if version == 0 || version == CURRENT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(StorageError::NewerSchema {
+            found: version,
+            current: CURRENT_SCHEMA_VERSION,
+        });
+    }
+    if version < migrations::BASELINE_SCHEMA_VERSION {
+        return Err(StorageError::UnsupportedVersion(version));
+    }
+    if migrations::can_migrate_from(version) {
+        return Ok(());
+    }
+    Err(StorageError::UnsupportedVersion(version))
 }
 
 /// Reads `PRAGMA user_version` straight out of the 100-byte SQLite header.
@@ -140,17 +184,9 @@ impl Store {
         // refusal too: do not let SQLite recover an unknown schema in place.
         if path.exists() {
             let Some(version) = probe_schema_version(path) else {
-                return Err(StorageError::Open(format!(
-                    "{}: 无法在不修改数据库的情况下读取 schema 版本；原文件未被修改，请备份后重置本地数据",
-                    path.display()
-                )));
+                return Err(StorageError::UnreadableSchema(path.to_path_buf()));
             };
-            if version != 0
-                && version != CURRENT_SCHEMA_VERSION
-                && version != MIGRATABLE_SCHEMA_VERSION
-            {
-                return Err(StorageError::UnsupportedVersion(version));
-            }
+            validate_version(version)?;
         }
         let conn = Connection::open(path)
             .map_err(|error| StorageError::Open(format!("{}: {error}", path.display())))?;
@@ -164,19 +200,43 @@ impl Store {
 
     fn from_connection(conn: Connection, path: Option<&Path>) -> Result<Self, StorageError> {
         let mut conn = conn;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if version != 0 && version != CURRENT_SCHEMA_VERSION && version != MIGRATABLE_SCHEMA_VERSION
-        {
-            return Err(StorageError::UnsupportedVersion(version));
-        }
+        let version: i64 = match conn.query_row("PRAGMA user_version", [], |row| row.get(0)) {
+            Ok(version) => version,
+            Err(error) => {
+                if let Some(path) = path {
+                    return Err(StorageError::CorruptDatabase {
+                        path: path.to_path_buf(),
+                        message: error.to_string(),
+                    });
+                }
+                return Err(error.into());
+            }
+        };
+        validate_version(version)?;
         // Two instances (or a backup tool) can hold the write lock for a moment.
         // Set the timeout before WAL setup or a migration, which take the lock.
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
-        if version == MIGRATABLE_SCHEMA_VERSION {
+        if version != 0 && version != CURRENT_SCHEMA_VERSION {
             if let Some(path) = path {
-                backup_before_migration(&conn, path, version)?;
+                // One backup covers the whole chain, even when several
+                // versions are applied in the same transaction.
+                let backup = backup_before_migration(&conn, path, version).map_err(|error| {
+                    StorageError::Open(format!(
+                        "{}: 无法在迁移前创建数据库备份（{error}）；原数据库未被修改，请检查磁盘空间和目录权限后重试",
+                        path.display()
+                    ))
+                })?;
+                if let Err(error) = migrations::migrate(&mut conn) {
+                    return Err(StorageError::MigrationFailed {
+                        from: version,
+                        to: CURRENT_SCHEMA_VERSION,
+                        backup,
+                        message: error.to_string(),
+                    });
+                }
+            } else {
+                migrations::migrate(&mut conn)?;
             }
-            migrate_schema(&mut conn)?;
         }
         retry_busy(|| conn.pragma_update(None, "journal_mode", "WAL"))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -201,59 +261,9 @@ impl Store {
         };
         let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version == 0 {
-            tx.execute_batch(
-                r#"
-                CREATE TABLE watchlist (
-                    code        TEXT    NOT NULL,
-                    market      TEXT    NOT NULL,
-                    name        TEXT    NOT NULL,
-                    position    INTEGER NOT NULL,
-                    added_at    INTEGER NOT NULL,
-                    PRIMARY KEY (code, market)
-                );
-                CREATE TABLE settings (
-                    key   TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                );
-                CREATE TABLE domain_state (
-                    name      TEXT PRIMARY KEY,
-                    revision  INTEGER NOT NULL
-                );
-                CREATE TABLE kline_cache (
-                    source                  TEXT    NOT NULL,
-                    symbol                  TEXT    NOT NULL,
-                    requested_adjustment    INTEGER NOT NULL,
-                    coverage_start          INTEGER,
-                    latest_bar_at           INTEGER,
-                    bar_count               INTEGER NOT NULL,
-                    payload                 TEXT    NOT NULL,
-                    fetched_at              INTEGER NOT NULL,
-                    PRIMARY KEY (source, symbol, requested_adjustment)
-                );
-                CREATE TABLE intraday_cache (
-                    source          TEXT    NOT NULL,
-                    symbol          TEXT    NOT NULL,
-                    trade_date      TEXT    NOT NULL,
-                    latest_point_at INTEGER,
-                    point_count     INTEGER NOT NULL,
-                    payload         TEXT    NOT NULL,
-                    fetched_at      INTEGER NOT NULL,
-                    PRIMARY KEY (source, symbol, trade_date)
-                );
-                INSERT INTO domain_state(name, revision) VALUES
-                    ('watchlist', 0), ('settings', 0);
-                "#,
-            )?;
-            tx.execute(
-                "INSERT INTO settings(key, value) VALUES
-                 ('data_source', ?1), ('refresh_secs', ?2)",
-                params![
-                    panban_core::DataSource::default().id(),
-                    panban_core::DEFAULT_REFRESH_SECS.to_string()
-                ],
-            )?;
-            tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+            schema::create_latest(&tx)?;
         } else if version != CURRENT_SCHEMA_VERSION {
+            validate_version(version)?;
             return Err(StorageError::UnsupportedVersion(version));
         }
         tx.commit()?;
@@ -641,7 +651,7 @@ fn backup_before_migration(
     conn: &Connection,
     path: &Path,
     version: i64,
-) -> Result<(), StorageError> {
+) -> Result<PathBuf, StorageError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path
         .file_name()
@@ -658,110 +668,7 @@ fn backup_before_migration(
         .to_str()
         .ok_or_else(|| StorageError::Open("数据库备份路径不是 UTF-8".into()))?;
     conn.execute("VACUUM INTO ?1", params![target])?;
-    Ok(())
-}
-
-fn migrate_schema(conn: &mut Connection) -> Result<(), StorageError> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let tx = loop {
-        match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
-            Ok(tx) => break tx,
-            Err(error) if is_busy(&error) && std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
-    let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    match version {
-        MIGRATABLE_SCHEMA_VERSION => migrate_from_3(&tx)?,
-        CURRENT_SCHEMA_VERSION => {}
-        other => return Err(StorageError::UnsupportedVersion(other)),
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-/// Schema 3 kept desktop settings and window state in SQLite. Schema 4 keeps
-/// only the shared watchlist/settings data in the database, drops the old
-/// caches, and moves window state to `desktop.json`. Copy the durable rows and
-/// replace the cache tables in the same transaction as the version bump.
-fn migrate_from_3(tx: &rusqlite::Transaction<'_>) -> Result<(), StorageError> {
-    tx.execute_batch(
-        r#"
-        CREATE TABLE watchlist_v4 (
-            code        TEXT    NOT NULL,
-            market      TEXT    NOT NULL,
-            name        TEXT    NOT NULL,
-            position    INTEGER NOT NULL,
-            added_at    INTEGER NOT NULL,
-            PRIMARY KEY (code, market)
-        );
-        INSERT INTO watchlist_v4(code, market, name, position, added_at)
-            SELECT code, market, name, position, added_at FROM watchlist;
-
-        CREATE TABLE settings_v4 (
-            key   TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        INSERT INTO settings_v4(key, value)
-            SELECT key, value FROM settings
-            WHERE key IN ('data_source', 'refresh_secs');
-
-        CREATE TABLE domain_state_v4 (
-            name      TEXT PRIMARY KEY,
-            revision  INTEGER NOT NULL
-        );
-        INSERT INTO domain_state_v4(name, revision)
-            SELECT name, revision FROM domain_state
-            WHERE name IN ('watchlist', 'settings');
-        INSERT OR IGNORE INTO domain_state_v4(name, revision) VALUES
-            ('watchlist', 0), ('settings', 0);
-
-        DROP TABLE IF EXISTS kline_cache;
-        DROP TABLE IF EXISTS intraday_cache;
-        CREATE TABLE kline_cache (
-            source                  TEXT    NOT NULL,
-            symbol                  TEXT    NOT NULL,
-            requested_adjustment    INTEGER NOT NULL,
-            coverage_start          INTEGER,
-            latest_bar_at           INTEGER,
-            bar_count               INTEGER NOT NULL,
-            payload                 TEXT    NOT NULL,
-            fetched_at              INTEGER NOT NULL,
-            PRIMARY KEY (source, symbol, requested_adjustment)
-        );
-        CREATE TABLE intraday_cache (
-            source          TEXT    NOT NULL,
-            symbol          TEXT    NOT NULL,
-            trade_date      TEXT    NOT NULL,
-            latest_point_at INTEGER,
-            point_count     INTEGER NOT NULL,
-            payload         TEXT    NOT NULL,
-            fetched_at      INTEGER NOT NULL,
-            PRIMARY KEY (source, symbol, trade_date)
-        );
-
-        DROP TABLE watchlist;
-        DROP TABLE settings;
-        DROP TABLE domain_state;
-        DROP TABLE IF EXISTS window_state;
-
-        ALTER TABLE watchlist_v4 RENAME TO watchlist;
-        ALTER TABLE settings_v4 RENAME TO settings;
-        ALTER TABLE domain_state_v4 RENAME TO domain_state;
-        "#,
-    )?;
-    tx.execute(
-        "INSERT OR IGNORE INTO settings(key, value) VALUES
-         ('data_source', ?1), ('refresh_secs', ?2)",
-        params![
-            panban_core::DataSource::default().id(),
-            panban_core::DEFAULT_REFRESH_SECS.to_string()
-        ],
-    )?;
-    tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
-    Ok(())
+    Ok(PathBuf::from(target))
 }
 
 fn domain_revision(conn: &Connection, name: &str) -> Result<u64, StorageError> {
@@ -964,17 +871,25 @@ mod tests {
     #[test]
     fn an_incompatible_schema_is_rejected_without_advancing_it() {
         let mut store = store();
-        for version in [CURRENT_SCHEMA_VERSION - 2, CURRENT_SCHEMA_VERSION + 1] {
-            store
-                .conn
-                .pragma_update(None, "user_version", version)
-                .unwrap();
-            assert!(matches!(
-                store.initialize(),
-                Err(StorageError::UnsupportedVersion(rejected)) if rejected == version
-            ));
-            assert_eq!(store.schema_version().unwrap(), version);
-        }
+        let old = CURRENT_SCHEMA_VERSION - 2;
+        store.conn.pragma_update(None, "user_version", old).unwrap();
+        assert!(matches!(
+            store.initialize(),
+            Err(StorageError::UnsupportedVersion(rejected)) if rejected == old
+        ));
+        assert_eq!(store.schema_version().unwrap(), old);
+
+        let newer = CURRENT_SCHEMA_VERSION + 1;
+        store
+            .conn
+            .pragma_update(None, "user_version", newer)
+            .unwrap();
+        assert!(matches!(
+            store.initialize(),
+            Err(StorageError::NewerSchema { found, current })
+                if found == newer && current == CURRENT_SCHEMA_VERSION
+        ));
+        assert_eq!(store.schema_version().unwrap(), newer);
     }
 
     #[test]
@@ -1027,7 +942,8 @@ mod tests {
 
         assert!(matches!(
             Store::open(&path),
-            Err(StorageError::UnsupportedVersion(version)) if version == CURRENT_SCHEMA_VERSION + 1
+            Err(StorageError::NewerSchema { found, current })
+                if found == CURRENT_SCHEMA_VERSION + 1 && current == CURRENT_SCHEMA_VERSION
         ));
         let mut names_after: Vec<_> = directory
             .path()
@@ -1132,6 +1048,57 @@ mod tests {
     }
 
     #[test]
+    fn a_migrated_database_matches_a_fresh_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let migrated_path = directory.path().join("migrated.sqlite3");
+        write_v3_database(&migrated_path, true);
+        let migrated = Store::open(&migrated_path).unwrap();
+        let fresh = Store::open(directory.path().join("fresh.sqlite3")).unwrap();
+        let structure = |store: &Store| {
+            let tables = store
+                .conn
+                .prepare(
+                    "SELECT name FROM sqlite_master
+                     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                     ORDER BY name",
+                )
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            tables
+                .into_iter()
+                .map(|table| {
+                    let mut statement = store
+                        .conn
+                        .prepare(&format!("PRAGMA table_info({table})"))
+                        .unwrap();
+                    let columns = statement
+                        .query_map([], |row| {
+                            Ok((
+                                row.get::<_, String>(1)?,
+                                row.get::<_, String>(2)?,
+                                row.get::<_, i64>(3)?,
+                                row.get::<_, Option<String>>(4)?,
+                                row.get::<_, i64>(5)?,
+                            ))
+                        })
+                        .unwrap()
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap();
+                    (table, columns)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(structure(&migrated), structure(&fresh));
+        assert_eq!(
+            migrated.schema_version().unwrap(),
+            fresh.schema_version().unwrap()
+        );
+    }
+
+    #[test]
     fn a_failed_schema_three_migration_leaves_the_original_file_unchanged() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("panban.sqlite3");
@@ -1181,7 +1148,16 @@ mod tests {
             .unwrap();
         }
         let before = std::fs::read(&path).unwrap();
-        assert!(matches!(Store::open(&path), Err(StorageError::Sqlite(_))));
+        assert!(matches!(
+            Store::open(&path),
+            Err(StorageError::MigrationFailed {
+                from: 3,
+                to,
+                backup,
+                ..
+            }) if to == CURRENT_SCHEMA_VERSION
+                && backup == directory.path().join("panban.sqlite3.v3.bak")
+        ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(directory.path().join("panban.sqlite3.v3.bak").exists());
     }
@@ -1219,6 +1195,32 @@ mod tests {
                 "fetched_at",
             ]
         );
+    }
+
+    #[test]
+    fn incompatible_database_errors_never_suggest_resetting_data() {
+        let errors = [
+            StorageError::UnsupportedVersion(2),
+            StorageError::NewerSchema {
+                found: CURRENT_SCHEMA_VERSION + 1,
+                current: CURRENT_SCHEMA_VERSION,
+            },
+            StorageError::UnreadableSchema(PathBuf::from("panban.sqlite3")),
+            StorageError::MigrationFailed {
+                from: 3,
+                to: CURRENT_SCHEMA_VERSION,
+                backup: PathBuf::from("panban.sqlite3.v3.bak"),
+                message: "disk full".into(),
+            },
+        ];
+        for error in errors {
+            let message = error.to_string();
+            assert!(!message.contains("重置"), "{message}");
+            assert!(
+                message.contains("原") || message.contains("备份"),
+                "{message}"
+            );
+        }
     }
 
     #[test]
