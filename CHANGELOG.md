@@ -3,6 +3,21 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.11.0] - 2026-12-30
+
+### Added
+
+- **versioning**: Decouple protocol compatibility from app version
+
+### Documentation
+
+- **readme**: Clarify preview limits and data boundaries
+
+### Fixed
+
+- Correct quote data and harden daemon lifecycle
+- **deps**: Update zbus and zvariant for RustSec advisories
+
 ## [0.10.2] - 2026-12-28
 
 ### Added
