@@ -3,6 +3,12 @@
 All notable changes to PanBan. Generated from conventional commits by
 [git-cliff](https://git-cliff.org); the release notes for a tag are the same
 section, trimmed.
+## [0.11.3] - 2026-12-31
+
+### Fixed
+
+- **desktop**: Harden state, charts, settings and menus
+
 ## [0.11.2] - 2026-12-30
 
 ### Added
