@@ -41,6 +41,66 @@ env:
   SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  # Cheap, always-run validation. A bad tag, a source_ref that does not match
+  # the tag, a missing secret, or a key that does not match the embedded public
+  # key must fail before three platform builds start.
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.SOURCE_REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate tag, source ref and signing keys
+        env:
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+          UPDATE_KEY: ${{ secrets.PANBAN_UPDATE_KEY }}
+          RELEASE_KEY: ${{ secrets.PANBAN_RELEASE_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          version="${tag#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::only stable MAJOR.MINOR.PATCH releases are supported: $version"
+            exit 1
+          fi
+          cargo_version="$(python3 -c "import re;print(re.search(r'^version = \"([^\"]+)\"', open('Cargo.toml').read(), re.M).group(1))")"
+          if [ "$version" != "$cargo_version" ]; then
+            echo "::error::tag $version does not match Cargo.toml $cargo_version"
+            exit 1
+          fi
+          if [ "${DRY_RUN:-false}" != "true" ]; then
+            if ! git rev-parse --verify "refs/tags/$tag^{commit}" >/dev/null 2>&1; then
+              echo "::error::tag $tag does not exist"
+              exit 1
+            fi
+            tag_commit="$(git rev-parse "refs/tags/$tag^{commit}")"
+            head_commit="$(git rev-parse HEAD)"
+            if [ "$head_commit" != "$tag_commit" ]; then
+              echo "::error::source_ref $SOURCE_REF ($head_commit) must resolve to tag $tag ($tag_commit); use source_ref only with dry_run"
+              exit 1
+            fi
+          fi
+          [ -n "$UPDATE_KEY" ] || { echo "::error::PANBAN_UPDATE_KEY is missing"; exit 1; }
+          [ -n "$RELEASE_KEY" ] || { echo "::error::PANBAN_RELEASE_SSH_KEY is missing"; exit 1; }
+          trap 'rm -f update-key.pem release-key manifest-check manifest-check.sig manifest-check.sig.b64' EXIT
+          printf '%s\n' "$RELEASE_KEY" | ./scripts/prepare-release-key.sh release-key
+          actual="$(ssh-keygen -y -f release-key | awk '{print $1" "$2}')"
+          expected="$(awk '{print $1" "$2}' packaging/release-public.key)"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::PANBAN_RELEASE_SSH_KEY does not match packaging/release-public.key"
+            exit 1
+          fi
+          printf '%s\n' "$UPDATE_KEY" | base64 -d > update-key.pem
+          printf 'PanBan release key check\n' > manifest-check
+          openssl pkeyutl -sign -inkey update-key.pem -rawin -in manifest-check -out manifest-check.sig
+          openssl base64 -A -in manifest-check.sig -out manifest-check.sig.b64
+          python3 scripts/verify_manifest.py manifest-check manifest-check.sig.b64
+
   # CD must not start before CI has passed on the commit being released.
   #
   # The version commit is pushed to main and tagged within seconds, so its CI
@@ -48,6 +108,7 @@ jobs:
   # instead of racing it. A tag on a commit whose CI is red - or that never
   # triggered CI at all - is refused here, not discovered after publishing.
   verify:
+    needs: metadata
     if: ${{ github.event.inputs.skip_ci_check != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -127,9 +188,9 @@ jobs:
           exit 1
 
   macos-arm64:
-    needs: verify
+    needs: [metadata, verify]
     # Runs when verify passed, and also when it was skipped on purpose.
-    if: ${{ !cancelled() && needs.verify.result != 'failure' }}
+    if: ${{ !cancelled() && needs.metadata.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     # Built on the Intel runner: arm64 macOS runners are not available for this
     # repository, and cross-compiling is reliable for a pure Rust binary.
     runs-on: macos-15-intel
@@ -172,8 +233,8 @@ jobs:
             dist/panban-cli-macos-arm64.tar.gz
 
   macos-x64:
-    needs: verify
-    if: ${{ !cancelled() && needs.verify.result != 'failure' }}
+    needs: [metadata, verify]
+    if: ${{ !cancelled() && needs.metadata.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
@@ -214,8 +275,8 @@ jobs:
             dist/panban-cli-macos-x64.tar.gz
 
   windows-x64:
-    needs: verify
-    if: ${{ !cancelled() && needs.verify.result != 'failure' }}
+    needs: [metadata, verify]
+    if: ${{ !cancelled() && needs.metadata.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
@@ -261,12 +322,83 @@ jobs:
             dist/PanBan-*-setup.exe
             dist/panban-cli-windows-x64.zip
 
+  windows-install-smoke:
+    needs: windows-x64
+    if: ${{ !cancelled() && needs.windows-x64.result == 'success' }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.SOURCE_REF }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-setup
+          path: release-assets
+      - name: Prepare the release key
+        shell: bash
+        env:
+          RELEASE_KEY: ${{ secrets.PANBAN_RELEASE_SSH_KEY }}
+        run: |
+          printf '%s\n' "$RELEASE_KEY" | ./scripts/prepare-release-key.sh release-key
+      - name: Signed install, reinstall, daemon and tamper smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Work = Join-Path $env:RUNNER_TEMP 'panban-release-install'
+          Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $Work | Out-Null
+          $PublicKey = (Get-Content 'packaging\release-public.key' -Raw).Trim()
+          $Version = "${{ env.RELEASE_TAG }}".TrimStart('v')
+          $Installer = "$Work\install.ps1"
+          $Content = Get-Content 'packaging/install.ps1' -Raw
+          $Content = $Content.Replace('__PANBAN_VERSION__', $Version)
+          $Content = $Content.Replace('__PANBAN_RELEASE_PUBLIC_KEY_SSH__', $PublicKey)
+          Set-Content -Path $Installer -Value $Content -Encoding utf8
+          Copy-Item 'release-assets\panban-cli-windows-x64.zip' $Work
+          $Hash = (Get-FileHash -Algorithm SHA256 "$Work\panban-cli-windows-x64.zip").Hash.ToLowerInvariant()
+          Set-Content -Path "$Work\SHA256SUMS" -Value "$Hash  panban-cli-windows-x64.zip" -Encoding ascii
+          & ssh-keygen -q -Y sign -f (Resolve-Path 'release-key').Path -n file "$Work\SHA256SUMS"
+          if ($LASTEXITCODE -ne 0) { throw 'test package signing failed' }
+          Move-Item "$Work\SHA256SUMS.sig" "$Work\SHA256SUMS.sshsig"
+          $env:PANBAN_RELEASE_BASE_URL = ([Uri]::new($Work)).AbsoluteUri
+          $env:PANBAN_INSTALL_DIR = "$Work\installed"
+          & $Installer
+          & $Installer
+          $Binary = "$Work\installed\panban.exe"
+          $VersionOutput = & $Binary --version
+          if ($VersionOutput -ne "panban $Version") { throw "unexpected installed version: $VersionOutput" }
+          $env:PANBAN_MOCK = '1'
+          $env:PANBAN_DAEMON_DEBUG = '1'
+          $Profile = "$Work\profile"
+          try {
+            & $Binary --profile $Profile capabilities --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'installed CLI could not reach its daemon' }
+            & $Binary --profile $Profile daemon stop
+            if ($LASTEXITCODE -ne 0) { throw 'installed daemon did not stop cleanly' }
+          } finally {
+            if (Test-Path "$Profile\daemon.log") { Get-Content "$Profile\daemon.log" }
+          }
+          [IO.File]::AppendAllBytes("$Work\panban-cli-windows-x64.zip", [byte[]](0))
+          $Rejected = $false
+          try { & $Installer } catch { $Rejected = $true }
+          if (-not $Rejected) { throw 'tampered package was accepted' }
+          Write-Output 'Windows release signed install, reinstall, daemon and tamper checks passed'
+      - name: Remove the temporary release key
+        if: always()
+        shell: pwsh
+        run: Remove-Item -Force release-key -ErrorAction SilentlyContinue
+
   publish:
-    needs: [macos-arm64, macos-x64, windows-x64]
+    needs: [macos-arm64, macos-x64, windows-x64, windows-install-smoke]
     if: ${{ !cancelled()
       && needs.macos-arm64.result == 'success'
       && needs.macos-x64.result == 'success'
-      && needs.windows-x64.result == 'success' }}
+      && needs.windows-x64.result == 'success'
+      && needs.windows-install-smoke.result == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 20
     permissions:
@@ -325,6 +457,10 @@ jobs:
           done
           chmod +x release-assets/install.sh
           bash -n release-assets/install.sh
+          if grep -q '__PANBAN_' release-assets/install.sh release-assets/install.ps1; then
+            echo "::error::installer placeholders were not fully substituted"
+            exit 1
+          fi
 
       - name: Select OpenSSL 3
         run: |
@@ -353,7 +489,7 @@ jobs:
           printf '%s\n' "$RELEASE_KEY" | ./scripts/prepare-release-key.sh release-key
           trap 'rm -f update-key.pem release-key' EXIT
           VERSION="${RELEASE_TAG#v}"
-          python3 scripts/make_manifest.py "$VERSION" "$(git log -1 --pretty=%s)" release-assets feng-jin/panban release-assets
+          python3 scripts/make_manifest.py "$VERSION" "$(cat release-notes.md)" release-assets feng-jin/panban release-assets
           printf '%s\n' "$UPDATE_KEY" | base64 -d > update-key.pem
           openssl pkeyutl -sign -inkey update-key.pem -rawin -in release-assets/updates.json -out /tmp/manifest.sig
           openssl base64 -A -in /tmp/manifest.sig -out release-assets/updates.json.sig
@@ -423,3 +559,6 @@ jobs:
           # Draft first, publish last. A published release is immutable; only
           # draft retries may replace assets.
           gh release edit "$RELEASE_TAG" --draft=false
+      - name: Remove temporary signing keys
+        if: always()
+        run: rm -f update-key.pem release-key /tmp/manifest.sig

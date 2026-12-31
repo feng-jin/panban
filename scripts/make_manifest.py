@@ -13,6 +13,7 @@ PLATFORMS = {
     "PanBan-macos-arm64.zip": "macos-arm64",
     "PanBan-macos-x64.zip": "macos-x64",
 }
+REQUIRED_PLATFORMS = {"macos-arm64", "macos-x64", "windows-x64"}
 
 # Windows ships one artifact: the Inno Setup installer. It is both the first
 # install and the payload the in-app updater runs silently, so there is no
@@ -20,10 +21,10 @@ PLATFORMS = {
 WINDOWS_SETUP_SUFFIX = "-setup.exe"
 
 
-def platform_for(name: str) -> str | None:
+def platform_for(name: str, version: str) -> str | None:
     if name in PLATFORMS:
         return PLATFORMS[name]
-    if name.startswith("PanBan-") and name.endswith(WINDOWS_SETUP_SUFFIX):
+    if name == f"PanBan-{version}{WINDOWS_SETUP_SUFFIX}":
         return "windows-x64"
     return None
 
@@ -35,9 +36,12 @@ def main() -> int:
     for archive in sorted(assets_dir.iterdir()):
         if not archive.is_file():
             continue
-        platform = platform_for(archive.name)
+        platform = platform_for(archive.name, version)
         if platform is None:
             continue
+        if platform in assets:
+            print(f"duplicate asset for {platform}: {archive.name}", file=sys.stderr)
+            return 1
         data = archive.read_bytes()
         assets[platform] = {
             "url": f"https://github.com/{slug}/releases/download/v{version}/{archive.name}",
@@ -46,6 +50,10 @@ def main() -> int:
         }
     if not assets:
         print("no platform archive found", file=sys.stderr)
+        return 1
+    missing = sorted(REQUIRED_PLATFORMS - assets.keys())
+    if missing:
+        print(f"missing required platform archives: {', '.join(missing)}", file=sys.stderr)
         return 1
     manifest = {
         "version": version,

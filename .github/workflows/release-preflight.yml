@@ -173,3 +173,7 @@ jobs:
           }
           if (-not $Rejected) { throw 'tampered package was accepted' }
           Write-Output 'Windows installer signed install, reinstall, daemon, and tamper checks passed'
+      - name: Remove the temporary release key
+        if: always()
+        shell: pwsh
+        run: Remove-Item -Force release-key -ErrorAction SilentlyContinue

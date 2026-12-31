@@ -54,25 +54,30 @@ Pushing the tag starts `.github/workflows/release.yml`.
 
 ## What the release workflow does
 
-0. Waits for the CI run on the tagged commit and stops unless it passed. The tag
-   is pushed seconds after the version commit, so its CI run is usually still
-   queued; the workflow waits for it instead of racing it, and refuses a tag on a
-   red commit or one that never triggered CI. The build jobs declare
-   `needs: verify`, so no artifact is produced before that.
+0. Validates the tag/version, that a non-dry-run source ref resolves to the tag,
+   and that the configured update/release keys match the keys in the repository.
+   It then waits for the CI run on the tagged commit and stops unless it passed.
+   The tag is pushed seconds after the version commit, so its CI run is usually
+   still queued; the workflow waits for it instead of racing it, and refuses a
+   tag on a red commit or one that never triggered CI. The build jobs declare
+   `needs: [metadata, verify]`, so no artifact is produced before both pass.
 1. Builds Desktop for macOS arm64 (cross-built on an Intel runner), macOS x64
    and Windows, plus terminal packages for macOS arm64/x64 and Windows x64. The
    Desktop bundles include the `panban` daemon helper.
 2. Opens each artifact and checks it: the `.app` contains both executables, its
    architecture matches, `LSMinimumSystemVersion` is still 13.0 and its signature
    verifies; the installer carries the version resource. A build that exits 0 can
-   still produce the wrong thing.
+   still produce the wrong thing. The Windows artifact then runs a signed install,
+   reinstall, installed-daemon and tamper-rejection smoke before publishing.
 3. Generates the release body from the commits between the previous tag and this
    one; if `git-cliff` cannot be installed it falls back to a commit list rather
    than publishing an empty body.
-4. Writes `updates.json` and its Ed25519 signature for Desktop, plus a complete
-   `SHA256SUMS` and `SHA256SUMS.sshsig` covering Desktop, terminal packages and
-   installers. It executes `install.sh` against the local release assets before
-   publishing, proving OpenSSH verification and the installed CLI.
+4. Writes `updates.json` (using the real release notes, not the release commit
+   subject) and its Ed25519 signature for Desktop, plus a complete `SHA256SUMS`
+   and `SHA256SUMS.sshsig` covering Desktop, terminal packages and installers.
+   The manifest refuses to generate unless all three platform assets are present.
+   It executes `install.sh` against the local release assets before publishing,
+   proving OpenSSH verification and the installed CLI.
 5. Creates a **draft** release, uploads every asset, attests build provenance,
    and only then publishes. A failed upload therefore never leaves a partial
    release behind. Published releases are immutable; draft retries may replace
@@ -99,8 +104,9 @@ Before publishing, **Actions → release-preflight** verifies the configured
 `PANBAN_RELEASE_SSH_KEY` against `packaging/release-public.key` without creating a
 release. Its native Windows job also builds the terminal, performs signed install
 and reinstall, rejects a tampered package and an overwrite of a Desktop-managed
-CLI, and exercises the installed daemon. This is a manual precondition:
-`release.yml` neither waits for it nor verifies that it ran.
+CLI, and exercises the installed daemon. This is still a manual precondition for
+the extra Desktop-managed CLI conflict check; `release.yml` itself now gates
+publishing on its own Windows signed install/reinstall/tamper smoke.
 
 For a local install/relaunch rehearsal, debug builds accept
 `PANBAN_UPDATE_MANIFEST_URL` and a compile-time `PANBAN_UPDATE_PUBLIC_KEY_HEX`.

@@ -38,11 +38,15 @@ if [ "${PANBAN_SKIP_CI_CHECK:-0}" != "1" ]; then
         fi
         echo "preflight: build on $HEAD_SHA is green"
     else
-        echo "note: gh is not installed; skipping the CI preflight" >&2
+        echo "gh is required to verify the CI preflight; install it or set PANBAN_SKIP_CI_CHECK=1" >&2
+        exit 1
     fi
 fi
 
-cargo update -p panban --offline >/dev/null 2>&1 || true
+if ! cargo update -p panban --offline >/dev/null; then
+    echo "failed to refresh Cargo.lock for the new version; run cargo update -p panban and retry" >&2
+    exit 1
+fi
 
 # The release body is generated from the commits between tags; regenerating the
 # file here keeps CHANGELOG.md and the release notes identical.
