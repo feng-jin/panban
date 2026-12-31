@@ -65,7 +65,7 @@ pub fn install(cx: &mut App) {
         theme.font_size = px(12.0);
 
         let accent = color(ACCENT, 0x2163BBFF);
-        let control = color(0x4B8BF4FF, 0x397EE0FF);
+        let control = color(0x2F6FD8FF, 0x2A66C2FF);
         let track = color(0x36393FFF, 0xE6E8ECFF);
         theme.colors.primary = accent;
         theme.colors.primary_hover = accent.lighten(0.06);
@@ -86,7 +86,7 @@ pub fn install(cx: &mut App) {
         theme.colors.secondary = track;
         theme.colors.tab_bar_segmented = track;
         theme.colors.tab_active_foreground = theme.colors.foreground;
-        theme.colors.switch = track;
+        theme.colors.switch = color(0x4A4E57FF, 0x8E96A2FF);
         theme.colors.switch_thumb = Hsla::from(rgba(0xFFFFFFFF));
         theme.colors.slider_bar = control;
         theme.colors.slider_thumb = control;
@@ -95,12 +95,13 @@ pub fn install(cx: &mut App) {
         theme.colors.border = color(HAIRLINE, 0x131C3019);
         theme.colors.input = color(HAIRLINE, 0x131C3019);
         theme.colors.danger = color(UP, 0xC53636FF);
-        theme.colors.danger_foreground = color(TEXT, 0x23262BFF);
+        theme.colors.danger_foreground = color(PANEL, 0xFFFFFFFF);
         theme.colors.chart_bullish = color(UP, 0xC53636FF);
         theme.colors.chart_bearish = color(DOWN, 0x087A50FF);
         theme.colors.chart_grid = color(GRID, 0x1B2F4915);
         theme.colors.ring = accent;
         theme.colors.selection = accent.alpha(0.28);
+        theme.colors.tab_foreground = theme.colors.muted_foreground;
 
         // The status families are washes with saturated text, which is how a
         // chip or a hint is drawn. Mapping them lets a Kit component (Tag,
@@ -155,7 +156,7 @@ pub fn ma_colors(cx: &App) -> [Hsla; 4] {
     let colors = if cx.theme().is_dark() {
         MA_COLORS
     } else {
-        [0x4377CAFF, 0xA96C16FF, 0x9756ABFF, 0x557D33FF]
+        [0x2E63B5FF, 0x8A5A12FF, 0x7E4592FF, 0x476A27FF]
     };
     colors.map(|color| Hsla::from(rgba(color)))
 }

@@ -15,6 +15,8 @@ pub enum DesktopError {
     Open(String),
     #[error("Desktop 配置损坏：{0}")]
     Corrupt(String),
+    #[error("Desktop 配置已被外部重置，请重启桌面端")]
+    Reset,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,6 +103,10 @@ impl DesktopFile {
 pub struct DesktopStore {
     path: PathBuf,
     file: DesktopFile,
+    /// Set once the file has been written. If it later disappears, another
+    /// process reset the profile; writing the in-memory copy back would
+    /// resurrect data the user explicitly removed.
+    initialized: bool,
 }
 
 impl DesktopStore {
@@ -112,15 +118,20 @@ impl DesktopStore {
             let file: DesktopFile = serde_json::from_str(&text)
                 .map_err(|error| DesktopError::Corrupt(format!("desktop settings: {error}")))?;
             file.validate()?;
-            return Ok(Self { path, file });
+            return Ok(Self {
+                path,
+                file,
+                initialized: true,
+            });
         }
 
-        let store = Self {
+        let mut store = Self {
             path,
             file: DesktopFile {
                 settings: DesktopSettings::default(),
                 windows: BTreeMap::new(),
             },
+            initialized: false,
         };
         store.persist()?;
         Ok(store)
@@ -133,7 +144,8 @@ impl DesktopStore {
     pub fn save_settings(&mut self, settings: &DesktopSettings) -> Result<(), DesktopError> {
         let previous = self.file.settings.clone();
         self.file.settings = settings.clone();
-        if let Err(error) = self.file.validate().and_then(|()| self.persist()) {
+        let result = self.file.validate().and_then(|()| self.persist());
+        if let Err(error) = result {
             self.file.settings = previous;
             return Err(error);
         }
@@ -146,7 +158,8 @@ impl DesktopStore {
 
     pub fn save_window(&mut self, name: &str, window: StoredWindow) -> Result<(), DesktopError> {
         let previous = self.file.windows.insert(name.to_string(), window);
-        if let Err(error) = self.file.validate().and_then(|()| self.persist()) {
+        let result = self.file.validate().and_then(|()| self.persist());
+        if let Err(error) = result {
             if let Some(previous) = previous {
                 self.file.windows.insert(name.to_string(), previous);
             } else {
@@ -157,7 +170,10 @@ impl DesktopStore {
         Ok(())
     }
 
-    fn persist(&self) -> Result<(), DesktopError> {
+    fn persist(&mut self) -> Result<(), DesktopError> {
+        if self.initialized && !self.path.exists() {
+            return Err(DesktopError::Reset);
+        }
         let parent = self.path.parent().ok_or_else(|| {
             DesktopError::Open(format!("{} has no parent directory", self.path.display()))
         })?;
@@ -174,6 +190,7 @@ impl DesktopStore {
         temporary
             .persist(&self.path)
             .map_err(|error| DesktopError::Open(error.to_string()))?;
+        self.initialized = true;
         Ok(())
     }
 }
@@ -235,5 +252,21 @@ mod tests {
             assert!(DesktopStore::open(directory.path()).is_err());
             assert_eq!(std::fs::read_to_string(path).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn an_externally_deleted_file_is_not_recreated() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = DesktopStore::open(directory.path()).unwrap();
+        let path = directory.path().join("desktop.json");
+        std::fs::remove_file(&path).unwrap();
+        let error = store
+            .save_settings(&DesktopSettings {
+                opacity: 0.8,
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(error, DesktopError::Reset));
+        assert!(!path.exists());
     }
 }

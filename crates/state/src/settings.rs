@@ -31,6 +31,7 @@ impl PanBanApp {
         self.detail_opacity = settings.detail_opacity;
         self.stored_main_window = desktop.load_window("main");
         self.stored_detail_window = desktop.load_window("detail");
+        self.stored_settings_window = desktop.load_window("settings");
         if settings.passthrough {
             self.settings.passthrough = false;
             self.persist_settings();
@@ -53,20 +54,87 @@ impl PanBanApp {
     }
 
     pub fn persist_settings(&mut self) -> bool {
+        if self.desktop_read_only() {
+            self.note_storage_unavailable();
+            return false;
+        }
         let settings = self.desktop_settings();
-        let Some(desktop) = self.desktop.as_mut() else {
+        let result = self
+            .desktop
+            .as_mut()
+            .expect("desktop is available when not read-only")
+            .save_settings(&settings);
+        match result {
+            Ok(()) => true,
+            Err(error) => self.note_desktop_error(error),
+        }
+    }
+
+    pub fn desktop_read_only(&self) -> bool {
+        self.desktop.is_none() || self.desktop_reset
+    }
+
+    fn note_storage_unavailable(&mut self) {
+        if self.desktop_reset {
+            self.storage_error = Some("Desktop 配置已被外部重置，请重启桌面端".into());
+        } else {
             self.storage_error.get_or_insert_with(|| {
                 "Desktop 配置不可用，本次运行不会保存窗口与桌面设置".to_string()
             });
+        }
+    }
+
+    fn note_desktop_error(&mut self, error: crate::desktop::DesktopError) -> bool {
+        if matches!(error, crate::desktop::DesktopError::Reset) {
+            self.desktop_reset = true;
+        }
+        warn!(%error, "failed to persist desktop settings");
+        self.storage_error = Some(format!("保存 Desktop 设置失败：{error}"));
+        false
+    }
+
+    fn apply_desktop_settings(&mut self, settings: DesktopSettings) {
+        self.settings.always_on_top = settings.always_on_top;
+        self.settings.opacity = settings.opacity;
+        self.settings.passthrough = settings.passthrough;
+        self.settings.compact = settings.compact;
+        self.settings.locked = settings.locked;
+        self.settings.display_style = settings.display_style;
+        self.settings.compact_width = settings.compact_width;
+        self.settings.standard_width = settings.standard_width;
+        self.settings.launch_at_login = settings.launch_at_login;
+        self.detail_opacity = settings.detail_opacity;
+    }
+
+    fn commit_desktop_settings(&mut self, settings: DesktopSettings) -> bool {
+        if self.desktop_read_only() {
+            self.note_storage_unavailable();
             return false;
-        };
-        match desktop.save_settings(&settings) {
-            Ok(()) => true,
-            Err(error) => {
-                warn!(%error, "failed to persist desktop settings");
-                self.storage_error = Some(format!("保存 Desktop 设置失败：{error}"));
-                false
+        }
+        let result = self
+            .desktop
+            .as_mut()
+            .expect("desktop is available when not read-only")
+            .save_settings(&settings);
+        match result {
+            Ok(()) => {
+                self.apply_desktop_settings(settings);
+                true
             }
+            Err(error) => self.note_desktop_error(error),
+        }
+    }
+
+    /// Writes the value a slider last previewed, so closing the settings
+    /// window mid-drag cannot leave an uncommitted preview in memory.
+    pub fn commit_previews(&mut self) {
+        if !self.opacity_previewed && !self.detail_opacity_previewed {
+            return;
+        }
+        let settings = self.desktop_settings();
+        if self.commit_desktop_settings(settings) {
+            self.opacity_previewed = false;
+            self.detail_opacity_previewed = false;
         }
     }
 
@@ -92,8 +160,16 @@ impl PanBanApp {
 
     /// Applies changed native window attributes. Called after relevant settings change.
     pub fn apply_settings(&mut self) {
-        self.shell.apply_main(&self.settings);
-        self.apply_panel_settings();
+        let mut error = self.shell.apply_main(&self.settings);
+        if let Some(next) = self
+            .shell
+            .apply_panel(self.detail_opacity, self.settings.always_on_top)
+        {
+            error.get_or_insert(next);
+        }
+        if let Some(error) = error {
+            self.window_error = Some(error);
+        }
     }
 
     /// The watchlist palette. Nothing native to apply: the views repaint.
@@ -101,15 +177,23 @@ impl PanBanApp {
         if self.settings.display_style == style {
             return;
         }
-        self.settings.display_style = style;
-        self.persist_settings();
+        let mut settings = self.desktop_settings();
+        settings.display_style = style;
+        self.commit_desktop_settings(settings);
         cx.notify();
     }
 
     pub fn set_always_on_top(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.settings.always_on_top = enabled;
+        if self.settings.always_on_top == enabled {
+            return;
+        }
+        let mut settings = self.desktop_settings();
+        settings.always_on_top = enabled;
+        if !self.commit_desktop_settings(settings) {
+            cx.notify();
+            return;
+        }
         self.apply_settings();
-        self.persist_settings();
         self.sync_menu();
         cx.notify();
     }
@@ -125,28 +209,60 @@ impl PanBanApp {
         if !opacity.is_finite() {
             return;
         }
+        if self.desktop_read_only() {
+            self.note_storage_unavailable();
+            cx.notify();
+            return;
+        }
         self.detail_opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
+        self.detail_opacity_previewed = true;
         self.apply_panel_settings();
         cx.notify();
     }
 
     pub fn set_detail_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
-        self.preview_detail_opacity(opacity, cx);
-        self.persist_settings();
+        if !opacity.is_finite() {
+            return;
+        }
+        let mut settings = self.desktop_settings();
+        settings.detail_opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
+        if !self.commit_desktop_settings(settings) {
+            cx.notify();
+            return;
+        }
+        self.detail_opacity_previewed = false;
+        self.apply_panel_settings();
+        cx.notify();
     }
 
     pub fn preview_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
         if !opacity.is_finite() {
             return;
         }
+        if self.desktop_read_only() {
+            self.note_storage_unavailable();
+            cx.notify();
+            return;
+        }
         self.settings.opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
+        self.opacity_previewed = true;
         self.apply_settings();
         cx.notify();
     }
 
     pub fn set_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
-        self.preview_opacity(opacity, cx);
-        self.persist_settings();
+        if !opacity.is_finite() {
+            return;
+        }
+        let mut settings = self.desktop_settings();
+        settings.opacity = opacity.clamp(MIN_OPACITY, MAX_OPACITY);
+        if !self.commit_desktop_settings(settings) {
+            cx.notify();
+            return;
+        }
+        self.opacity_previewed = false;
+        self.apply_settings();
+        cx.notify();
     }
 
     /// Switches between the compact and standard floating-window profiles.
@@ -162,13 +278,22 @@ impl PanBanApp {
         if let Some(frame) = self.shell.frame() {
             let width = frame.width as f32;
             if self.settings.compact {
-                self.settings.compact_width = width;
+                // The width is committed with the profile change below.
+                let mut settings = self.desktop_settings();
+                settings.compact_width = width;
+                self.commit_desktop_settings(settings);
             } else {
-                self.settings.standard_width = width;
+                let mut settings = self.desktop_settings();
+                settings.standard_width = width;
+                self.commit_desktop_settings(settings);
             }
         }
-        self.settings.compact = compact;
-        self.persist_settings();
+        let mut settings = self.desktop_settings();
+        settings.compact = compact;
+        if !self.commit_desktop_settings(settings) {
+            cx.notify();
+            return;
+        }
         self.shell.request(UiRequest::RecreateMainWindow);
         cx.notify();
     }
@@ -179,9 +304,13 @@ impl PanBanApp {
             cx.notify();
             return;
         }
-        self.settings.passthrough = enabled;
+        let mut settings = self.desktop_settings();
+        settings.passthrough = enabled;
+        if !self.commit_desktop_settings(settings) {
+            cx.notify();
+            return;
+        }
         self.apply_settings();
-        self.persist_settings();
         self.sync_menu();
         cx.notify();
     }
@@ -189,8 +318,12 @@ impl PanBanApp {
     /// Drag lock. Kept in settings rather than the window layer: GPUI owns
     /// dragging, the lock is just a guard in the drag handler.
     pub fn set_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
-        self.settings.locked = locked;
-        self.persist_settings();
+        let mut settings = self.desktop_settings();
+        settings.locked = locked;
+        if !self.commit_desktop_settings(settings) {
+            cx.notify();
+            return;
+        }
         self.sync_menu();
         cx.notify();
     }
@@ -200,14 +333,18 @@ impl PanBanApp {
         if self.settings.refresh_secs == seconds {
             return;
         }
+        self.shared_write_generation = self.shared_write_generation.wrapping_add(1);
+        let generation = self.shared_write_generation;
         // Display the daemon-confirmed interval, including on a failed write.
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
             let result = client.set_refresh_secs(seconds).await;
             let _ = this.update(cx, |app, cx| match result {
+                _ if app.shared_write_generation != generation => {}
                 Ok(settings) => {
-                    app.apply_shared_settings(settings, cx);
-                    app.restart_quote_subscription(cx);
+                    if app.apply_shared_settings(settings, cx) {
+                        app.restart_quote_subscription(cx);
+                    }
                 }
                 Err(error) => {
                     warn!("failed to change refresh interval");
@@ -220,83 +357,71 @@ impl PanBanApp {
     }
 
     pub fn set_launch_at_login(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        match panban_platform::autostart::set_enabled(enabled) {
-            Ok(()) => {
-                self.settings.launch_at_login = enabled;
-                self.autostart_error = None;
-                self.persist_settings();
-            }
-            Err(error) => {
-                warn!(%error, "failed to change launch-at-login");
-                self.autostart_error = Some(error);
-            }
-        }
-        cx.notify();
-    }
-
-    pub fn reset_error(&self) -> Option<&str> {
-        self.reset_error.as_deref()
-    }
-
-    pub fn is_resetting(&self) -> bool {
-        self.resetting
-    }
-
-    pub fn dismiss_reset_error(&mut self, cx: &mut Context<Self>) {
-        self.reset_error = None;
-        cx.notify();
-    }
-
-    pub fn reset_local_data(&mut self, cx: &mut Context<Self>) {
-        if self.resetting {
+        let previous = self.desktop_settings();
+        let mut settings = previous.clone();
+        settings.launch_at_login = enabled;
+        if !self.commit_desktop_settings(settings) {
+            cx.notify();
             return;
         }
-        self.resetting = true;
-        self.reset_error = None;
-        self.quote_subscription_task.take();
-        let client = self.client.clone();
-        cx.spawn(async move |this, cx| {
-            let result = client.reset_profile().await;
-            let _ = this.update(cx, |app, cx| {
-                app.resetting = false;
-                match result {
-                    Ok(()) => {
-                        app.quote_subscription_task.take();
-                        app.window_save_task.take();
-                        app.desktop = None;
-                        cx.quit();
-                    }
-                    Err(error) => {
-                        warn!(%error, "failed to reset local data");
-                        app.reset_error = Some(format!(
-                            "{}；daemon 已保持停止，可重试重置或执行 panban daemon start",
-                            error.message
-                        ));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        if let Err(error) = panban_platform::autostart::set_enabled(enabled) {
+            warn!(%error, "failed to change launch-at-login");
+            self.commit_desktop_settings(previous);
+            self.autostart_error = Some(error);
+        } else {
+            self.autostart_error = None;
+        }
         cx.notify();
     }
 
     pub fn reset_general_settings(&mut self, cx: &mut Context<Self>) {
         let defaults = AppSettings::default();
-        self.set_always_on_top(defaults.always_on_top, cx);
-        self.set_passthrough(defaults.passthrough, cx);
-        if self.settings.launch_at_login != defaults.launch_at_login {
-            self.set_launch_at_login(defaults.launch_at_login, cx);
+        let previous = self.desktop_settings();
+        let mut settings = previous.clone();
+        settings.always_on_top = defaults.always_on_top;
+        settings.passthrough = defaults.passthrough;
+        settings.launch_at_login = defaults.launch_at_login;
+        settings.locked = defaults.locked;
+        if previous.launch_at_login != defaults.launch_at_login
+            && let Err(error) = panban_platform::autostart::set_enabled(defaults.launch_at_login)
+        {
+            warn!(%error, "failed to reset launch-at-login");
+            self.autostart_error = Some(error);
+            cx.notify();
+            return;
         }
-        self.set_locked(defaults.locked, cx);
+        if !self.commit_desktop_settings(settings) {
+            if previous.launch_at_login != defaults.launch_at_login {
+                let _ = panban_platform::autostart::set_enabled(previous.launch_at_login);
+            }
+            cx.notify();
+            return;
+        }
+        self.autostart_error = None;
+        self.apply_settings();
+        self.sync_menu();
+        cx.notify();
     }
 
     pub fn reset_appearance_settings(&mut self, cx: &mut Context<Self>) {
         let defaults = AppSettings::default();
-        self.set_compact(defaults.compact, cx);
-        self.set_opacity(defaults.opacity, cx);
-        self.set_detail_opacity(1.0, cx);
-        self.set_display_style(defaults.display_style, cx);
+        let previous = self.desktop_settings();
+        let mut settings = previous.clone();
+        settings.compact = defaults.compact;
+        settings.opacity = defaults.opacity;
+        settings.detail_opacity = 1.0;
+        settings.display_style = defaults.display_style;
+        if !self.commit_desktop_settings(settings) {
+            cx.notify();
+            return;
+        }
+        self.opacity_previewed = false;
+        self.detail_opacity_previewed = false;
+        self.apply_settings();
+        if previous.compact != defaults.compact {
+            self.shell.request(UiRequest::RecreateMainWindow);
+        }
+        cx.notify();
     }
 
     pub fn refresh_cli_registration(&mut self) {
@@ -305,7 +430,8 @@ impl PanBanApp {
             Err(error) => {
                 warn!(%error, "failed to read the CLI registration");
                 self.cli_registration = None;
-                self.cli_message = Some(error);
+                self.cli_message = None;
+                self.cli_error = Some(error);
             }
         }
     }
@@ -315,10 +441,14 @@ impl PanBanApp {
             registration.state == panban_platform::cli_install::CliRegistrationState::Other
         });
         match panban_platform::cli_install::install(replace_existing) {
-            Ok(message) => self.cli_message = Some(message),
+            Ok(message) => {
+                self.cli_message = Some(message);
+                self.cli_error = None;
+            }
             Err(error) => {
                 warn!(%error, "failed to install the CLI");
-                self.cli_message = Some(error);
+                self.cli_message = None;
+                self.cli_error = Some(error);
             }
         }
         self.refresh_cli_registration();
@@ -327,10 +457,14 @@ impl PanBanApp {
 
     pub fn remove_cli(&mut self, cx: &mut Context<Self>) {
         match panban_platform::cli_install::remove() {
-            Ok(message) => self.cli_message = Some(message),
+            Ok(message) => {
+                self.cli_message = Some(message);
+                self.cli_error = None;
+            }
             Err(error) => {
                 warn!(%error, "failed to remove the CLI");
-                self.cli_message = Some(error);
+                self.cli_message = None;
+                self.cli_error = Some(error);
             }
         }
         self.refresh_cli_registration();

@@ -9,6 +9,7 @@ use panban_watchlist::Symbol;
 pub(super) struct WatchDrag {
     pub(super) symbol: Symbol,
     pub(super) quote: QuoteRow,
+    pub(super) layout: MainLayout,
 }
 
 pub(super) struct DragPreview {
@@ -18,11 +19,13 @@ pub(super) struct DragPreview {
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = MainLayout::COMPACT;
+        let layout = self.drag.layout;
         div()
             .w(px(layout.preview_width))
-            .px_2()
-            .py_1()
+            .h(px(layout.row))
+            .flex()
+            .items_center()
+            .px(px(layout.row_pad))
             .rounded(cx.theme().radius)
             .bg(cx.theme().popover)
             .border_1()

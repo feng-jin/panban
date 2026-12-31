@@ -172,9 +172,8 @@ An explicit reset writes the stop marker, stops and drains the daemon, then wait
 for the profile lock. `Profile::reset_local_data` removes the SQLite main file and
 sidecars, schema-migration backups, `desktop.json` and the startup error file
 without opening the old schema. The client clears the stop marker after success;
-the next open initializes an empty current database. Desktop disables its own
-persistence before quitting so shutdown cannot recreate `desktop.json`. Reset
-requires confirmation and never runs as an error fallback.
+the next open initializes an empty current database. Reset requires explicit
+confirmation (`panban reset --yes`) and never runs as an error fallback.
 
 ## GPUI view invariants
 

@@ -11,7 +11,7 @@ use panban_core::{DataSource, FeedHealth, FeedStatus, QuoteBook, backoff_interva
 use panban_watchlist::Symbol;
 use tracing::{debug, warn};
 
-use crate::{DEFAULT_REFRESH_SECS, DetailState, HIDDEN_REFRESH_SECS, PanBanApp};
+use crate::{DEFAULT_REFRESH_SECS, HIDDEN_REFRESH_SECS, PanBanApp};
 
 pub fn subscription_interval(chosen: Duration, hidden: bool) -> Duration {
     if hidden {
@@ -332,6 +332,12 @@ impl PanBanApp {
         self.apply_shared_settings(snapshot.settings, cx);
         self.apply_watchlist_snapshot(snapshot.watchlist, cx);
         self.apply_quote_batch(snapshot.quotes, cx);
+        if new_instance {
+            self.detail.reset_series();
+            if self.shell.detail().is_some() {
+                self.ensure_detail_loaded(cx);
+            }
+        }
         self.quote.health = snapshot.health;
         self.source_error = None;
         self.sync_menu();
@@ -356,16 +362,17 @@ impl PanBanApp {
             self.quote.fetched_at = None;
             self.quote.stale = false;
             self.quote.missing.clear();
-            let generation = self.detail.generation.wrapping_add(1);
-            self.detail = DetailState {
-                generation,
-                ..DetailState::default()
-            };
+            // Keep the selected stock, tab and adjustment; only the series
+            // belong to the previous source.
+            self.detail.reset_series();
             self.quote.health = FeedHealth {
                 market_open: clock::is_market_open(now_ms()),
                 ..Default::default()
             };
             self.quote.last_update_label = "--:--:--".into();
+            if self.shell.detail().is_some() {
+                self.ensure_detail_loaded(cx);
+            }
         }
         self.source_error = None;
         cx.notify();
@@ -472,13 +479,17 @@ impl PanBanApp {
         if source == self.shared.source && !self.shared.mock {
             return;
         }
+        self.shared_write_generation = self.shared_write_generation.wrapping_add(1);
+        let generation = self.shared_write_generation;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
             let result = client.set_source(source).await;
             let _ = this.update(cx, |app, cx| match result {
+                _ if app.shared_write_generation != generation => {}
                 Ok(settings) => {
-                    app.apply_shared_settings(settings, cx);
-                    app.restart_quote_subscription(cx);
+                    if app.apply_shared_settings(settings, cx) {
+                        app.restart_quote_subscription(cx);
+                    }
                     cx.notify();
                 }
                 Err(error) => {

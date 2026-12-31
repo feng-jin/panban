@@ -1,6 +1,7 @@
 use super::watchlist::WatchlistWriteOutcome;
 use super::{
-    DesktopSettings, DesktopStore, DetailState, Frame, PanBanApp, StoredWindow, frame_is_reachable,
+    DesktopSettings, DesktopStore, DetailState, Frame, LoadState, PanBanApp, StoredWindow,
+    frame_is_reachable,
 };
 use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, point, px, size};
 use panban_core::SearchHit;
@@ -163,6 +164,44 @@ fn older_shared_settings_cannot_replace_a_newer_revision() {
         assert_eq!(app.shared.source, panban_core::DataSource::Eastmoney);
         assert_eq!(app.settings.refresh_secs, 10);
         assert_eq!(app.shared.revision, 2);
+    });
+}
+
+#[test]
+fn switching_source_keeps_the_selected_detail_stock_and_tab() {
+    let mut cx = TestAppContext::single();
+    let (_directory, app) = headless(&mut cx);
+    let symbol = Symbol::new("600519", Market::Shanghai);
+    let source = app.update(&mut cx, |app, _| {
+        app.detail.symbol = Some(symbol.clone());
+        app.detail.tab = super::DetailTab::Kline;
+        app.detail.adjustment = panban_chart::Adjustment::Backward;
+        app.detail.generation = 7;
+        app.detail.kline = LoadState::Failed("old source".into());
+        app.shared.source
+    });
+    let other = if source == panban_core::DataSource::Eastmoney {
+        panban_core::DataSource::Sina
+    } else {
+        panban_core::DataSource::Eastmoney
+    };
+    app.update(&mut cx, |app, cx| {
+        assert!(app.apply_shared_settings(
+            panban_protocol::SharedSettings {
+                source: other,
+                refresh_secs: app.settings.refresh_secs,
+                revision: app.shared.revision + 1,
+            },
+            cx,
+        ));
+    });
+    app.update(&mut cx, |app, _| {
+        assert_eq!(app.detail.symbol, Some(symbol));
+        assert_eq!(app.detail.tab, super::DetailTab::Kline);
+        assert_eq!(app.detail.adjustment, panban_chart::Adjustment::Backward);
+        assert_eq!(app.detail.generation, 8);
+        assert!(matches!(app.detail.kline, LoadState::Idle));
+        assert!(matches!(app.detail.intraday, LoadState::Idle));
     });
 }
 

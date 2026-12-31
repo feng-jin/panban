@@ -12,9 +12,7 @@ use std::rc::Rc;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use panban_chart::{
-    Bar, IntradayData, KlineData, PriceRange, max_intraday_volume, max_volume, moving_averages,
-};
+use panban_chart::{Bar, IntradayData, KlineData, PriceRange, max_intraday_volume, max_volume};
 
 use crate::theme;
 
@@ -54,6 +52,17 @@ pub const TIME_AXIS_HEIGHT: f32 = 16.0;
 pub const VOLUME_FRACTION: f32 = 0.22;
 pub const VOLUME_GAP: f32 = 6.0;
 pub const VOLUME_READOUT_HEIGHT: f32 = 16.0;
+
+/// Short plots use fewer price labels; the grid and axis share this choice.
+pub const PRICE_TICK_SHORT_HEIGHT: f32 = 84.0;
+
+pub fn price_tick_count(plot_height: f32) -> usize {
+    if plot_height < PRICE_TICK_SHORT_HEIGHT {
+        3
+    } else {
+        5
+    }
+}
 
 /// Chart-local geometry, computed once in `prepaint` and reused while painting.
 #[derive(Clone, Copy)]
@@ -239,8 +248,9 @@ fn candle_color(tone: CandleTone, theme: &Theme) -> Hsla {
 }
 
 fn paint_grid(window: &mut Window, layout: &ChartLayout, theme: &Theme) {
-    for step in 0..=4 {
-        let fraction = step as f32 / 4.0;
+    let ticks = price_tick_count(f32::from(layout.plot.size.height));
+    for step in 0..ticks {
+        let fraction = step as f32 / (ticks - 1) as f32;
         let y = layout.plot.origin.y + layout.plot.size.height * fraction;
         paint_line(
             window,
@@ -394,7 +404,7 @@ pub fn intraday_chart(
     let start = visible.start.min(data.points.len());
     let end = visible.end.clamp(start, data.points.len());
     let max_volume = max_intraday_volume(&data.points[start..end]);
-    let paint_data = data.clone();
+    let paint_data = data;
     let span = slots.1.saturating_sub(slots.0) + 1;
 
     canvas(
@@ -474,12 +484,13 @@ pub fn intraday_chart(
             }
 
             if let Some(hover) = hover {
-                let selected = intraday_point_at(&paint_data, layout.surface, slots, hover.x)
-                    .and_then(|index| paint_data.points.get(index))
-                    .filter(|point| {
-                        let slot = intraday_slot(point.timestamp);
-                        slot >= slots.0 && slot <= slots.1
-                    });
+                let selected =
+                    intraday_point_at(&paint_data, start..end, layout.surface, slots, hover.x)
+                        .and_then(|index| paint_data.points.get(index))
+                        .filter(|point| {
+                            let slot = intraday_slot(point.timestamp);
+                            slot >= slots.0 && slot <= slots.1
+                        });
                 let selected_x = selected.map_or(hover.x, |point| {
                     layout.point_x(intraday_slot(point.timestamp))
                 });
@@ -536,6 +547,7 @@ pub fn kline_chart(
     hover: Option<Point<Pixels>>,
     layout_out: Rc<Cell<Bounds<Pixels>>>,
     price_top_inset: f32,
+    averages: [Vec<Option<f64>>; 4],
 ) -> impl IntoElement {
     let start = visible.start.min(data.bars.len());
     let end = visible.end.clamp(start, data.bars.len());
@@ -554,7 +566,7 @@ pub fn kline_chart(
 
     let paint_bars = bars;
     let paint_tones = tones;
-    let paint_averages = moving_averages(&data.bars);
+    let paint_averages = averages;
 
     canvas(
         move |bounds, _window, _cx| {
@@ -666,16 +678,30 @@ pub fn intraday_slot_at(layout: Bounds<Pixels>, slots: (usize, usize), x: Pixels
 /// Absolute point index nearest to the session slot under the pointer.
 pub fn intraday_point_at(
     data: &IntradayData,
+    visible: Range<usize>,
     layout: Bounds<Pixels>,
     slots: (usize, usize),
     x: Pixels,
 ) -> Option<usize> {
     let slot = intraday_slot_at(layout, slots, x)?;
-    data.points
+    let start = visible.start.min(data.points.len());
+    let end = visible.end.clamp(start, data.points.len());
+    data.points[start..end]
         .iter()
         .enumerate()
         .min_by_key(|(_, point)| intraday_slot(point.timestamp).abs_diff(slot))
-        .map(|(index, _)| index)
+        .map(|(index, _)| start + index)
+}
+
+/// The point index range visible in a session-slot window.
+pub fn intraday_visible_range(data: &IntradayData, slots: (usize, usize)) -> Range<usize> {
+    let first = data
+        .points
+        .partition_point(|point| intraday_slot(point.timestamp) < slots.0);
+    let last = data
+        .points
+        .partition_point(|point| intraday_slot(point.timestamp) <= slots.1);
+    first..last.max(first)
 }
 
 pub fn pointer_in_chart(
@@ -774,11 +800,13 @@ pub fn kline_index_at(
 mod tests {
     use super::{
         AXIS_WIDTH, CandleTone, ChartLayout, SESSION_SLOTS, VOLUME_FRACTION, VOLUME_READOUT_HEIGHT,
-        candle_color, candle_tone, intraday_crosshair_x, intraday_slot, intraday_slot_at,
-        kline_crosshair_x, kline_index_at, pointer_in_chart, pointer_price, tick_color,
+        candle_color, candle_tone, intraday_crosshair_x, intraday_point_at, intraday_slot,
+        intraday_slot_at, intraday_visible_range, kline_crosshair_x, kline_index_at,
+        pointer_in_chart, pointer_price, tick_color,
     };
     use gpui_kit::{Bounds, point, px, size};
-    use panban_chart::PriceRange;
+    use panban_chart::{IntradayData, IntradayPoint, PriceRange};
+    use panban_watchlist::{Market, Symbol};
 
     #[test]
     fn intraday_volume_distinguishes_flat_from_rising() {
@@ -924,6 +952,32 @@ mod tests {
         assert_eq!(intraday_slot_at(bounds, zoomed, mid), Some(130));
         assert_eq!(kline_index_at(bounds, 10, 4, px(1.0)), Some(4));
         assert!(kline_index_at(bounds, 0, 0, px(1.0)).is_none());
+    }
+
+    #[test]
+    fn intraday_selection_stays_inside_the_visible_slots() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(300.0), px(220.0)));
+        let slots = (50, 70);
+        let data = IntradayData {
+            symbol: Symbol::new("600519", Market::Shanghai),
+            pre_close: 10.0,
+            points: [at(10, 10), at(10, 25), at(10, 30)]
+                .into_iter()
+                .map(|timestamp| IntradayPoint {
+                    timestamp,
+                    price: 10.0,
+                    avg_price: 10.0,
+                    volume: 1.0,
+                    amount: 10.0,
+                })
+                .collect(),
+        };
+        let visible = intraday_visible_range(&data, slots);
+        assert_eq!(visible, 1..3);
+        let x = intraday_crosshair_x(bounds, slots, 50).expect("slot 50 is visible");
+        // Slot 50 is nearest to the first point globally, but that point is
+        // outside the visible range and must not be selected.
+        assert_eq!(intraday_point_at(&data, visible, bounds, slots, x), Some(1));
     }
 
     #[test]

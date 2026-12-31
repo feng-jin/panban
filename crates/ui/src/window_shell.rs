@@ -67,6 +67,9 @@ pub(crate) fn open_panel<V: Render>(
     cx: &mut App,
     build: impl FnOnce(Entity<PanBanApp>, &mut Window, &mut Context<V>) -> V + 'static,
 ) {
+    if app.read(cx).panel_pending(kind) {
+        return;
+    }
     let ticket = app.update(cx, |app, cx| app.begin_panel(kind, cx));
     let state = app.clone();
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
@@ -93,6 +96,12 @@ pub(crate) fn open_panel<V: Render>(
                         }
                         let app = state.clone();
                         cx.defer(move |cx| {
+                            if handle
+                                .update(cx, |_, window, _| window.is_window_active())
+                                .unwrap_or(false)
+                            {
+                                return;
+                            }
                             let state = app.read(cx);
                             if state.panel_handle() != Some(handle) {
                                 return;
@@ -188,6 +197,43 @@ pub(crate) fn beside_main(app: &PanBanApp, window_size: Size<Pixels>, cx: &App) 
     } else {
         Bounds::centered(None, window_size, cx)
     }
+}
+
+/// Fits a panel's requested size inside the display that hosts the main
+/// window, leaving the same 12px margin the placement helper uses. A frame
+/// saved on a larger display must not open partially off screen.
+pub(crate) fn fit_panel_size(app: &PanBanApp, desired: Size<Pixels>, cx: &App) -> Size<Pixels> {
+    let displays: Vec<Bounds<Pixels>> = cx
+        .displays()
+        .iter()
+        .map(|display| display.visible_bounds())
+        .collect();
+    let display = app
+        .stored_main_window
+        .filter(|_| !app.is_hidden())
+        .and_then(|frame| {
+            let main = Bounds::new(
+                point(px(frame.x as f32), px(frame.y as f32)),
+                size(px(frame.width as f32), px(frame.height as f32)),
+            );
+            displays
+                .iter()
+                .find(|display| display.contains(&main.center()))
+                .copied()
+        })
+        .or_else(|| displays.first().copied());
+    let Some(display) = display else {
+        return desired;
+    };
+    let margin = px(12.);
+    size(
+        desired
+            .width
+            .min((display.size.width - margin * 2.).max(px(0.))),
+        desired
+            .height
+            .min((display.size.height - margin * 2.).max(px(0.))),
+    )
 }
 
 /// Brings a live window to the user, also when PanBan is not the frontmost app.

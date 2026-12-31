@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IconName;
 use gpui_kit::component::Sizable;
@@ -25,10 +26,12 @@ use panban_state::{DetailTab, Frame, PanBanApp};
 const WIDTH: f32 = 400.0;
 const HEIGHT: f32 = 300.0;
 const MIN_WIDTH: f32 = 300.0;
-const MIN_HEIGHT: f32 = 220.0;
+const MIN_HEIGHT: f32 = 260.0;
 const DEFAULT_KLINE_BARS: usize = 60;
 const INTRADAY_READOUT_INSET: f32 = 20.0;
 const KLINE_READOUT_INSET: f32 = 34.0;
+/// Compact K-lines show a two-line MA legend and a compact OHLC row on hover.
+const KLINE_COMPACT_READOUT_INSET: f32 = 48.0;
 const READOUT_SIZE: f32 = 10.5;
 const READOUT_LINE_HEIGHT: f32 = 14.0;
 const VOLUME_VALUE_WIDTH: f32 = 64.0;
@@ -120,6 +123,7 @@ fn readout_row_with_gap(
         .items_center()
         .gap(px(gap))
         .px_1()
+        .overflow_hidden()
         .rounded(px(3.))
         .bg(cx.theme().background.opacity(0.92))
         .children(metrics)
@@ -168,6 +172,7 @@ pub struct DetailWindow {
     symbol_seen: Option<panban_watchlist::Symbol>,
     dragging: bool,
     drag_anchor: f32,
+    chart_focus: FocusHandle,
     _observe: Subscription,
     _observe_bounds: Subscription,
     _keys: Subscription,
@@ -249,7 +254,8 @@ impl DetailWindow {
             bounds_app.update(cx, |app, cx| app.record_detail_frame(frame, cx));
         });
         let observe = cx.observe(&app, |this, app, cx| {
-            let symbol = app.read(cx).detail.symbol.clone();
+            let state = app.read(cx);
+            let symbol = state.detail.symbol.clone();
             if symbol != this.symbol_seen {
                 this.symbol_seen = symbol;
                 // A new stock starts at the full session / default daily-K window.
@@ -257,10 +263,12 @@ impl DetailWindow {
                 this.kline_view = Viewport::full(0);
                 this.hover = None;
             }
+            this.sync_views(state);
             cx.notify();
         });
         let symbol_seen = app.read(cx).detail.symbol.clone();
-        Self {
+        let chart_focus = cx.focus_handle();
+        let mut view = Self {
             app,
             hover: None,
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -269,9 +277,32 @@ impl DetailWindow {
             symbol_seen,
             dragging: false,
             drag_anchor: 0.0,
+            chart_focus,
             _observe: observe,
             _observe_bounds: observe_bounds,
             _keys: keys,
+        };
+        view.sync_views(view.app.read(cx));
+        view
+    }
+
+    fn sync_views(&mut self, app: &PanBanApp) {
+        if app.detail.intraday.ready().is_some() {
+            let total = charts::SESSION_SLOTS;
+            if self.intraday_view.is_empty() {
+                self.intraday_view = Viewport::full(total);
+            }
+            self.intraday_view.clamp(total);
+            if self.intraday_view.is_full(total) {
+                self.intraday_view = Viewport::full(total);
+            }
+        }
+        if let Some(data) = app.detail.kline.ready() {
+            let total = data.bars.len();
+            if self.kline_view.is_empty() {
+                self.kline_view = default_kline_viewport(total);
+            }
+            self.kline_view.clamp(total);
         }
     }
 
@@ -432,7 +463,7 @@ impl DetailWindow {
                     .flex_shrink_0(),
             )
             .child(
-                theme::digits(stale.map(String::from).unwrap_or(change), change_color)
+                theme::digits(change, change_color)
                     .text_size(px(11.))
                     .flex_shrink_0(),
             )
@@ -586,6 +617,15 @@ impl DetailWindow {
             .into_any_element()
     }
 
+    fn empty(&self, cx: &App, message: &str) -> AnyElement {
+        v_flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .child(theme::caption(cx.theme().muted_foreground, message.to_string()).text_xs())
+            .into_any_element()
+    }
+
     fn failure(&self, message: String, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.clone();
         div()
@@ -624,7 +664,7 @@ impl DetailWindow {
                 - bounds.size.height * charts::VOLUME_FRACTION
                 - px(charts::VOLUME_GAP + top_inset),
         );
-        let tick_count = if plot_height < 84.0 { 3 } else { 5 };
+        let tick_count = charts::price_tick_count(plot_height);
         let labels: Vec<(String, Hsla)> = (0..tick_count)
             .map(|index| {
                 let ratio = 1.0 - index as f64 / (tick_count - 1) as f64;
@@ -660,7 +700,8 @@ impl DetailWindow {
                     .enumerate()
                     .map(|(tick, (label, color))| {
                         theme::digits(label, color)
-                            .text_xs()
+                            .text_size(px(10.))
+                            .line_height(px(13.))
                             .id(("axis-price", tick))
                             .whitespace_nowrap()
                     }),
@@ -711,7 +752,8 @@ impl DetailWindow {
                     return None;
                 }
                 let label = theme::digits(label, cx.theme().muted_foreground)
-                    .text_xs()
+                    .text_size(px(10.))
+                    .line_height(px(13.))
                     .id(("axis-time", tick));
                 let slot = div()
                     .absolute()
@@ -720,9 +762,12 @@ impl DetailWindow {
                     .flex()
                     .items_center()
                     .child(label);
-                Some(match tick {
-                    0 => slot.left(px(0.)).w(relative(1.0 / 3.0)).justify_start(),
-                    tick if tick == last => slot.right(px(0.)).w(relative(1.0 / 3.0)).justify_end(),
+                Some(match (last, tick) {
+                    (0, _) => slot.left(px(0.)).right(px(0.)).justify_center(),
+                    (_, 0) => slot.left(px(0.)).w(relative(1.0 / 3.0)).justify_start(),
+                    (_, tick) if tick == last => {
+                        slot.right(px(0.)).w(relative(1.0 / 3.0)).justify_end()
+                    }
                     _ => slot
                         .left(relative(1.0 / 3.0))
                         .right(relative(1.0 / 3.0))
@@ -801,7 +846,8 @@ impl DetailWindow {
                     self.intraday_view.start,
                     self.intraday_view.end.saturating_sub(1),
                 );
-                charts::intraday_point_at(data, bounds, slots, hover.x)
+                let visible = charts::intraday_visible_range(data, slots);
+                charts::intraday_point_at(data, visible, bounds, slots, hover.x)
                     .and_then(|index| data.points.get(index))
                     .filter(|point| {
                         let slot = charts::intraday_slot(point.timestamp);
@@ -867,6 +913,17 @@ impl DetailWindow {
         let compact_kline = tab == DetailTab::Kline
             && f32::from(window.bounds().size.width) - 20.0 - charts::AXIS_WIDTH
                 < COMPACT_PLOT_WIDTH;
+        let kline_top_inset = if compact_kline {
+            KLINE_COMPACT_READOUT_INSET
+        } else {
+            KLINE_READOUT_INSET
+        };
+        let chart_ready = match tab {
+            DetailTab::Intraday => intraday
+                .as_ref()
+                .is_some_and(|data| !data.points.is_empty()),
+            DetailTab::Kline => kline.as_ref().is_some_and(|data| !data.bars.is_empty()),
+        };
         let mut ma_values = Vec::new();
         let mut primary_readout = None;
         let mut volume_values = None;
@@ -882,14 +939,6 @@ impl DetailWindow {
                 let loading = self.app.read(cx).detail.intraday.is_loading();
                 match intraday {
                     Some(data) if !data.points.is_empty() => {
-                        let total = charts::SESSION_SLOTS;
-                        if self.intraday_view.is_empty() {
-                            self.intraday_view = Viewport::full(total);
-                        }
-                        self.intraday_view.clamp(total);
-                        if self.intraday_view.is_full(total) {
-                            self.intraday_view = Viewport::full(total);
-                        }
                         let slots = (
                             self.intraday_view.start,
                             self.intraday_view
@@ -911,6 +960,7 @@ impl DetailWindow {
                             .and_then(|hover| {
                                 charts::intraday_point_at(
                                     &data,
+                                    visible.clone(),
                                     self.chart_bounds.get(),
                                     slots,
                                     hover.x,
@@ -979,7 +1029,7 @@ impl DetailWindow {
                     }
                     Some(_) => (
                         PriceRange::new(0.0, 1.0),
-                        self.loading(cx, "当日暂无分时数据").into_any_element(),
+                        self.empty(cx, "当日暂无分时数据").into_any_element(),
                     ),
                     None if loading => (
                         PriceRange::new(0.0, 1.0),
@@ -996,11 +1046,6 @@ impl DetailWindow {
                 let loading = self.app.read(cx).detail.kline.is_loading();
                 match kline {
                     Some(data) if !data.bars.is_empty() => {
-                        let total = data.bars.len();
-                        if self.kline_view.is_empty() {
-                            self.kline_view = default_kline_viewport(total);
-                        }
-                        self.kline_view.clamp(total);
                         let visible: Range<usize> = self.kline_view.start..self.kline_view.end;
                         let averages = moving_averages(&data.bars);
                         let selected = self.kline_selection(data.bars.len());
@@ -1073,14 +1118,15 @@ impl DetailWindow {
                             price,
                             self.hover,
                             self.chart_bounds.clone(),
-                            KLINE_READOUT_INSET,
+                            kline_top_inset,
+                            averages,
                         )
                         .into_any_element();
                         (price, chart)
                     }
                     Some(_) => (
                         PriceRange::new(0.0, 1.0),
-                        self.loading(cx, "暂无日K数据").into_any_element(),
+                        self.empty(cx, "暂无日K数据").into_any_element(),
                     ),
                     None if loading => (
                         PriceRange::new(0.0, 1.0),
@@ -1095,7 +1141,7 @@ impl DetailWindow {
         };
 
         let top_inset = if show_ma_legend {
-            KLINE_READOUT_INSET
+            kline_top_inset
         } else if primary_readout.is_some() {
             INTRADAY_READOUT_INSET
         } else {
@@ -1175,6 +1221,8 @@ impl DetailWindow {
                 .into_any_element()
         });
 
+        let chart_bounds = self.chart_bounds.clone();
+        let view = cx.weak_entity();
         div()
             .relative()
             .flex_1()
@@ -1184,27 +1232,49 @@ impl DetailWindow {
                     .id("chart-surface")
                     .relative()
                     .size_full()
+                    .track_focus(&self.chart_focus)
+                    .role(Role::Image)
+                    .aria_label(match tab {
+                        DetailTab::Intraday => "分时图",
+                        DetailTab::Kline => "日K图",
+                    })
+                    .on_key_down(cx.listener(Self::handle_chart_key))
+                    .on_prepaint(move |bounds, window, _cx| {
+                        if chart_bounds.get() != bounds {
+                            chart_bounds.set(bounds);
+                            let view = view.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = view.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    })
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                         let bounds = this.chart_bounds.get();
                         let x = f32::from(event.position.x) - f32::from(bounds.origin.x);
                         // The chart draws in window coordinates, so the crosshair
                         // must keep the absolute position; only panning needs the
                         // chart-local x.
+                        let changed = this.hover != Some(event.position);
                         this.hover = Some(event.position);
                         if this.dragging {
                             this.pan_to(x, bounds, cx);
                         }
-                        cx.notify();
+                        if changed || this.dragging {
+                            cx.notify();
+                        }
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            window.focus(&this.chart_focus, cx);
                             if event.click_count == 2 {
                                 this.reset_chart(cx);
                                 return;
                             }
                             this.dragging = true;
-                            this.drag_anchor = f32::from(event.position.x);
+                            let bounds = this.chart_bounds.get();
+                            this.drag_anchor =
+                                f32::from(event.position.x) - f32::from(bounds.origin.x);
                             cx.notify();
                         }),
                     )
@@ -1234,12 +1304,18 @@ impl DetailWindow {
                         cx.notify();
                     }))
                     .child(body)
-                    .child(axis)
-                    .child(time_axis)
-                    .children(main_readout)
-                    .children(volume_overlay)
+                    .when(chart_ready, |this| {
+                        this.child(axis)
+                            .child(time_axis)
+                            .children(main_readout)
+                            .children(volume_overlay)
+                            .children(axis_badges)
+                    })
                     .children(warning)
-                    .children(axis_badges),
+                    .when(!chart_ready, |this| {
+                        // The empty/loading/failure body is the whole chart.
+                        this
+                    }),
             )
             .into_any_element()
     }
@@ -1272,15 +1348,18 @@ impl DetailWindow {
                 if range.is_empty() {
                     return Vec::new();
                 }
-                [
+                let mut indices = vec![
                     range.start,
                     (range.start + range.end) / 2,
                     range.end.saturating_sub(1),
-                ]
-                .into_iter()
-                .filter_map(|index| data.bars.get(index))
-                .map(|bar| format::day_label(bar.timestamp))
-                .collect()
+                ];
+                indices.sort_unstable();
+                indices.dedup();
+                indices
+                    .into_iter()
+                    .filter_map(|index| data.bars.get(index))
+                    .map(|bar| format::day_label(bar.timestamp))
+                    .collect()
             }
         }
     }
@@ -1309,6 +1388,80 @@ impl DetailWindow {
             view.pan(samples, total);
             self.drag_anchor = x;
         }
+    }
+
+    fn handle_chart_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if !matches!(key, "left" | "right" | "home" | "end") {
+            return;
+        }
+        let bounds = self.chart_bounds.get();
+        if bounds.size.width <= px(0.) {
+            return;
+        }
+        let y = bounds.origin.y + bounds.size.height * 0.4;
+        let app = self.app.read(cx);
+        match app.detail.tab {
+            DetailTab::Intraday => {
+                let Some(data) = app.detail.intraday.ready() else {
+                    return;
+                };
+                let slots = (
+                    self.intraday_view.start,
+                    self.intraday_view.end.saturating_sub(1),
+                );
+                let visible = charts::intraday_visible_range(data, slots);
+                let current = self
+                    .hover
+                    .and_then(|hover| charts::intraday_slot_at(bounds, slots, hover.x))
+                    .unwrap_or(slots.1);
+                let target = match key {
+                    "left" => current.saturating_sub(1).max(slots.0),
+                    "right" => (current + 1).min(slots.1),
+                    "home" => slots.0,
+                    _ => slots.1,
+                };
+                let Some(x) = charts::intraday_crosshair_x(bounds, slots, target) else {
+                    return;
+                };
+                let Some(index) = charts::intraday_point_at(data, visible, bounds, slots, x) else {
+                    return;
+                };
+                let Some(sample) = data.points.get(index) else {
+                    return;
+                };
+                let slot = charts::intraday_slot(sample.timestamp);
+                if let Some(x) = charts::intraday_crosshair_x(bounds, slots, slot) {
+                    self.hover = Some(point(x, y));
+                }
+            }
+            DetailTab::Kline => {
+                let Some(data) = app.detail.kline.ready() else {
+                    return;
+                };
+                let total = data.bars.len();
+                if total == 0 {
+                    return;
+                }
+                let current = self.kline_selection(total);
+                let target = match key {
+                    "left" => current.saturating_sub(1),
+                    "right" => (current + 1).min(total - 1),
+                    "home" => self.kline_view.start.min(total - 1),
+                    _ => self.kline_view.end.saturating_sub(1).min(total - 1),
+                };
+                if let Some(x) = charts::kline_crosshair_x(
+                    bounds,
+                    self.kline_view.len(),
+                    self.kline_view.start,
+                    target,
+                ) {
+                    self.hover = Some(point(x, y));
+                }
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn zoom(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -1350,7 +1503,7 @@ impl Render for DetailWindow {
             .flex_col()
             .border_1()
             .border_color(cx.theme().border)
-            .rounded(cx.theme().radius_lg)
+            .rounded(cx.theme().window_radius)
             .bg(cx.theme().background)
             .overflow_hidden()
             .child(header)
@@ -1390,11 +1543,12 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
         .stored_detail_window
         .map(|s| size(px(s.width as f32), px(s.height as f32)))
         .filter(|s| s.width >= px(MIN_WIDTH) && s.height >= px(MIN_HEIGHT));
-    let bounds = crate::window_shell::beside_main(
+    let desired = crate::window_shell::fit_panel_size(
         state,
         saved_size.unwrap_or(size(px(WIDTH), px(HEIGHT))),
         cx,
     );
+    let bounds = crate::window_shell::beside_main(state, desired, cx);
     let options = WindowOptions {
         is_resizable: true,
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),

@@ -127,7 +127,7 @@ impl MainWindow {
         }
         let gap = gap.unwrap_or(row_index);
         self.app.update(cx, |app, cx| {
-            app.drag_active = false;
+            app.set_drag_active(false, cx);
             app.move_symbol_to_gap(&dragged.symbol, gap, cx)
         });
         cx.notify();
@@ -136,7 +136,8 @@ impl MainWindow {
     pub(super) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
         self.drag.stop_autoscroll();
         if self.app.read(cx).drag_active {
-            self.app.update(cx, |app, _| app.drag_active = false);
+            self.app
+                .update(cx, |app, cx| app.set_drag_active(false, cx));
         }
         let had_source = self.drag.source.take().is_some();
         if self.drag.gap.take().is_some() || had_source {

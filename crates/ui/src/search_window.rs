@@ -20,10 +20,13 @@ use panban_watchlist::{Board, Symbol};
 use crate::theme;
 
 const WIDTH: f32 = 320.0;
-const HEADER_HEIGHT: f32 = 42.;
-const ROW_HEIGHT: f32 = 38.;
+// GPUI Kit's large Command at the 12px theme font: 33px input + 1px divider,
+// 35px item rows (26px content + 2 × 4.5px padding), and the 3px list padding
+// on each side.
+const HEADER_HEIGHT: f32 = 34.;
+const ROW_HEIGHT: f32 = 35.;
 const FOOTER_HEIGHT: f32 = 30.;
-const RESULTS_PADDING: f32 = 4.;
+const RESULTS_PADDING: f32 = 3.;
 // The default frame holds five complete results and a one-point outer border.
 const HEIGHT: f32 = HEADER_HEIGHT + 5. * ROW_HEIGHT + 2. * RESULTS_PADDING + FOOTER_HEIGHT + 2.;
 
@@ -76,7 +79,24 @@ impl SearchWindow {
             command.update(cx, |state, cx| state.set_loading(true, window, cx));
         }
         let observe = cx.observe_in(&app, window, |this, app, window, cx| {
-            let model = SearchModel::new(app.read(cx));
+            let state = app.read(cx);
+            let watchlist_same = state.watchlist.len() == this.model.watchlist.len()
+                && state
+                    .watchlist
+                    .items()
+                    .iter()
+                    .zip(&this.model.watchlist)
+                    .all(|(item, symbol)| &item.symbol == symbol);
+            if state.search.query == this.model.query
+                && state.search.hits == this.model.hits
+                && state.search.loading == this.model.loading
+                && state.search.error == this.model.error
+                && state.watchlist_error.is_some() == this.model.write_failed
+                && watchlist_same
+            {
+                return;
+            }
+            let model = SearchModel::new(state);
             if this.input_loading != model.loading {
                 this.input_loading = model.loading;
                 this.command
@@ -327,7 +347,7 @@ impl Render for SearchWindow {
             .size_full()
             .flex()
             .flex_col()
-            .rounded(cx.theme().radius_lg)
+            .rounded(cx.theme().window_radius)
             .bg(cx.theme().background)
             .border_1()
             .border_color(cx.theme().border)
@@ -395,7 +415,8 @@ pub fn show(app: Entity<PanBanApp>, cx: &mut App) {
         return;
     }
     let state = app.read(cx);
-    let bounds = crate::window_shell::beside_main(state, size(px(WIDTH), px(HEIGHT)), cx);
+    let desired = crate::window_shell::fit_panel_size(state, size(px(WIDTH), px(HEIGHT)), cx);
+    let bounds = crate::window_shell::beside_main(state, desired, cx);
     let options =
         crate::window_shell::panel_options("盘伴 添加自选", bounds, state.settings.always_on_top);
     crate::window_shell::open_panel(
@@ -453,7 +474,7 @@ mod tests {
             size(px(WIDTH), px(HEIGHT)),
             &[display()],
         );
-        assert_eq!(f32::from(bounds.origin.y), 796.0);
+        assert_eq!(f32::from(bounds.origin.y), 1080.0 - 12.0 - HEIGHT);
         assert!(f32::from(bounds.origin.x) >= 12.0);
         assert!(f32::from(bounds.origin.x + bounds.size.width) <= 1908.0);
     }

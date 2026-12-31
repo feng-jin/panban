@@ -49,6 +49,11 @@ impl MainWindow {
         if let Some(native) = crate::window_shell::adopt(window, "main") {
             let handle = window.window_handle();
             app.update(cx, |app, _| app.attach_main_window(native, handle));
+        } else {
+            app.update(cx, |app, cx| {
+                app.window_error = Some("主窗口无法接管系统窗口，部分交互可能不可用".into());
+                cx.notify();
+            });
         }
 
         // The floating window is hidden, never destroyed: the tray entry and the
@@ -112,6 +117,10 @@ impl MainWindow {
         let row_count = app.read(cx).watchlist.len();
         let row_order = app.read(cx).symbols();
         let profile_compact = app.read(cx).settings.compact;
+        let drain_view = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = drain_view.update(cx, |this, cx| this.drain_ui_requests(cx));
+        });
         Self {
             app,
             profile_compact,
@@ -398,14 +407,23 @@ pub fn open(
         ..Default::default()
     };
 
+    let error_app = app.clone();
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| MainWindow::new(app, window, cx))
     });
     // The view adopts the native window and registers its own handle while the
     // build closure runs, so the outcome only decides the log line.
-    cx.spawn(async move |_| match opened.await {
+    cx.spawn(async move |cx| match opened.await {
         Ok(_) => info!("main window opened"),
-        Err(error) => error!(%error, "failed to open the main window"),
+        Err(error) => {
+            error!(%error, "failed to open the main window");
+            cx.update(|cx| {
+                error_app.update(cx, |app, cx| {
+                    app.window_error = Some("主窗口打开失败，请重启桌面端".into());
+                    cx.notify();
+                });
+            });
+        }
     })
     .detach();
 }

@@ -47,7 +47,7 @@ impl MainLayout {
         row_radius: 6.0,
         strip_pad: 4.0,
         row_pad: 5.0,
-        preview_width: 156.0,
+        preview_width: 184.0,
     };
 
     pub const COMPACT: Self = Self {
@@ -56,6 +56,7 @@ impl MainLayout {
         min_width: 140.0,
         min_height: 66.0,
         row: 36.0,
+        preview_width: 142.0,
         ..Self::STANDARD
     };
 

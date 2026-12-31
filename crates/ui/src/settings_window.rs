@@ -16,7 +16,7 @@ use panban_core::{DataSource, Direction};
 use panban_platform::cli_install::CliRegistrationState;
 
 use crate::{metrics::MainLayout, rows::QuoteRow, theme};
-use panban_state::{DisplayStyle, PanBanApp, REFRESH_CHOICES};
+use panban_state::{AppSettings, DisplayStyle, Frame, PanBanApp, REFRESH_CHOICES};
 
 const WIDTH: f32 = 400.0;
 const MIN_WIDTH: f32 = 360.0;
@@ -61,6 +61,24 @@ impl SettingsTab {
             Self::Appearance => 1,
             Self::Feed => 2,
             Self::About => 3,
+        }
+    }
+
+    fn page(self) -> panban_state::SettingsPage {
+        match self {
+            Self::General => panban_state::SettingsPage::General,
+            Self::Appearance => panban_state::SettingsPage::Appearance,
+            Self::Feed => panban_state::SettingsPage::Feed,
+            Self::About => panban_state::SettingsPage::About,
+        }
+    }
+
+    fn from_page(page: panban_state::SettingsPage) -> Self {
+        match page {
+            panban_state::SettingsPage::General => Self::General,
+            panban_state::SettingsPage::Appearance => Self::Appearance,
+            panban_state::SettingsPage::Feed => Self::Feed,
+            panban_state::SettingsPage::About => Self::About,
         }
     }
 }
@@ -108,9 +126,34 @@ pub struct SettingsWindow {
     cli_expanded: bool,
     cli_restore_height: Option<Pixels>,
     cli_applied_height: Option<Pixels>,
-    reset_confirm: bool,
+    stamp: SettingsStamp,
     _observe: Subscription,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(PartialEq)]
+struct SettingsStamp {
+    settings: AppSettings,
+    detail_opacity: f32,
+    hotkey_label: String,
+    hotkey_error: Option<String>,
+    autostart_error: Option<String>,
+    tray_error: Option<String>,
+    storage_error: Option<String>,
+}
+
+impl SettingsStamp {
+    fn from_app(app: &PanBanApp) -> Self {
+        Self {
+            settings: app.settings.clone(),
+            detail_opacity: app.detail_opacity,
+            hotkey_label: app.hotkey_label.clone(),
+            hotkey_error: app.hotkey_error.clone(),
+            autostart_error: app.autostart_error.clone(),
+            tray_error: app.tray_error.clone(),
+            storage_error: app.storage_error.clone(),
+        }
+    }
 }
 
 impl SettingsWindow {
@@ -181,6 +224,9 @@ impl SettingsWindow {
             let close_shortcut =
                 event.keystroke.key == "w" && event.keystroke.modifiers.secondary(cx);
             if event.keystroke.key == "escape" || close_shortcut {
+                close_app.update(cx, |app, _| {
+                    app.persist_settings_frame(Frame::from_bounds(window.bounds()))
+                });
                 crate::window_shell::close_later_and_refocus(window, close_app.clone(), cx);
                 cx.stop_propagation();
                 return;
@@ -200,7 +246,33 @@ impl SettingsWindow {
             }
         });
 
-        let observe = cx.observe(&app, |_, _, cx| cx.notify());
+        let observe = cx.observe(&app, |this, app, cx| {
+            let state = app.read(cx);
+            let requested = SettingsTab::from_page(state.settings_page);
+            let mut changed = false;
+            if this.tab != requested {
+                this.tab = requested;
+                this.scroll.set_offset(point(px(0.), px(0.)));
+                changed = true;
+            }
+            let stamp = SettingsStamp::from_app(state);
+            if this.tab == SettingsTab::Feed
+                || this.tab == SettingsTab::About
+                || stamp != this.stamp
+            {
+                this.stamp = stamp;
+                changed = true;
+            }
+            if changed {
+                cx.notify();
+            }
+        });
+        let stamp = SettingsStamp::from_app(app.read(cx));
+        let bounds_app = app.clone();
+        let observe_bounds = cx.observe_window_bounds(window, move |_this, window, cx| {
+            let frame = Frame::from_bounds(window.bounds());
+            bounds_app.update(cx, |app, cx| app.record_settings_frame(frame, cx));
+        });
         Self {
             app,
             tab: initial_tab,
@@ -210,9 +282,9 @@ impl SettingsWindow {
             cli_expanded: false,
             cli_restore_height: None,
             cli_applied_height: None,
-            reset_confirm: false,
+            stamp,
             _observe: observe,
-            _subscriptions: vec![subscription, detail_subscription, keys],
+            _subscriptions: vec![subscription, detail_subscription, keys, observe_bounds],
         }
     }
 
@@ -221,7 +293,7 @@ impl SettingsWindow {
             return;
         }
         self.tab = tab;
-        self.reset_confirm = false;
+        self.app.update(cx, |app, _| app.settings_page = tab.page());
         // Reset the viewport including the top inset, even on short displays.
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
@@ -325,6 +397,9 @@ impl SettingsWindow {
             .child(div().flex_1().flex().justify_end().child(
                 theme::close_button("settings-close").on_click(cx.listener(
                     |this, _, window, cx| {
+                        this.app.update(cx, |app, _| {
+                            app.persist_settings_frame(Frame::from_bounds(window.bounds()))
+                        });
                         crate::window_shell::close_later_and_refocus(window, this.app.clone(), cx);
                     },
                 )),
@@ -375,6 +450,7 @@ impl SettingsWindow {
     fn toggle(
         label: &'static str,
         checked: bool,
+        disabled: bool,
         set: fn(&mut PanBanApp, bool, &mut Context<PanBanApp>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -385,6 +461,7 @@ impl SettingsWindow {
                 .color(cx.theme().button_primary)
                 .accessibility_label(label)
                 .checked(checked)
+                .disabled(disabled)
                 .on_change(cx.listener(move |this, checked: &bool, _, cx| {
                     this.app.update(cx, |app, cx| set(app, *checked, cx));
                 })),
@@ -413,7 +490,7 @@ impl SettingsWindow {
             .ghost()
             .small()
             .compact()
-            .label("恢复默认")
+            .label("恢复本页默认")
             .text_color(cx.theme().primary)
     }
 
@@ -422,6 +499,7 @@ impl SettingsWindow {
         label: &'static str,
         value: f32,
         state: &Entity<SliderState>,
+        disabled: bool,
     ) -> AnyElement {
         Self::row(
             label,
@@ -429,7 +507,12 @@ impl SettingsWindow {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(Slider::new(state).accessibility_label(label).w(px(137.)))
+                .child(
+                    Slider::new(state)
+                        .accessibility_label(label)
+                        .disabled(disabled)
+                        .w(px(137.)),
+                )
                 .child(
                     div().w(px(34.)).flex().justify_end().child(
                         theme::digits(format!("{:.0}%", value * 100.), cx.theme().muted_foreground)
@@ -443,6 +526,7 @@ impl SettingsWindow {
         &self,
         id: &'static str,
         choices: Vec<(T, &'static str, String, bool)>,
+        disabled: bool,
         pick: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> TabBar {
@@ -459,7 +543,7 @@ impl SettingsWindow {
             .small()
             .selected_index(selected)
             .on_click(cx.listener(move |this, index, _, cx| {
-                if let Some(value) = values.get(*index) {
+                if !disabled && let Some(value) = values.get(*index) {
                     pick(this, *value, cx);
                 }
             }))
@@ -472,25 +556,18 @@ impl SettingsWindow {
 
     fn general_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
+        let read_only = app.desktop_read_only();
         let settings = app.settings.clone();
         let hotkey = app.hotkey_label.clone();
         let hotkey_error = app.hotkey_error.clone();
         let autostart_error = app.autostart_error.clone();
-        let reset_error = app.reset_error().map(str::to_owned);
-        let resetting = app.is_resetting();
+        let tray_error = app.tray_error.clone();
         let hotkey = if hotkey_error.is_some() {
             "不可用".to_owned()
         } else {
             hotkey
         };
-        let (color, note) = if let Some(error) = reset_error {
-            (cx.theme().warning_foreground, error)
-        } else if self.reset_confirm {
-            (
-                cx.theme().warning_foreground,
-                "将删除自选股、设置、缓存与 schema 迁移备份；完成后应用退出".into(),
-            )
-        } else if let Some(error) = autostart_error.or(hotkey_error) {
+        let (color, note) = if let Some(error) = autostart_error.or(hotkey_error).or(tray_error) {
             (cx.theme().warning_foreground, error)
         } else {
             let note = if settings.passthrough {
@@ -504,13 +581,21 @@ impl SettingsWindow {
             Self::toggle(
                 "始终置顶",
                 settings.always_on_top,
+                read_only,
                 PanBanApp::set_always_on_top,
                 cx,
             ),
-            Self::toggle("锁定位置", settings.locked, PanBanApp::set_locked, cx),
+            Self::toggle(
+                "锁定位置",
+                settings.locked,
+                read_only,
+                PanBanApp::set_locked,
+                cx,
+            ),
             Self::toggle(
                 "鼠标穿透",
                 settings.passthrough,
+                read_only,
                 PanBanApp::set_passthrough,
                 cx,
             ),
@@ -519,6 +604,7 @@ impl SettingsWindow {
             Self::toggle(
                 "登录后启动",
                 settings.launch_at_login,
+                read_only,
                 PanBanApp::set_launch_at_login,
                 cx,
             ),
@@ -537,73 +623,28 @@ impl SettingsWindow {
                     })),
             ),
         ];
-        let reset_control: AnyElement = if self.reset_confirm {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    Button::new("cancel-local-reset")
-                        .ghost()
-                        .small()
-                        .compact()
-                        .label("取消")
-                        .disabled(resetting)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.reset_confirm = false;
-                            this.app.update(cx, |app, cx| app.dismiss_reset_error(cx));
-                        })),
-                )
-                .child(
-                    Button::new("confirm-local-reset")
-                        .ghost()
-                        .small()
-                        .compact()
-                        .label(if resetting {
-                            "正在重置…"
-                        } else {
-                            "确认重置"
-                        })
-                        .text_color(cx.theme().warning_foreground)
-                        .disabled(resetting)
-                        .loading(resetting)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.app.update(cx, |app, cx| app.reset_local_data(cx));
-                        })),
-                )
-                .into_any_element()
-        } else {
-            Button::new("reset-local-data")
-                .ghost()
-                .small()
-                .compact()
-                .label("重置…")
-                .text_color(cx.theme().warning_foreground)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.reset_confirm = true;
-                    cx.notify();
-                }))
-                .into_any_element()
-        };
         Self::page()
             .child(Self::group(cx, behavior))
             .child(Self::group(cx, startup))
-            .child(Self::group(cx, [Self::row("重置本地数据", reset_control)]))
             .child(Self::footer(
                 color,
                 note,
-                Self::reset_button(cx).on_click(cx.listener(|this, _, _, cx| {
-                    this.app
-                        .update(cx, |app, cx| app.reset_general_settings(cx))
-                })),
+                Self::reset_button(cx)
+                    .disabled(read_only)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.app
+                            .update(cx, |app, cx| app.reset_general_settings(cx))
+                    })),
             ))
             .into_any_element()
     }
 
     fn appearance_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
+        let read_only = app.desktop_read_only();
         let settings = app.settings.clone();
         let detail_opacity = app.detail_opacity;
+        let preview_layout = MainLayout::for_compact(settings.compact);
         let style_chips = self.chips(
             "style-options",
             DisplayStyle::ALL
@@ -622,6 +663,7 @@ impl SettingsWindow {
                     )
                 })
                 .collect(),
+            read_only,
             |this, style, cx| {
                 this.app
                     .update(cx, |app, cx| app.set_display_style(style, cx));
@@ -639,6 +681,7 @@ impl SettingsWindow {
                 ),
                 (true, "layout-thin", "窄窗双行".to_owned(), settings.compact),
             ],
+            read_only,
             |this, compact, cx| this.app.update(cx, |app, cx| app.set_compact(compact, cx)),
             cx,
         );
@@ -660,13 +703,12 @@ impl SettingsWindow {
             .items_center()
             .h(px(40.))
             .gap(px(18.))
-            .child(theme::caption(cx.theme().muted_foreground, "实时预览").text_size(px(11.)))
-            .child(div().flex_1().child(sample.render(
-                "600519",
-                MainLayout::for_compact(settings.compact),
-                settings.display_style,
-                cx,
-            )));
+            .child(theme::caption(cx.theme().muted_foreground, "样式预览").text_size(px(11.)))
+            .child(
+                div()
+                    .w(px(preview_layout.width - 2. * preview_layout.body_side))
+                    .child(sample.render("600519", preview_layout, settings.display_style, cx)),
+            );
         Self::page()
             .child(Self::group(
                 cx,
@@ -679,21 +721,35 @@ impl SettingsWindow {
             .child(Self::group(
                 cx,
                 [
-                    Self::slider(cx, "悬浮窗不透明度", settings.opacity, &self.opacity),
-                    Self::slider(cx, "详情窗不透明度", detail_opacity, &self.detail_opacity),
+                    Self::slider(
+                        cx,
+                        "悬浮窗不透明度",
+                        settings.opacity,
+                        &self.opacity,
+                        read_only,
+                    ),
+                    Self::slider(
+                        cx,
+                        "详情窗不透明度",
+                        detail_opacity,
+                        &self.detail_opacity,
+                        read_only,
+                    ),
                 ],
             ))
             .child(Self::footer(
                 cx.theme().muted_foreground,
                 description,
-                Self::reset_button(cx).on_click(cx.listener(|this, _, window, cx| {
-                    this.app
-                        .update(cx, |app, cx| app.reset_appearance_settings(cx));
-                    this.opacity
-                        .update(cx, |state, cx| state.set_value(1., window, cx));
-                    this.detail_opacity
-                        .update(cx, |state, cx| state.set_value(1., window, cx));
-                })),
+                Self::reset_button(cx)
+                    .disabled(read_only)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.app
+                            .update(cx, |app, cx| app.reset_appearance_settings(cx));
+                        this.opacity
+                            .update(cx, |state, cx| state.set_value(1., window, cx));
+                        this.detail_opacity
+                            .update(cx, |state, cx| state.set_value(1., window, cx));
+                    })),
             ))
             .into_any_element()
     }
@@ -709,25 +765,35 @@ impl SettingsWindow {
             .or_else(|| app.source_error.clone());
         let status = app.feed_summary();
         let refreshed = format!("{} · {}", status, app.last_update_label());
+        let mut refresh_choices: Vec<(u64, &'static str, String, bool)> = REFRESH_CHOICES
+            .into_iter()
+            .map(|secs| {
+                let id: &'static str = match secs {
+                    3 => "refresh-3",
+                    5 => "refresh-5",
+                    10 => "refresh-10",
+                    _ => "refresh-30",
+                };
+                (
+                    secs,
+                    id,
+                    format!("{secs} 秒"),
+                    secs == settings.refresh_secs,
+                )
+            })
+            .collect();
+        if !REFRESH_CHOICES.contains(&settings.refresh_secs) {
+            refresh_choices.push((
+                settings.refresh_secs,
+                "refresh-current",
+                format!("{} 秒", settings.refresh_secs),
+                true,
+            ));
+        }
         let refresh_chips = self.chips(
             "refresh-options",
-            REFRESH_CHOICES
-                .into_iter()
-                .map(|secs| {
-                    let id: &'static str = match secs {
-                        3 => "refresh-3",
-                        5 => "refresh-5",
-                        10 => "refresh-10",
-                        _ => "refresh-30",
-                    };
-                    (
-                        secs,
-                        id,
-                        format!("{secs} 秒"),
-                        secs == settings.refresh_secs,
-                    )
-                })
-                .collect(),
+            refresh_choices,
+            false,
             |this, secs, cx| {
                 this.app
                     .update(cx, |app, cx| app.set_refresh_secs(secs, cx));
@@ -820,6 +886,7 @@ impl SettingsWindow {
         let app = self.app.read(cx);
         let cli_registration = app.cli_registration.clone();
         let cli_message = app.cli_message.clone();
+        let cli_error = app.cli_error.clone();
         let cli_action = match &cli_registration {
             Some(registration) => match registration.state {
                 CliRegistrationState::Disabled => "安装命令行工具…",
@@ -863,6 +930,9 @@ impl SettingsWindow {
             .child(cli_row)
             .when_some(cli_message, |this, message| {
                 this.child(theme::caption(cx.theme().muted_foreground, message).text_size(px(11.)))
+            })
+            .when_some(cli_error, |this, error| {
+                this.child(theme::caption(cx.theme().warning_foreground, error).text_size(px(11.)))
             })
     }
 
@@ -1059,12 +1129,29 @@ impl Render for SettingsWindow {
             .size_full()
             .flex()
             .flex_col()
-            .rounded(cx.theme().radius_lg)
+            .rounded(cx.theme().window_radius)
             .overflow_hidden()
             .bg(cx.theme().background)
             .child(self.header(cx))
             .border_1()
             .border_color(cx.theme().border)
+            .when_some(storage_error, |this, error| {
+                this.child(
+                    div().flex_shrink_0().px(px(15.)).pt(px(12.)).child(
+                        div()
+                            .p_2p5()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().warning)
+                            .child(
+                                theme::caption(
+                                    cx.theme().warning_foreground,
+                                    format!("本地存储异常：{error}；部分更改可能未保存"),
+                                )
+                                .text_size(px(11.)),
+                            ),
+                    ),
+                )
+            })
             .child(
                 div()
                     .id("settings-body")
@@ -1075,35 +1162,13 @@ impl Render for SettingsWindow {
                     .px(px(15.))
                     .pt(px(15.))
                     .pb(px(12.))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .when_some(storage_error, |this, error| {
-                                this.child(
-                                    div()
-                                        .mb_3()
-                                        .p_2p5()
-                                        .rounded(cx.theme().radius)
-                                        .bg(cx.theme().warning)
-                                        .child(
-                                            theme::caption(
-                                                cx.theme().warning_foreground,
-                                                format!(
-                                                    "本地存储异常：{error}；部分更改可能未保存"
-                                                ),
-                                            )
-                                            .text_size(px(11.)),
-                                        ),
-                                )
-                            })
-                            .child(div().w_full().child(content).with_animation(
-                                ("settings-page", self.tab.index()),
-                                Animation::new(cx.theme().motion_tokens().duration_fast),
-                                |page, progress| page.opacity(progress),
-                            )),
-                    ),
+                    .child(div().w_full().flex().flex_col().child(
+                        div().w_full().child(content).with_animation(
+                            ("settings-page", self.tab.index()),
+                            Animation::new(cx.theme().motion_tokens().duration_fast),
+                            |page, progress| page.opacity(progress),
+                        ),
+                    )),
             )
     }
 }
@@ -1121,16 +1186,40 @@ pub fn show_about(app: Entity<PanBanApp>, cx: &mut App) {
 }
 
 fn show_tab(app: Entity<PanBanApp>, tab: SettingsTab, cx: &mut App) {
+    app.update(cx, |app, cx| {
+        app.settings_page = tab.page();
+        cx.notify();
+    });
+    if let Some(handle) = app.read(cx).settings_window()
+        && handle
+            .update(cx, |_, window, cx| crate::window_shell::present(window, cx))
+            .is_ok()
+    {
+        return;
+    }
     let available = cx
         .active_display()
         .or_else(|| cx.primary_display())
         .map(|d| f32::from(d.visible_bounds().size.height) - 56.);
     let state = app.read(cx);
-    let bounds = crate::window_shell::beside_main(
-        state,
-        size(px(WIDTH), px(fitted_height(HEIGHT, available))),
-        cx,
-    );
+    let requested = state
+        .stored_settings_window
+        .map(|frame| size(px(frame.width as f32), px(frame.height as f32)))
+        .filter(|size| size.width >= px(MIN_WIDTH) && size.height >= px(MIN_HEIGHT))
+        .unwrap_or_else(|| size(px(WIDTH), px(fitted_height(HEIGHT, available))));
+    let desired = crate::window_shell::fit_panel_size(state, requested, cx);
+    let displays: Vec<_> = cx
+        .displays()
+        .iter()
+        .map(|display| display.visible_bounds())
+        .collect();
+    let bounds = state
+        .stored_settings_window
+        .filter(|frame| {
+            panban_state::frame_is_reachable(frame, &displays, MIN_WIDTH as u32, MIN_HEIGHT as u32)
+        })
+        .map(|frame| Bounds::new(point(px(frame.x as f32), px(frame.y as f32)), desired))
+        .unwrap_or_else(|| crate::window_shell::beside_main(state, desired, cx));
     let options = WindowOptions {
         is_resizable: true,
         window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),

@@ -53,6 +53,15 @@ pub enum PanelKind {
     Status,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsPage {
+    #[default]
+    General,
+    Appearance,
+    Feed,
+    About,
+}
+
 /// Window operations carried out by the view, including when the main window is hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiRequest {
@@ -242,22 +251,35 @@ pub struct PanBanApp {
     /// Last local-storage failure. Kept visible because later successful writes
     /// cannot prove that earlier user changes were not lost.
     pub storage_error: Option<String>,
-    reset_error: Option<String>,
-    resetting: bool,
     /// Set while the first daemon snapshot after an update is being checked.
     /// The old bundle is removed only after a daemon with this app's version
     /// has opened the database and returned that snapshot.
     pub(crate) update_cleanup_confirmed: bool,
     pub hotkey_label: String,
     pub hotkey_error: Option<String>,
+    /// Tray/menu-bar install failure, shown beside the shortcut status.
+    pub tray_error: Option<String>,
     /// Last launch-at-login failure, surfaced in settings.
     pub autostart_error: Option<String>,
     pub cli_registration: Option<panban_platform::cli_install::CliRegistration>,
     pub cli_message: Option<String>,
+    pub cli_error: Option<String>,
+    /// Last page requested for the settings window. The view mirrors this so
+    /// an already-open window can switch pages without being recreated.
+    pub settings_page: SettingsPage,
     pub stored_main_window: Option<StoredWindow>,
     pub stored_detail_window: Option<StoredWindow>,
+    pub stored_settings_window: Option<StoredWindow>,
     pub(crate) client: panban_client::Client,
     pub(crate) desktop: Option<DesktopStore>,
+    /// Set when another process removed `desktop.json` while this instance was
+    /// running. Persisting the in-memory copy would resurrect a reset profile.
+    pub(crate) desktop_reset: bool,
+    /// Monotonic token for daemon-backed settings writes so an older response
+    /// cannot overwrite the newest choice or restart the quote subscription.
+    shared_write_generation: u64,
+    opacity_previewed: bool,
+    detail_opacity_previewed: bool,
     pub(crate) watchlist_revision: u64,
     quote_subscription_task: Option<Task<()>>,
     window_save_task: Option<Task<()>>,
@@ -357,6 +379,7 @@ impl PanBanApp {
             });
         });
         let on_quit = cx.on_app_quit(|app, _| {
+            app.commit_previews();
             app.persist_window_if_changed();
             async move {}
         });
@@ -416,19 +439,25 @@ impl PanBanApp {
             shell: Shell::default(),
             hotkey_label,
             hotkey_error: None,
+            tray_error: None,
             autostart_error: None,
             cli_registration: None,
             cli_message: None,
+            cli_error: None,
+            settings_page: SettingsPage::default(),
             stored_main_window: None,
             stored_detail_window: None,
+            stored_settings_window: None,
             client,
             desktop,
+            desktop_reset: false,
+            shared_write_generation: 0,
+            opacity_previewed: false,
+            detail_opacity_previewed: false,
             watchlist_revision: 0,
             quote_subscription_task: None,
             window_save_task: None,
             storage_error,
-            reset_error: None,
-            resetting: false,
             update_cleanup_confirmed: false,
             _hotkey: None,
             _tray: None,
@@ -463,6 +492,7 @@ impl PanBanApp {
             Ok(tray) => Some(tray),
             Err(error) => {
                 warn!(%error, "menu-bar entry unavailable");
+                self.tray_error = Some(format!("托盘入口不可用：{error}"));
                 None
             }
         };
@@ -508,6 +538,32 @@ impl PanBanApp {
             && self.save_window("detail", frame)
         {
             self.shell.mark_detail_frame_saved(frame);
+        }
+    }
+
+    pub fn record_settings_frame(&mut self, frame: Frame, cx: &mut Context<Self>) {
+        self.stored_settings_window = Some(StoredWindow {
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+        });
+        self.shell.remember_settings_frame(frame);
+        self.schedule_window_save(cx);
+    }
+
+    pub fn persist_settings_frame(&mut self, frame: Frame) {
+        self.stored_settings_window = Some(StoredWindow {
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+        });
+        self.shell.remember_settings_frame(frame);
+        if let Some(frame) = self.shell.unsaved_settings_frame()
+            && self.save_window("settings", frame)
+        {
+            self.shell.mark_settings_frame_saved(frame);
         }
     }
 

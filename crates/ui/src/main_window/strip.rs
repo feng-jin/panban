@@ -295,7 +295,7 @@ impl Render for StatusPanel {
             .gap(px(6.))
             .px(px(15.))
             .py(px(12.))
-            .rounded(cx.theme().radius_lg)
+            .rounded(cx.theme().window_radius)
             .bg(cx.theme().background)
             .border_1()
             .border_color(cx.theme().border)
@@ -312,7 +312,7 @@ impl Render for StatusPanel {
                     .child(theme::close_button("close-status").on_click(cx.listener(
                         |this, _, window, cx| {
                             this.app.update(cx, |app, cx| {
-                                app.window_error = None;
+                                app.dismiss_window_error(cx);
                                 app.dismiss_watchlist_error(cx);
                             });
                             crate::window_shell::close_later_and_refocus(

@@ -191,20 +191,28 @@ impl Default for DetailState {
     }
 }
 
+impl DetailState {
+    /// Drops loaded/in-flight series while keeping the user's selected stock,
+    /// tab and adjustment. Used when the source or daemon instance changes.
+    pub(crate) fn reset_series(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.intraday = LoadState::Idle;
+        self.kline = LoadState::Idle;
+        self.intraday_warning = None;
+        self.kline_warning = None;
+        self.intraday_refresh = RefreshGate::default();
+        self.kline_refresh = RefreshGate::default();
+    }
+}
+
 impl PanBanApp {
     pub fn open_detail(&mut self, symbol: Symbol, cx: &mut Context<Self>) {
         let changed = self.detail.symbol.as_ref() != Some(&symbol);
         self.detail.symbol = Some(symbol);
         if changed {
-            self.detail.generation = self.detail.generation.wrapping_add(1);
-            self.detail.intraday = LoadState::Idle;
-            self.detail.kline = LoadState::Idle;
-            self.detail.intraday_warning = None;
-            self.detail.kline_warning = None;
             // Resetting the tokens drops any response still in flight for the
             // old symbol instead of letting it land on the new one.
-            self.detail.intraday_refresh = RefreshGate::default();
-            self.detail.kline_refresh = RefreshGate::default();
+            self.detail.reset_series();
         }
         // `ensure_selection` runs on every watchlist change, often with no
         // detail window open. Fetching then spends provider quota for a chart

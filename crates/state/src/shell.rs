@@ -41,33 +41,51 @@ impl AdoptedWindow {
         }
     }
 
-    fn set_always_on_top(&mut self, enabled: bool) {
+    fn set_always_on_top(&mut self, enabled: bool) -> Option<String> {
         if self.applied_always_on_top == Some(enabled) {
-            return;
+            return None;
         }
         match self.native.set_always_on_top(enabled) {
-            Ok(()) => self.applied_always_on_top = Some(enabled),
-            Err(error) => warn!(%error, window = ?self.id, "failed to set always-on-top"),
+            Ok(()) => {
+                self.applied_always_on_top = Some(enabled);
+                None
+            }
+            Err(error) => {
+                warn!(%error, window = ?self.id, "failed to set always-on-top");
+                Some(format!("置顶设置未生效：{error}"))
+            }
         }
     }
 
-    fn set_opacity(&mut self, opacity: f32) {
+    fn set_opacity(&mut self, opacity: f32) -> Option<String> {
         if self.applied_opacity == Some(opacity) {
-            return;
+            return None;
         }
         match self.native.set_opacity(opacity) {
-            Ok(()) => self.applied_opacity = Some(opacity),
-            Err(error) => warn!(%error, window = ?self.id, "failed to set opacity"),
+            Ok(()) => {
+                self.applied_opacity = Some(opacity);
+                None
+            }
+            Err(error) => {
+                warn!(%error, window = ?self.id, "failed to set opacity");
+                Some(format!("透明度设置未生效：{error}"))
+            }
         }
     }
 
-    fn set_passthrough(&mut self, enabled: bool) {
+    fn set_passthrough(&mut self, enabled: bool) -> Option<String> {
         if self.applied_passthrough == Some(enabled) {
-            return;
+            return None;
         }
         match self.native.set_mouse_passthrough(enabled) {
-            Ok(()) => self.applied_passthrough = Some(enabled),
-            Err(error) => warn!(%error, window = ?self.id, "failed to set mouse passthrough"),
+            Ok(()) => {
+                self.applied_passthrough = Some(enabled);
+                None
+            }
+            Err(error) => {
+                warn!(%error, window = ?self.id, "failed to set mouse passthrough");
+                Some(format!("鼠标穿透未生效：{error}"))
+            }
         }
     }
 }
@@ -78,6 +96,10 @@ pub(crate) struct Shell {
     main: Option<AdoptedWindow>,
     panel: Option<AdoptedWindow>,
     kind: Option<PanelKind>,
+    /// A panel whose native window is still being created. Prevents a burst
+    /// of show requests from opening several windows only to discard all but
+    /// the latest one.
+    pending: Option<PanelKind>,
     generation: u64,
     /// Last observed frame, in logical points.
     frame: Option<Frame>,
@@ -86,6 +108,9 @@ pub(crate) struct Shell {
     /// The same bookkeeping for the detail window, which the user also drags.
     detail_frame: Option<Frame>,
     saved_detail_frame: Option<Frame>,
+    /// Settings is resizable too, so its frame is remembered like the others.
+    settings_frame: Option<Frame>,
+    saved_settings_frame: Option<Frame>,
     hidden: bool,
     requests: VecDeque<UiRequest>,
 }
@@ -104,6 +129,7 @@ impl Shell {
         self.requests.retain(|request| !request.opens_panel());
         self.generation = self.generation.wrapping_add(1);
         self.kind = None;
+        self.pending = None;
         if let Some(panel) = self.panel.take() {
             // The emergency shortcut must hide everything synchronously.
             // For ordinary dismissal GPUI owns teardown and the focus change.
@@ -119,6 +145,7 @@ impl Shell {
     fn begin_panel(&mut self, kind: PanelKind) -> u64 {
         self.dismiss_panel();
         self.kind = Some(kind);
+        self.pending = Some(kind);
         self.generation
     }
 
@@ -132,6 +159,7 @@ impl Shell {
         if self.panel.as_ref().is_some_and(|window| window.id == id) {
             self.panel = None;
             self.kind = None;
+            self.pending = None;
         }
         false
     }
@@ -155,21 +183,34 @@ impl Shell {
         self.panel_handle(PanelKind::Detail)
     }
 
-    pub fn apply_main(&mut self, settings: &AppSettings) {
+    pub fn apply_main(&mut self, settings: &AppSettings) -> Option<String> {
+        let mut error = None;
         if let Some(main) = &mut self.main {
-            main.set_always_on_top(settings.always_on_top);
-            main.set_opacity(settings.opacity);
-            main.set_passthrough(settings.passthrough);
+            for next in [
+                main.set_always_on_top(settings.always_on_top),
+                main.set_opacity(settings.opacity),
+                main.set_passthrough(settings.passthrough),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                error.get_or_insert(next);
+            }
         }
+        error
     }
 
-    fn apply_panel(&mut self, opacity: f32, topmost: bool) {
+    pub(crate) fn apply_panel(&mut self, opacity: f32, topmost: bool) -> Option<String> {
+        let mut error = None;
         if let Some(panel) = &mut self.panel {
             if self.kind == Some(PanelKind::Detail) {
-                panel.set_opacity(opacity);
+                error = panel.set_opacity(opacity);
             }
-            panel.set_always_on_top(topmost);
+            if let Some(next) = panel.set_always_on_top(topmost) {
+                error.get_or_insert(next);
+            }
         }
+        error
     }
 
     pub fn frame(&self) -> Option<Frame> {
@@ -208,6 +249,19 @@ impl Shell {
         self.saved_detail_frame = Some(frame);
     }
 
+    pub fn remember_settings_frame(&mut self, frame: Frame) {
+        self.settings_frame = Some(frame);
+    }
+
+    pub fn unsaved_settings_frame(&self) -> Option<Frame> {
+        self.settings_frame
+            .filter(|frame| self.saved_settings_frame != Some(*frame))
+    }
+
+    pub fn mark_settings_frame_saved(&mut self, frame: Frame) {
+        self.saved_settings_frame = Some(frame);
+    }
+
     /// Orders the floating window in or out.
     pub fn set_hidden(&mut self, hidden: bool) {
         if let Some(main) = &self.main {
@@ -231,6 +285,10 @@ impl Shell {
         if request.opens_panel() {
             // Only the latest destination is relevant before the view drains.
             self.requests.retain(|queued| !queued.opens_panel());
+        }
+        if matches!(request, UiRequest::RecreateMainWindow) {
+            self.requests
+                .retain(|queued| !matches!(queued, UiRequest::RecreateMainWindow));
         }
         self.requests.push_back(request);
     }
@@ -261,6 +319,11 @@ impl PanBanApp {
             && self.save_window("detail", frame)
         {
             self.shell.mark_detail_frame_saved(frame);
+        }
+        if let Some(frame) = self.shell.unsaved_settings_frame()
+            && self.save_window("settings", frame)
+        {
+            self.shell.mark_settings_frame_saved(frame);
         }
     }
 
@@ -317,6 +380,10 @@ impl PanBanApp {
         self.shell.generation == generation && self.shell.kind.is_some()
     }
 
+    pub fn panel_pending(&self, kind: PanelKind) -> bool {
+        self.shell.pending == Some(kind)
+    }
+
     pub fn attach_panel(
         &mut self,
         native: NativeWindow,
@@ -324,16 +391,35 @@ impl PanBanApp {
         cx: &mut Context<Self>,
     ) {
         self.shell.panel = Some(AdoptedWindow::new(native, handle));
+        self.shell.pending = None;
         self.apply_panel_settings();
         cx.notify();
     }
 
     pub fn apply_panel_settings(&mut self) {
-        self.shell
-            .apply_panel(self.detail_opacity, self.settings.always_on_top);
+        if let Some(error) = self
+            .shell
+            .apply_panel(self.detail_opacity, self.settings.always_on_top)
+        {
+            self.window_error = Some(error);
+        }
+    }
+
+    pub fn set_drag_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.drag_active != active {
+            self.drag_active = active;
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_window_error(&mut self, cx: &mut Context<Self>) {
+        if self.window_error.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn dismiss_panel(&mut self, cx: &mut Context<Self>) {
+        self.commit_previews();
         self.shell.dismiss_panel();
         self.sync_menu();
         cx.notify();

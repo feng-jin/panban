@@ -1,11 +1,12 @@
 //! The watchlist rows and the scrolling list that holds them.
 
-use gpui_kit::base::Transition;
+use std::collections::HashSet;
+
+use gpui_kit::base::{A11yDisabledExt as _, Transition};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use panban_core::Direction;
@@ -75,9 +76,37 @@ impl MainWindow {
         // Keyboard users cannot right-click; Delete/Backspace removes the
         // focused row through the same undoable path as the context menu.
         if matches!(key, "delete" | "backspace") {
+            let symbols = self.app.read(cx).symbols();
+            let Some(index) = symbols.iter().position(|candidate| candidate == symbol) else {
+                return true;
+            };
+            let target = symbols
+                .get(index + 1)
+                .or_else(|| {
+                    index
+                        .checked_sub(1)
+                        .and_then(|previous| symbols.get(previous))
+                })
+                .cloned();
             let symbol = symbol.clone();
             self.app
                 .update(cx, |app, cx| app.remove_symbol(&symbol, cx));
+            if let Some(target) = target {
+                if let Some(target_index) = self.row_index(&target, cx) {
+                    self.scroll.scroll_to_item(target_index);
+                }
+                if let Some((focus, _)) = self.row_focus.get(&target) {
+                    window.focus(focus, cx);
+                }
+            }
+            return true;
+        }
+        if (key == "f10" && event.keystroke.modifiers.shift) || key == "contextmenu" {
+            let Some(index) = self.row_index(symbol, cx) else {
+                return true;
+            };
+            let row_count = self.app.read(cx).watchlist.len();
+            open_menu(self.app.clone(), symbol.clone(), index, row_count, cx);
             return true;
         }
         false
@@ -142,6 +171,7 @@ impl MainWindow {
         let drag = WatchDrag {
             symbol: symbol.clone(),
             quote: row.quote.clone(),
+            layout,
         };
         let view = cx.entity();
         let key_view = view.clone();
@@ -178,6 +208,7 @@ impl MainWindow {
             .id(row_id)
             .role(Role::Button)
             .aria_label(label)
+            .aria_selected(selected)
             .track_focus(&focus)
             .on_key_down(move |event, window, cx| {
                 let handled = key_view.update(cx, |this, cx| {
@@ -214,7 +245,7 @@ impl MainWindow {
                 view.update(cx, |this, cx| {
                     this.drag.gap = None;
                     this.drag.source = Some(drag.symbol.clone());
-                    this.app.update(cx, |app, _| app.drag_active = true);
+                    this.app.update(cx, |app, cx| app.set_drag_active(true, cx));
                     cx.notify();
                 });
                 cx.new(|_| DragPreview {
@@ -259,7 +290,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // A row's tab stop lives as long as the stock stays in the list.
-        let live: Vec<Symbol> = rows.iter().map(|row| row.symbol.clone()).collect();
+        let live: HashSet<Symbol> = rows.iter().map(|row| row.symbol.clone()).collect();
         self.row_focus.retain(|symbol, _| live.contains(symbol));
         self.drag.slide.retain(|symbol, _| live.contains(symbol));
         if rows.is_empty() {
@@ -348,131 +379,519 @@ impl MainWindow {
     }
 }
 
-// GPUI Kit's inline context menu is clipped by a two-row host. Give the same
-// semantic menu a small window so all actions (including remove) are reachable.
-struct MenuWindow {
-    menu: Entity<PopupMenu>,
-    _dismiss: Subscription,
+// GPUI Kit's PopupMenu is an overlay inside a host window: its height cap
+// subtracts an 8px margin on every side, so a dedicated menu window can never
+// be exactly as tall as the menu. The watchlist host is only two rows tall,
+// so the stock menu renders in its own window and draws the menu itself,
+// keeping the semantic roles, focus, keyboard navigation and dismissal here.
+
+const MENU_WIDTH: f32 = 160.;
+const MENU_PADDING: f32 = 4.;
+const MENU_BORDER: f32 = 1.;
+const MENU_TITLE: f32 = 22.;
+const MENU_ROW: f32 = 24.;
+/// A 1px line with 3px margins above and below.
+const MENU_SEPARATOR: f32 = 7.;
+
+#[derive(Clone, Copy)]
+enum MenuCommand {
+    Detail,
+    MoveToFront,
+    MoveUp,
+    MoveDown,
+    Remove,
 }
 
-impl Render for MenuWindow {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.menu.clone()
+enum MenuEntry {
+    Title(String),
+    Separator,
+    Action {
+        label: &'static str,
+        shortcut: Option<String>,
+        keyshortcuts: Option<&'static str>,
+        destructive: bool,
+        disabled: bool,
+        command: MenuCommand,
+    },
+}
+
+/// Collects the menu's entries and its exact height, so adding a row grows
+/// the window by the same amount and never leaves an empty strip below it.
+struct MenuSpec {
+    entries: Vec<MenuEntry>,
+    height: f32,
+}
+
+impl MenuSpec {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            height: 2. * MENU_PADDING + 2. * MENU_BORDER,
+        }
+    }
+
+    fn title(&mut self, title: String) {
+        self.entries.push(MenuEntry::Title(title));
+        self.height += MENU_TITLE;
+    }
+
+    fn action(
+        &mut self,
+        label: &'static str,
+        shortcut: Option<&'static str>,
+        destructive: bool,
+        disabled: bool,
+        command: MenuCommand,
+    ) {
+        let keyshortcuts = shortcut;
+        let shortcut =
+            shortcut.map(|key| Kbd::format(&Keystroke::parse(key).expect("known menu shortcut")));
+        self.entries.push(MenuEntry::Action {
+            label,
+            shortcut,
+            keyshortcuts,
+            destructive,
+            disabled,
+            command,
+        });
+        self.height += MENU_ROW;
+    }
+
+    fn separator(&mut self) {
+        self.entries.push(MenuEntry::Separator);
+        self.height += MENU_SEPARATOR;
     }
 }
 
-const MENU_ROW: f32 = 25.;
+struct MenuWindow {
+    app: Entity<PanBanApp>,
+    symbol: Symbol,
+    entries: Vec<MenuEntry>,
+    focus: FocusHandle,
+    handle: AnyWindowHandle,
+    selected: Option<usize>,
+    typed_prefix: String,
+}
 
-fn menu_action(
-    label: &'static str,
-    shortcut: Option<&'static str>,
-    destructive: bool,
-) -> PopupMenuItem {
-    let hint =
-        shortcut.map(|key| Kbd::format(&Keystroke::parse(key).expect("known menu shortcut")));
-    PopupMenuItem::element(move |_, cx| {
-        div()
-            .w_full()
-            .h(px(MENU_ROW))
-            .flex()
-            .items_center()
-            .justify_between()
-            .text_size(px(11.5))
-            .when(destructive, |this| this.text_color(cx.theme().danger))
-            .child(label)
-            .when_some(hint.clone(), |this, hint| {
-                this.child(div().text_size(px(10.5)).child(hint))
+impl MenuWindow {
+    fn new(
+        app: Entity<PanBanApp>,
+        symbol: Symbol,
+        entries: Vec<MenuEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self {
+            app,
+            symbol,
+            entries,
+            focus,
+            handle: window.window_handle(),
+            selected: None,
+            typed_prefix: String::new(),
+        }
+    }
+
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        let handle = self.handle;
+        self.app.update(cx, |app, cx| {
+            if app.panel_handle() == Some(handle) {
+                app.dismiss_panel(cx);
+            }
+        });
+    }
+
+    fn run(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
+        match command {
+            MenuCommand::Detail => {
+                let symbol = self.symbol.clone();
+                self.app.update(cx, |app, cx| app.open_detail(symbol, cx));
+                crate::detail_window::show(self.app.clone(), cx);
+            }
+            MenuCommand::MoveToFront => {
+                let symbol = self.symbol.clone();
+                self.app
+                    .update(cx, |app, cx| app.move_symbol_to_index(&symbol, 0, cx));
+            }
+            MenuCommand::MoveUp => {
+                let symbol = self.symbol.clone();
+                self.app
+                    .update(cx, |app, cx| app.nudge_symbol(&symbol, -1, cx));
+            }
+            MenuCommand::MoveDown => {
+                let symbol = self.symbol.clone();
+                self.app
+                    .update(cx, |app, cx| app.nudge_symbol(&symbol, 1, cx));
+            }
+            MenuCommand::Remove => {
+                let symbol = self.symbol.clone();
+                self.app
+                    .update(cx, |app, cx| app.remove_symbol(&symbol, cx));
+            }
+        }
+        self.dismiss(cx);
+    }
+
+    fn enabled_indices(&self) -> Vec<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match entry {
+                MenuEntry::Action {
+                    disabled: false, ..
+                } => Some(index),
+                _ => None,
             })
-    })
-    .accessibility_label(label)
+            .collect()
+    }
+
+    fn select_step(&mut self, step: isize, cx: &mut Context<Self>) {
+        let enabled = self.enabled_indices();
+        let Some(&first) = enabled.first() else {
+            return;
+        };
+        let next = match self
+            .selected
+            .and_then(|selected| enabled.iter().position(|&index| index == selected))
+        {
+            Some(position) => {
+                let len = enabled.len() as isize;
+                enabled[(position as isize + step).clamp(0, len - 1) as usize]
+            }
+            None if step >= 0 => first,
+            None => *enabled.last().expect("enabled is not empty"),
+        };
+        if self.selected != Some(next) {
+            self.selected = Some(next);
+            cx.notify();
+        }
+    }
+
+    fn select_edge(&mut self, first: bool, cx: &mut Context<Self>) {
+        let enabled = self.enabled_indices();
+        let next = if first {
+            enabled.first().copied()
+        } else {
+            enabled.last().copied()
+        };
+        if self.selected != next {
+            self.selected = next;
+            cx.notify();
+        }
+    }
+
+    fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(MenuEntry::Action {
+            disabled: false,
+            command,
+            ..
+        }) = self.entries.get(index)
+        else {
+            return;
+        };
+        let command = *command;
+        self.run(command, cx);
+    }
+
+    fn handle_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let single_char = key.chars().count() == 1
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.platform;
+        if !single_char {
+            self.typed_prefix.clear();
+        }
+        let handled = match key {
+            "escape" => {
+                self.dismiss(cx);
+                true
+            }
+            "enter" | "space" => {
+                let index = self
+                    .selected
+                    .or_else(|| self.enabled_indices().first().copied());
+                if let Some(index) = index {
+                    self.activate(index, cx);
+                }
+                true
+            }
+            "up" => {
+                self.select_step(-1, cx);
+                true
+            }
+            "down" => {
+                self.select_step(1, cx);
+                true
+            }
+            "home" => {
+                self.select_edge(true, cx);
+                true
+            }
+            "end" => {
+                self.select_edge(false, cx);
+                true
+            }
+            _ if single_char => {
+                self.typed_prefix.push_str(&key.to_lowercase());
+                let prefix = self.typed_prefix.to_lowercase();
+                if let Some(index) =
+                    self.entries
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, entry)| match entry {
+                            MenuEntry::Action {
+                                label,
+                                disabled: false,
+                                ..
+                            } if label.to_lowercase().starts_with(&prefix) => Some(index),
+                            _ => None,
+                        })
+                {
+                    self.selected = Some(index);
+                    cx.notify();
+                }
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
+    fn render_entry(
+        &self,
+        index: usize,
+        entry: &MenuEntry,
+        position: usize,
+        set_size: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match entry {
+            MenuEntry::Title(title) => div()
+                .id(("stock-menu-title", index))
+                .role(Role::Label)
+                .aria_label(title.clone())
+                .h(px(MENU_TITLE))
+                .w_full()
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(title.clone())
+                .into_any_element(),
+            MenuEntry::Separator => div()
+                .h(px(1.))
+                .w_full()
+                .my(px(3.))
+                .mx(px(-MENU_PADDING))
+                .bg(cx.theme().border)
+                .into_any_element(),
+            MenuEntry::Action {
+                label,
+                shortcut,
+                keyshortcuts,
+                destructive,
+                disabled,
+                ..
+            } => {
+                let selected = self.selected == Some(index);
+                let active = selected && !*disabled;
+                let base = if *disabled {
+                    cx.theme().muted_foreground
+                } else if *destructive {
+                    cx.theme().danger
+                } else {
+                    cx.theme().foreground
+                };
+                let fg = if active && !*destructive {
+                    cx.theme().accent_foreground
+                } else {
+                    base
+                };
+                let mut row = div()
+                    .id(("stock-menu-action", index))
+                    .role(Role::MenuItem)
+                    .aria_label(*label)
+                    .aria_position_in_set(position)
+                    .aria_size_of_set(set_size)
+                    .aria_selected(selected)
+                    .when_some(*keyshortcuts, |this, keys| this.aria_keyshortcuts(keys))
+                    .h(px(MENU_ROW))
+                    .w_full()
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .rounded(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(fg)
+                    .cursor(if *disabled {
+                        CursorStyle::Arrow
+                    } else {
+                        CursorStyle::PointingHand
+                    })
+                    .when(active, |this| {
+                        this.bg(if *destructive {
+                            cx.theme().danger.opacity(0.12)
+                        } else {
+                            cx.theme().accent
+                        })
+                    })
+                    .child(*label)
+                    .when_some(shortcut.clone(), |this, hint| {
+                        this.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(if active && !*destructive {
+                                    fg
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .child(hint),
+                        )
+                    });
+                if !*disabled {
+                    row = row
+                        .on_hover(cx.listener(move |this, hovered, _, cx| {
+                            let next = if *hovered { Some(index) } else { None };
+                            if next.is_some() && this.selected != next {
+                                this.selected = next;
+                                cx.notify();
+                            } else if next.is_none() && this.selected == Some(index) {
+                                this.selected = None;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.activate(index, cx)));
+                }
+                row.a11y_disabled(*disabled).into_any_element()
+            }
+        }
+    }
+}
+
+impl Render for MenuWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let set_size = self
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, MenuEntry::Action { .. }))
+            .count();
+        let mut position = 0;
+        let children = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let entry_position = if matches!(entry, MenuEntry::Action { .. }) {
+                    position += 1;
+                    position
+                } else {
+                    0
+                };
+                self.render_entry(index, entry, entry_position, set_size, cx)
+            })
+            .collect::<Vec<_>>();
+        div()
+            .id("stock-menu")
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus)
+            .role(Role::Menu)
+            .aria_label("自选操作")
+            .bg(cx.theme().popover)
+            .rounded(cx.theme().window_radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .overflow_hidden()
+            .p(px(MENU_PADDING))
+            .on_key_down(cx.listener(Self::handle_key))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+            .children(children)
+    }
 }
 
 fn open_menu(app: Entity<PanBanApp>, symbol: Symbol, index: usize, row_count: usize, cx: &mut App) {
     let state = app.read(cx);
-    let bounds =
-        crate::window_shell::beside_main(state, size(px(160.), px(5. * MENU_ROW + 44.)), cx);
-    let options =
-        crate::window_shell::panel_options("自选操作", bounds, state.settings.always_on_top);
     let name = state
         .watchlist
         .get(&symbol)
         .map(|s| s.name.clone())
         .unwrap_or_else(|| symbol.code.clone());
+    let always_on_top = state.settings.always_on_top;
+    let mut spec = MenuSpec::new();
+    spec.title(name);
+    spec.action("查看详情", Some("enter"), false, false, MenuCommand::Detail);
+    spec.separator();
+    spec.action(
+        "移到最前",
+        None,
+        false,
+        index == 0,
+        MenuCommand::MoveToFront,
+    );
+    spec.action(
+        "上移",
+        Some("alt-up"),
+        false,
+        index == 0,
+        MenuCommand::MoveUp,
+    );
+    spec.action(
+        "下移",
+        Some("alt-down"),
+        false,
+        index + 1 >= row_count,
+        MenuCommand::MoveDown,
+    );
+    spec.separator();
+    spec.action("移除自选", None, true, false, MenuCommand::Remove);
+
+    let bounds = crate::window_shell::beside_main(state, size(px(MENU_WIDTH), px(spec.height)), cx);
+    let options = crate::window_shell::panel_options("自选操作", bounds, always_on_top);
     crate::window_shell::open_panel(
         app,
         panban_state::PanelKind::Menu,
         options,
         cx,
-        move |menu_app, window, cx| {
-            let menu_symbol = symbol;
-            let menu = PopupMenu::build(window, cx, |menu, _, _| {
-                let detail_app = menu_app.clone();
-                let detail_symbol = menu_symbol.clone();
-                let front_app = menu_app.clone();
-                let front_symbol = menu_symbol.clone();
-                let up_app = menu_app.clone();
-                let up_symbol = menu_symbol.clone();
-                let down_app = menu_app.clone();
-                let down_symbol = menu_symbol.clone();
-                let remove_app = menu_app.clone();
-                let remove_symbol = menu_symbol.clone();
-                menu.min_w(px(158.))
-                    .max_w(px(158.))
-                    .accessibility_label("自选操作")
-                    .label(name)
-                    .item(menu_action("查看详情", Some("enter"), false).on_click(
-                        move |_, _, cx| {
-                            detail_app
-                                .update(cx, |app, cx| app.open_detail(detail_symbol.clone(), cx));
-                            crate::detail_window::show(detail_app.clone(), cx);
-                        },
-                    ))
-                    .item(PopupMenuItem::separator())
-                    .item(
-                        menu_action("移到最前", None, false)
-                            .disabled(index == 0)
-                            .on_click(move |_, _, cx| {
-                                front_app.update(cx, |app, cx| {
-                                    app.move_symbol_to_index(&front_symbol, 0, cx);
-                                });
-                            }),
-                    )
-                    .item(
-                        menu_action("上移", Some("alt-up"), false)
-                            .disabled(index == 0)
-                            .on_click(move |_, _, cx| {
-                                up_app.update(cx, |app, cx| {
-                                    app.nudge_symbol(&up_symbol, -1, cx);
-                                });
-                            }),
-                    )
-                    .item(
-                        menu_action("下移", Some("alt-down"), false)
-                            .disabled(index + 1 >= row_count)
-                            .on_click(move |_, _, cx| {
-                                down_app.update(cx, |app, cx| {
-                                    app.nudge_symbol(&down_symbol, 1, cx);
-                                });
-                            }),
-                    )
-                    .item(PopupMenuItem::separator())
-                    .item(
-                        menu_action("移除自选", None, true).on_click(move |_, _, cx| {
-                            remove_app.update(cx, |app, cx| app.remove_symbol(&remove_symbol, cx));
-                        }),
-                    )
-            });
-            window.focus(&menu.focus_handle(cx), cx);
-            let handle = window.window_handle();
-            let dismiss = cx.subscribe(&menu, move |_, _, _: &DismissEvent, cx| {
-                if menu_app.read(cx).panel_handle() == Some(handle) {
-                    menu_app.update(cx, |app, cx| app.dismiss_panel(cx));
-                }
-            });
-            MenuWindow {
-                menu,
-                _dismiss: dismiss,
-            }
-        },
+        move |menu_app, window, cx| MenuWindow::new(menu_app, symbol, spec.entries, window, cx),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MENU_BORDER, MENU_PADDING, MENU_ROW, MENU_SEPARATOR, MENU_TITLE, MenuCommand, MenuSpec,
+    };
+
+    #[test]
+    fn the_stock_menu_window_is_exactly_the_menu_height() {
+        let mut spec = MenuSpec::new();
+        spec.title("贵州茅台".into());
+        spec.action("查看详情", None, false, false, MenuCommand::Detail);
+        spec.separator();
+        for command in [
+            MenuCommand::MoveToFront,
+            MenuCommand::MoveUp,
+            MenuCommand::MoveDown,
+        ] {
+            spec.action("移动", None, false, false, command);
+        }
+        spec.separator();
+        spec.action("移除自选", None, true, false, MenuCommand::Remove);
+
+        let expected =
+            2. * MENU_PADDING + 2. * MENU_BORDER + MENU_TITLE + 5. * MENU_ROW + 2. * MENU_SEPARATOR;
+        assert_eq!(spec.height, expected);
+        assert_eq!(spec.height, 166.);
+    }
 }
